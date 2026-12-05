@@ -528,11 +528,17 @@ export function clearOldKeyState(): void {
   running = false;
 }
 
+/** Revert data from a viem error. viem nests it: CallExecutionError > ExecutionRevertedError > RpcRequestError.data. */
 function revertHex(err: unknown): string | undefined {
-  if (!err || typeof err !== "object") return undefined;
-  const e = err as { data?: unknown; cause?: { data?: unknown }; raw?: unknown };
-  const data = e.data ?? e.cause?.data ?? e.raw;
-  return typeof data === "string" && data.startsWith("0x") ? data : undefined;
+  let cur: unknown = err;
+  for (let depth = 0; depth < 8 && cur && typeof cur === "object"; depth++) {
+    const e = cur as { data?: unknown; raw?: unknown; cause?: unknown };
+    for (const data of [e.data, e.raw]) {
+      if (typeof data === "string" && data.startsWith("0x")) return data;
+    }
+    cur = e.cause;
+  }
+  return undefined;
 }
 
 /** The reason the chain recorded. The simulation's reason is never reported as the result. */

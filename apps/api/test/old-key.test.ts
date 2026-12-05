@@ -79,7 +79,7 @@ interface Script {
   vaultBefore?: bigint;
   vaultAfter?: bigint;
   /** "revert" throws with NotExecutor data. "ok" resolves. */
-  simulation?: "revert" | "ok" | "transport";
+  simulation?: "revert" | "ok" | "transport" | "nested";
   executorOf?: string;
   knownVaults?: `0x${string}`[];
   readExecutorOf?: (vault: string) => Promise<string>;
@@ -112,6 +112,12 @@ function deps(script: Script = {}): OldKeyDeps & { sent: number } {
     simulatePay: async () => {
       if (script.simulation === "ok") return;
       if (script.simulation === "transport") throw new Error("fetch failed");
+      if (script.simulation === "nested") {
+        // The shape viem gives on hashio: the revert data sits two causes down.
+        const rpc = Object.assign(new Error("RpcRequestError"), { data: NOT_EXECUTOR, code: 3 });
+        const reverted = Object.assign(new Error("ExecutionRevertedError"), { cause: rpc });
+        throw Object.assign(new Error("CallExecutionError"), { cause: reverted });
+      }
       const err = new Error("execution reverted") as Error & { data?: string };
       err.data = NOT_EXECUTOR;
       throw err;
@@ -451,5 +457,15 @@ test("a sent attempt's fee counts and its try is spent even when the mirror show
   assert.equal(d.sent, 1);
   assert.equal(feesToday(now), 5_000_000n);
   assert.equal(readOldKeyState().count, 1);
+  clearOldKeyState();
+});
+
+test("a NotExecutor revert nested the way viem nests it is recognised and sent", async () => {
+  resetOldKeyLock();
+  const d = freshDeps({ simulation: "nested" });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 200);
+  assert.equal(d.sent, 1);
   clearOldKeyState();
 });
