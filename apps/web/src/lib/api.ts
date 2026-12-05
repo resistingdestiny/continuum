@@ -92,7 +92,8 @@ function txField(body: Record<string, unknown>): { id: string; url: string } | u
   const t = tx as Record<string, unknown>;
   const id = typeof t.id === "string" ? t.id : typeof t.hash === "string" ? t.hash : "";
   const url = typeof t.url === "string" ? t.url : typeof t.hashscanUrl === "string" ? t.hashscanUrl : "";
-  return id && url ? { id, url } : undefined;
+  // Rendered as a link: only HashScan, never another scheme or host.
+  return id && url.startsWith("https://hashscan.io/") ? { id, url } : undefined;
 }
 
 export async function runExercise(agentId?: string): Promise<{ jobId: string }> {

@@ -65,3 +65,14 @@ test("an EVM-style tx shape is normalised to id and url", async () => {
     url: "https://hashscan.io/testnet/transaction/0xab",
   });
 });
+
+test("a tx link that is not on HashScan is dropped, not rendered", async () => {
+  for (const url of ["javascript:alert(1)", "https://evil.example/tx/0xab", "http://hashscan.io/testnet/transaction/0xab"]) {
+    globalThis.fetch = fakeFetch(503, { error: "sent but not confirmed", tx: { hash: "0xab", hashscanUrl: url } });
+    await assert.rejects(tryOldKey("0x000000000000000000000000000000000000dEaD"), (e: unknown) => {
+      assert.ok(e instanceof ApiError);
+      assert.equal((e as ApiError).tx, undefined, url);
+      return true;
+    });
+  }
+});
