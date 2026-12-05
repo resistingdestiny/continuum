@@ -10,7 +10,7 @@ import { env, EvmAddress } from "@continuum/shared";
 import type { DefiVaultState } from "./vault.ts";
 import type { HbarUsdPrice, TokenMarket } from "./market.ts";
 import { tinybarsToHbar } from "./market.ts";
-import { tokenDecimals } from "./constants.ts";
+import { tokenDecimals, tokenSymbol, formatUnits, USDC_TOKEN } from "./constants.ts";
 
 export const DefiProposalSchema = z.object({
   action: z.enum(["swap_hbar_to_token", "swap_token_to_hbar", "hold"]),
@@ -52,15 +52,20 @@ export interface DefiDecision {
 }
 
 function contextJson(ctx: DecisionContext): string {
-  const markets = ctx.markets.map((m) => ({
-    token: m.token,
-    decimals: tokenDecimals(m.token),
-    poolHbarReserve: tinybarsToHbar(m.hbarReserve),
-    probe: `swap ${tinybarsToHbar(m.probeAmountIn)} HBAR -> ${m.probeAmountOut.toString()} token units`,
-    probePriceImpactBps: m.probePriceImpactBps,
-    poolLastSyncAt: m.poolLastSyncAt,
-    vaultHolding: ctx.tokenHoldings[m.token.toLowerCase()] ?? "0",
-  }));
+  const markets = ctx.markets.map((m) => {
+    const decimals = tokenDecimals(m.token);
+    return {
+      token: m.token,
+      symbol: tokenSymbol(m.token),
+      role: m.token.toLowerCase() === USDC_TOKEN.toLowerCase() ? "stable asset (USD pegged)" : "volatile asset",
+      decimals,
+      poolHbarReserve: tinybarsToHbar(m.hbarReserve),
+      probe: `swap ${tinybarsToHbar(m.probeAmountIn)} HBAR -> ${formatUnits(m.probeAmountOut, decimals)} ${tokenSymbol(m.token)}`,
+      probePriceImpactBps: m.probePriceImpactBps,
+      poolLastSyncAt: m.poolLastSyncAt,
+      vaultHolding: formatUnits(BigInt(ctx.tokenHoldings[m.token.toLowerCase()] ?? "0"), decimals),
+    };
+  });
   return JSON.stringify({
     vault: {
       balanceHbar: tinybarsToHbar(ctx.vault.balance),

@@ -4,6 +4,9 @@
  * current executor key, and record everything in the shared store.
  */
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { env, store, type EvmAddress, type TxRef } from "@continuum/shared";
 import { publicClient, readMarket, tokenBalance, hbarUsd, type HbarUsdPrice } from "./market.ts";
 import { readDefiVault, type DefiVaultState } from "./vault.ts";
@@ -38,9 +41,20 @@ const DEFAULT_POSTURE: PostureContext = {
 };
 
 function defaultVault(): EvmAddress {
-  const v = env.opt("DEFI_VAULT_ADDRESS") ?? env.opt("ATLAS_VAULT_ADDRESS");
-  if (!v) throw new Error("Set DEFI_VAULT_ADDRESS (or ATLAS_VAULT_ADDRESS) to the deployed DeFi vault");
-  return v as EvmAddress;
+  const explicit = env.opt("DEFI_VAULT_ADDRESS");
+  if (explicit) return explicit as EvmAddress;
+  // the deployments record wins over ATLAS_VAULT_ADDRESS, which points at the base
+  // (non-DeFi) vault deployed by the contracts workstream
+  try {
+    const record = JSON.parse(
+      readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../deployments/defi-vault.json"), "utf8"),
+    ) as { vault: EvmAddress };
+    return record.vault;
+  } catch {
+    const fallback = env.opt("ATLAS_VAULT_ADDRESS");
+    if (fallback) return fallback as EvmAddress;
+    throw new Error("Set DEFI_VAULT_ADDRESS (or ATLAS_VAULT_ADDRESS) to the deployed DeFi vault");
+  }
 }
 
 export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCycleResult> {

@@ -77,7 +77,7 @@ export async function executeSwap(
     abi: DEFI_VAULT_ABI,
     functionName: swap.kind === "swap_hbar_to_token" ? "swapExactHbarForTokens" : "swapExactTokensForHbar",
     args,
-    gas: GAS.swap,
+    gas: swap.kind === "swap_hbar_to_token" ? GAS.swapHbarForTokens : GAS.swapTokensForHbar,
   });
   return toTxRef(publicClient, hash, `${swap.kind} ${swap.amountIn} via ${swap.router}`);
 }

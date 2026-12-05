@@ -2,6 +2,7 @@
 import type { PublicClient } from "viem";
 import type { EvmAddress } from "@continuum/shared";
 import { DEFI_VAULT_ABI } from "./abi.ts";
+import { WEIBARS_PER_TINYBAR } from "./constants.ts";
 import { asAddress } from "./evm.ts";
 
 export interface DefiVaultState {
@@ -42,7 +43,8 @@ export async function readDefiVault(client: PublicClient, vault: EvmAddress): Pr
     ]);
   return {
     address: vault,
-    balance,
+    // JSON-RPC balances are weibars (18dp); the contract and the rest of the agent use tinybars
+    balance: balance / WEIBARS_PER_TINYBAR,
     executor,
     guardian,
     recoveryAuthority,

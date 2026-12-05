@@ -33,9 +33,30 @@ export function tokenDecimals(token: string): number {
   return TOKEN_DECIMALS[token.toLowerCase()] ?? 18;
 }
 
+export const TOKEN_SYMBOLS: Record<string, string> = {
+  [WHBAR_TOKEN.toLowerCase()]: "WHBAR",
+  [SAUCE_TOKEN.toLowerCase()]: "SAUCE",
+  [USDC_TOKEN.toLowerCase()]: "USDC",
+};
+
+export function tokenSymbol(token: string): string {
+  return TOKEN_SYMBOLS[token.toLowerCase()] ?? token;
+}
+
+/** Format integer base units as a trimmed decimal string (display only, never for math). */
+export function formatUnits(units: bigint, decimals: number): string {
+  const s = units.toString().padStart(decimals + 1, "0");
+  const whole = s.slice(0, s.length - decimals);
+  const frac = s.slice(s.length - decimals).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole;
+}
+
 /** Gas limits: Hedera charges ~80% of the limit, so keep them realistic. */
 export const GAS = {
-  swap: 300_000n,
+  /** verified on testnet: a HBAR->token V1 swap through the vault used 200,926 */
+  swapHbarForTokens: 300_000n,
+  /** token->hbar adds consensus-priced HTS approve + transferFrom; mirror simulation needs ~2.4M */
+  swapTokensForHbar: 2_500_000n,
   associate: 1_000_000n,
   deploy: 4_000_000n,
   admin: 200_000n,
