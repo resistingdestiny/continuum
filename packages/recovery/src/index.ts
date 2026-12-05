@@ -2,11 +2,18 @@
 export { recoveryVerifier } from "./verify.ts";
 export {
   ACCEPTED_REJECTION_ERRORS,
+  POST_RECOVERY_CONFIGURATION_HASH,
   addressesEqual,
   anchoredTxIds,
   balanceBeforeTimestamp,
+  checkLabel,
   compareAnchoredTxs,
   decodeVaultRevert,
+  finishedCheck,
+  hederaEvidenceRefs,
+  refusedCallInWindow,
+  rotationByGuardian,
+  skippedCheck,
   sumVaultFlows,
   vaultLogs,
 } from "./boundaries.ts";

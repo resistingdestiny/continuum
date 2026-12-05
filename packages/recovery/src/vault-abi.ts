@@ -104,6 +104,15 @@ export const VAULT_ABI = [
   },
   {
     type: "event",
+    name: "ExecutorAuthorized",
+    inputs: [
+      { name: "executor", type: "address", indexed: true },
+      { name: "credentialVersion", type: "uint64", indexed: true },
+      { name: "by", type: "address", indexed: true },
+    ],
+  },
+  {
+    type: "event",
     name: "ExecutorRotated",
     inputs: [
       { name: "previous", type: "address", indexed: true },

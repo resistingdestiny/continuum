@@ -113,6 +113,7 @@ if (!canAttest) {
     replacementTransaction: rotationTx,
     verificationTransaction: permittedTx,
     rejectedOldAuthorityTransaction: retiredTx,
+    attackTransaction: attackerTx,
     treasuryBalanceBefore: treasuryBefore.toString(),
     treasuryBalanceAfter: treasuryAfter.toString(),
     recoveryDurationMs,

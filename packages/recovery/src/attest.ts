@@ -20,7 +20,7 @@ import {
   type TxRef,
 } from "@continuum/shared";
 import type { AttestationService } from "@continuum/shared";
-import { compareAnchoredTxs } from "./boundaries.ts";
+import { addressesEqual, compareAnchoredTxs, hederaEvidenceRefs, txIdOf } from "./boundaries.ts";
 import { publishTopicMessage } from "./hcs.ts";
 import { getContractResult, getHederaTransaction, getTopicMessage } from "./mirror.ts";
 
@@ -94,6 +94,7 @@ function compactHcsMessage(att: RecoveryAttestation, signature: string, evidence
       pay: att.verificationTransaction.id,
       ...(att.rejectedOldAuthorityTransaction ? { rej: att.rejectedOldAuthorityTransaction.id } : {}),
       ...(att.ensUpdateTransaction ? { ens: att.ensUpdateTransaction.id } : {}),
+      ...(att.attackTransaction ? { atk: att.attackTransaction.id } : {}),
     },
   };
   const json = JSON.stringify(msg);
@@ -221,12 +222,55 @@ export const attestationService: AttestationService = {
       ["verification_tx", attestation.verificationTransaction],
     ];
     if (attestation.rejectedOldAuthorityTransaction) refs.push(["rejected_old_authority_tx", attestation.rejectedOldAuthorityTransaction]);
+    if (attestation.attackTransaction) refs.push(["attack_tx", attestation.attackTransaction]);
     if (attestation.ensUpdateTransaction) refs.push(["ens_update_tx", attestation.ensUpdateTransaction]);
     const erc8004Tx = (attestation as RecoveryAttestation & { erc8004FeedbackTx?: TxRef }).erc8004FeedbackTx;
     if (erc8004Tx) refs.push(["erc8004_feedback_tx", erc8004Tx]);
     for (const [name, ref] of refs) {
       const r = await checkTxRef(ref);
       push(name, r.passed, r.detail);
+    }
+
+    // 4b. The refused call must be present and recorded as reverted. Older documents
+    // that do not name one are not failed for its absence.
+    if (attestation.attackTransaction) {
+      const atk = attestation.attackTransaction;
+      const reverted = atk.status === "reverted";
+      const confirmed = checks.find((c) => c.name === "attack_tx");
+      push(
+        "attack_reverted",
+        reverted && confirmed?.passed === true,
+        reverted
+          ? `refused-call tx ${txIdOf(atk)} is recorded as reverted${confirmed?.passed ? " and the mirror node agrees" : "; mirror read did not confirm it"}`
+          : `refused-call tx ${txIdOf(atk)} is recorded as ${atk.status}, not reverted`,
+      );
+    }
+
+    // 4c. Every Hedera evidence transaction must have been sent to the vault named
+    // on the attestation. A document with no vault cannot make this claim.
+    if (!attestation.vault) {
+      push("evidence_sent_to_vault", false, "attestation names no vault, so evidence targets cannot be checked");
+    } else {
+      const evidence = hederaEvidenceRefs(attestation);
+      const mismatches: string[] = [];
+      for (const { name, ref } of evidence) {
+        try {
+          const id = txIdOf(ref);
+          const res = await getContractResult(id);
+          if (!addressesEqual(res.to ?? "", attestation.vault)) {
+            mismatches.push(`${name} to=${res.to ?? "(none)"}`);
+          }
+        } catch (err) {
+          mismatches.push(`${name} unreadable (${(err as Error).message})`);
+        }
+      }
+      push(
+        "evidence_sent_to_vault",
+        mismatches.length === 0 && evidence.length > 0,
+        mismatches.length === 0
+          ? `${evidence.length} Hedera evidence transaction(s) were sent to vault ${attestation.vault}`
+          : `not sent to vault ${attestation.vault}: ${mismatches.join("; ")}`,
+      );
     }
 
     // 5. expiry
