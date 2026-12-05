@@ -8,9 +8,9 @@ import { formatBaseUnits, formatTime, truncMiddle } from "@/lib/format";
 
 function MoneyCard({ label, amount, accent }: { label: string; amount: string; accent?: boolean }) {
   return (
-    <div className={`rounded-xl border border-line p-5 ${accent ? "bg-accent-soft" : "bg-paper"}`}>
-      <div className="text-sm text-ink-3">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums text-ink">{amount}</div>
+    <div className={`rounded-lg border border-line p-5 ${accent ? "bg-accent-soft" : "bg-paper"}`}>
+      <div className="label">{label}</div>
+      <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-ink">{amount}</div>
     </div>
   );
 }
@@ -20,7 +20,7 @@ export default function EconomicsPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold text-ink">Economics</h1>
+      <h1 className="text-3xl font-semibold tracking-tight text-ink">Economics</h1>
       <p className="text-sm text-ink-3">
         Every entry below comes from the Continuum ledger via the API. External revenue is
         clearly separated from demo revenue. Each entry links to HashScan.
@@ -30,9 +30,9 @@ export default function EconomicsPage() {
         {ledger.state === "ready" && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-              <div className="rounded-xl border border-line bg-accent-soft p-5">
-                <div className="text-sm text-ink-3">External revenue</div>
-                <div className="mt-1 text-2xl font-semibold tabular-nums text-ink">
+              <div className="rounded-lg border border-accent/40 bg-accent-soft p-5">
+                <div className="label text-accent">External revenue</div>
+                <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-ink">
                   {formatBaseUnits(ledger.data.revenue.external, ledger.data.assetDecimals, ledger.data.asset)}
                 </div>
                 <p className="mt-2 text-xs text-ink-3">
@@ -81,13 +81,13 @@ export default function EconomicsPage() {
                   <table className="w-full text-left text-sm">
                     <thead>
                       <tr className="border-b border-line text-xs uppercase tracking-wide text-ink-3">
-                        <th className="py-2 pr-3 font-medium">Time</th>
-                        <th className="py-2 pr-3 font-medium">Direction</th>
-                        <th className="py-2 pr-3 font-medium">Service</th>
-                        <th className="py-2 pr-3 font-medium">Amount</th>
-                        <th className="py-2 pr-3 font-medium">Counterparty</th>
-                        <th className="py-2 pr-3 font-medium">Status</th>
-                        <th className="py-2 font-medium">Tx</th>
+                        <th className="label py-2 pr-3 font-semibold">Time</th>
+                        <th className="label py-2 pr-3 font-semibold">Direction</th>
+                        <th className="label py-2 pr-3 font-semibold">Service</th>
+                        <th className="label py-2 pr-3 font-semibold">Amount</th>
+                        <th className="label py-2 pr-3 font-semibold">Counterparty</th>
+                        <th className="label py-2 pr-3 font-semibold">Status</th>
+                        <th className="label py-2 font-semibold">Tx</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
@@ -96,7 +96,7 @@ export default function EconomicsPage() {
                           <td className="py-2 pr-3 whitespace-nowrap text-ink-3">{formatTime(e.timestamp)}</td>
                           <td className="py-2 pr-3"><StatusBadge value={e.direction} /></td>
                           <td className="py-2 pr-3 text-ink-2">{e.serviceType.replace(/_/g, " ")}</td>
-                          <td className="py-2 pr-3 tabular-nums text-ink">
+                          <td className="whitespace-nowrap py-2 pr-3 tabular-nums text-ink">
                             {formatBaseUnits(e.amount, e.assetDecimals, e.asset)}
                           </td>
                           <td className="py-2 pr-3">

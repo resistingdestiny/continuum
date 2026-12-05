@@ -61,23 +61,23 @@ export default function AgentPage({ params }: { params: Promise<{ ens: string }>
         <Panel title="Registered with Continuum" subtitle="what the API knows about this agent">
           <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm md:grid-cols-2">
             <div>
-              <dt className="text-ink-3">Agent id</dt>
+              <dt className="label">Agent id</dt>
               <dd className="mono text-ink-2">{agent.agentId}</dd>
             </div>
             <div>
-              <dt className="text-ink-3">Credential version</dt>
+              <dt className="label">Credential version</dt>
               <dd className="tabular-nums text-ink-2">v{agent.credentialVersion}</dd>
             </div>
             <div>
-              <dt className="text-ink-3">Vault executor (from API)</dt>
+              <dt className="label">Vault executor (from API)</dt>
               <dd><HashValue value={agent.executionAccount} /></dd>
             </div>
             <div>
-              <dt className="text-ink-3">Treasury</dt>
+              <dt className="label">Treasury</dt>
               <dd><HashValue value={agent.treasuryAddress} /></dd>
             </div>
             <div className="md:col-span-2">
-              <dt className="text-ink-3">ERC-8004 agent id</dt>
+              <dt className="label">ERC-8004 agent id</dt>
               <dd>
                 {erc8004Id ? (
                   <span className="mono text-ink-2">{erc8004Id}</span>

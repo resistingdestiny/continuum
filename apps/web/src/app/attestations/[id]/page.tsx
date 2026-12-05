@@ -82,32 +82,32 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
               <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm md:grid-cols-2">
                 {attestation.data.vault && (
                   <div className="md:col-span-2">
-                    <dt className="text-ink-3">Vault covered by this attestation</dt>
+                    <dt className="label">Vault covered by this attestation</dt>
                     <dd><HashValue value={attestation.data.vault} /></dd>
                   </div>
                 )}
                 <div>
-                  <dt className="text-ink-3">Previous execution account</dt>
+                  <dt className="label">Previous execution account</dt>
                   <dd><HashValue value={attestation.data.previousExecutionAccount} /></dd>
                 </div>
                 <div>
-                  <dt className="text-ink-3">Replacement execution account</dt>
+                  <dt className="label">Replacement execution account</dt>
                   <dd><HashValue value={attestation.data.replacementExecutionAccount} /></dd>
                 </div>
                 <div>
-                  <dt className="text-ink-3">Treasury before</dt>
+                  <dt className="label">Treasury before</dt>
                   <dd className="tabular-nums">{formatHbar(attestation.data.treasuryBalanceBefore)} HBAR</dd>
                 </div>
                 <div>
-                  <dt className="text-ink-3">Treasury after</dt>
+                  <dt className="label">Treasury after</dt>
                   <dd className="tabular-nums">{formatHbar(attestation.data.treasuryBalanceAfter)} HBAR</dd>
                 </div>
                 <div>
-                  <dt className="text-ink-3">Recovery duration</dt>
+                  <dt className="label">Recovery duration</dt>
                   <dd>{(attestation.data.recoveryDurationMs / 1000).toFixed(1)} s</dd>
                 </div>
                 <div>
-                  <dt className="text-ink-3">Identity continuity</dt>
+                  <dt className="label">Identity continuity</dt>
                   <dd>{attestation.data.identityContinuityVerified ? "verified" : "not verified"}</dd>
                 </div>
               </dl>

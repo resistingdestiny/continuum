@@ -17,8 +17,15 @@ function FindingList({ findings }: { findings: SecurityPosture["findings"] }) {
     <ul className="space-y-1.5">
       {findings.map((f) => (
         <li key={f.id} className="flex items-start gap-2 text-sm">
-          <span className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${f.passed ? "bg-green" : "bg-amber"}`} />
-          <span className="text-ink-2">
+          <span
+            className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-bold ${
+              f.passed ? "bg-green-soft text-green" : "bg-amber-soft text-amber"
+            }`}
+            aria-label={f.passed ? "passed" : "needs attention"}
+          >
+            {f.passed ? "✓" : "!"}
+          </span>
+          <span className="min-w-0 text-ink-2 [overflow-wrap:anywhere]">
             <span className="font-medium">{f.title}</span>
             <span className="text-ink-3"> · {f.detail}</span>
           </span>
@@ -96,23 +103,32 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
   }, [p, jobs, agent.agentId]);
 
   return (
-    <div className="rounded-xl border border-line bg-paper p-5">
+    <div className="rounded-lg border border-line bg-bg/40 p-5">
       <div className="flex flex-wrap items-center gap-3">
-        <h3 className="text-lg font-semibold text-ink">{agent.ensName}</h3>
+        <span
+          className="flex h-10 w-10 items-center justify-center rounded-lg border border-line-2 bg-gradient-to-br from-green-soft to-accent-soft text-base font-semibold text-ink"
+          aria-hidden
+        >
+          {agent.ensName.slice(0, 1).toUpperCase()}
+        </span>
+        <div className="min-w-0">
+          <div className="label">Protected agent</div>
+          <h3 className="mono text-lg font-semibold text-ink">{agent.ensName}</h3>
+        </div>
         {p ? (
           <StatusBadge value={p.status} />
         ) : (
           <StatusBadge value="unknown" label={posture.state === "error" ? "no assessment yet" : "loading"} />
         )}
-        <span className="mono text-xs text-ink-3">
+        <span className="mono rounded border border-line px-1.5 py-0.5 text-xs text-ink-3">
           credential v{p?.vault?.credentialVersion ?? agent.credentialVersion}
         </span>
       </div>
 
-      <dl className="mt-4 grid grid-cols-1 gap-x-6 gap-y-3 text-sm md:grid-cols-2">
+      <dl className="mt-5 grid grid-cols-1 overflow-hidden rounded-lg border border-line text-sm md:grid-cols-2 [&>div]:border-line [&>div]:p-4 md:[&>div:nth-child(odd)]:border-r md:[&>div:last-child]:border-r-0 [&>div:not(:last-child)]:border-b">
         <div>
-          <dt className="text-ink-3">Treasury balance</dt>
-          <dd className="tabular-nums text-lg font-medium text-ink">
+          <dt className="label">Treasury balance</dt>
+          <dd className="mt-1 text-2xl font-semibold tracking-tight tabular-nums text-ink">
             {p?.vault ? `${formatHbar(p.vault.balance)} HBAR` : "not available yet"}
           </dd>
           {p?.vaultReadAt && (
@@ -120,14 +136,14 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
           )}
         </div>
         <div>
-          <dt className="text-ink-3">Vault contract</dt>
-          <dd>
+          <dt className="label">Vault contract</dt>
+          <dd className="mt-1.5">
             <HashValue value={p?.vault?.address ?? agent.treasuryAddress} />
           </dd>
         </div>
         <div>
-          <dt className="text-ink-3">Active executor</dt>
-          <dd>
+          <dt className="label">Active executor</dt>
+          <dd className="mt-1.5">
             {p?.vault ? <HashValue value={p.vault.executor} /> : <span className="text-ink-3">not available yet</span>}
           </dd>
           {p?.vaultReadAt && (
@@ -135,17 +151,18 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
           )}
         </div>
         <div>
-          <dt className="text-ink-3">Guardian</dt>
-          <dd>{p?.vault ? <HashValue value={p.vault.guardian} /> : <span className="text-ink-3">not available yet</span>}</dd>
+          <dt className="label">Guardian</dt>
+          <dd className="mt-1.5">{p?.vault ? <HashValue value={p.vault.guardian} /> : <span className="text-ink-3">not available yet</span>}</dd>
         </div>
         <div className="md:col-span-2">
-          <dt className="text-ink-3">Revoked executors</dt>
-          <dd className="mt-1 flex flex-wrap gap-2">
+          <dt className="label">Revoked executors</dt>
+          <dd className="mt-2 flex flex-wrap gap-2">
             {revokedExecutors.length === 0 ? (
               <span className="text-ink-3">none recorded</span>
             ) : (
               revokedExecutors.map((addr) => (
-                <span key={addr} className="inline-flex items-center rounded-md bg-red-soft px-2 py-0.5">
+                <span key={addr} className="inline-flex items-center gap-1.5 rounded-md bg-red-soft px-1.5 py-0.5 ring-1 ring-inset ring-red/25">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-red">revoked</span>
                   <HashValue value={addr} />
                 </span>
               ))
@@ -156,15 +173,21 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
 
       {postureMeta.current && (
         <div className="mt-4 border-t border-line pt-4">
-          <div className="mb-2 flex items-center justify-between text-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
             <span className="font-medium text-ink-2">
-              {postureMeta.label}: score {postureMeta.current.score}/100
+              {postureMeta.label}: score <span className="tabular-nums text-ink">{postureMeta.current.score}/100</span>
             </span>
-            <span className="text-ink-3">{formatTime(postureMeta.current.assessedAt)}</span>
+            <span className="tabular-nums text-ink-3">{formatTime(postureMeta.current.assessedAt)}</span>
+          </div>
+          <div className="mb-4 h-1.5 overflow-hidden rounded-full bg-wash" aria-hidden>
+            <div
+              className={`h-full rounded-full ${postureMeta.current.score >= 90 ? "bg-green" : postureMeta.current.score >= 60 ? "bg-amber" : "bg-red"}`}
+              style={{ width: `${Math.max(0, Math.min(100, postureMeta.current.score))}%` }}
+            />
           </div>
           <FindingList findings={postureMeta.current.findings} />
           {postureMeta.before && (
-            <details className="mt-3 rounded-lg border border-line bg-wash p-3 text-sm">
+            <details className="mt-3 rounded-md border border-line bg-wash/60 p-3 text-sm">
               <summary className="cursor-pointer text-ink-3">
                 Before
                 {postureMeta.before.score !== undefined ? `: score ${postureMeta.before.score}/100` : ""}
@@ -188,7 +211,7 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
 
       <div className="mt-4 border-t border-line pt-4">
         <div className="flex items-center justify-between text-sm">
-          <span className="font-medium text-ink-2">Identity</span>
+          <span className="label">Identity</span>
           <Link href={`/agents/${encodeURIComponent(agent.ensName)}`} className="text-accent hover:underline">
             full ENS records →
           </Link>
@@ -211,7 +234,7 @@ function CheckList({ checks }: { checks: { name: string; passed: boolean; detail
   return (
     <div className="mt-2 space-y-1.5">
       {failed.map((c) => (
-        <div key={c.name} className="rounded-lg border border-red bg-red-soft p-2.5 text-sm">
+        <div key={c.name} className="rounded-md border border-red/40 bg-red-soft p-2.5 text-sm">
           <div className="font-semibold text-red">{c.name} failed</div>
           {c.detail && <div className="mt-0.5 text-ink-2">{c.detail}</div>}
         </div>
@@ -229,7 +252,7 @@ function CheckList({ checks }: { checks: { name: string; passed: boolean; detail
 function JobStepper({ job }: { job: Job }) {
   const steps = collapseTimeline(job.timeline, job.status);
   return (
-    <div className="rounded-xl border border-line bg-paper p-5">
+    <div className="rounded-lg border border-line bg-bg/40 p-5">
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="text-base font-semibold text-ink">{job.kind.replace(/_/g, " ")}</h3>
         <StatusBadge value={job.status} />
@@ -365,13 +388,13 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold text-ink">Dashboard</h1>
+        <h1 className="text-3xl font-semibold tracking-tight text-ink">Dashboard</h1>
         <div className="flex flex-col items-end gap-1">
           <button
             type="button"
             onClick={() => void startExercise()}
             disabled={starting || cooldownLeft > 0 || remaining === 0}
-            className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
+            className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
           >
             {starting
               ? "Starting…"

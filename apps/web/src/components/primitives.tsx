@@ -19,10 +19,22 @@ export function CopyButton({ text }: { text: string }) {
           // clipboard unavailable
         }
       }}
-      aria-label="Copy"
-      className="ml-1 rounded border border-line px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-ink-3 hover:bg-wash"
+      aria-label={copied ? "Copied" : "Copy"}
+      title={copied ? "Copied" : "Copy"}
+      className={`inline-flex h-5 w-5 items-center justify-center rounded border border-line transition-colors hover:border-line-2 hover:bg-wash ${
+        copied ? "text-green" : "text-ink-3 hover:text-ink"
+      }`}
     >
-      {copied ? "copied" : "copy"}
+      {copied ? (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden>
+          <path d="M5 12.5 10 17 19 7" />
+        </svg>
+      ) : (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
+          <rect x="8" y="8" width="12" height="12" rx="2" />
+          <path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" />
+        </svg>
+      )}
     </button>
   );
 }
@@ -31,7 +43,7 @@ export function CopyButton({ text }: { text: string }) {
 export function HashValue({ value, head = 10, tail = 8 }: { value: string; head?: number; tail?: number }) {
   return (
     <span className="inline-flex items-center gap-1">
-      <span className="mono text-xs text-ink-2" title={value}>
+      <span className="mono whitespace-nowrap rounded bg-wash px-1.5 py-0.5 text-xs text-ink-2" title={value}>
         {truncMiddle(value, head, tail)}
       </span>
       <CopyButton text={value} />
@@ -68,7 +80,12 @@ const badgeStyles: Record<string, string> = {
 export function StatusBadge({ value, label }: { value: string; label?: string }) {
   const style = badgeStyles[value] ?? "bg-wash text-ink-3";
   return (
-    <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${style}`}>
+    <span
+      className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset ring-current/20 ${
+        label ? "" : "uppercase tracking-wide"
+      } ${style}`}
+    >
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" aria-hidden />
       {(label ?? value).replace(/_/g, " ")}
     </span>
   );
@@ -81,7 +98,7 @@ export function TxLink({ tx }: { tx: TxRef }) {
       href={tx.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="mono inline-flex items-center gap-1 text-xs text-accent hover:underline"
+      className="mono inline-flex items-center gap-1 text-xs text-accent hover:text-ink hover:underline"
       title={tx.id}
     >
       {truncMiddle(tx.evmHash ?? tx.id, 10, 8)}

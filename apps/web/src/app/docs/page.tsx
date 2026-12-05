@@ -8,7 +8,7 @@ import { formatBaseUnits } from "@/lib/format";
 
 function CodeBlock({ children }: { children: string }) {
   return (
-    <pre className="mono overflow-x-auto rounded-lg bg-ink p-4 text-xs leading-relaxed text-paper">
+    <pre className="mono overflow-x-auto rounded-lg border border-line bg-bg p-4 text-xs leading-relaxed text-ink-2">
       {children}
     </pre>
   );
@@ -68,7 +68,7 @@ export default function DocsPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold text-ink">Integration guide</h1>
+      <h1 className="text-3xl font-semibold tracking-tight text-ink">Integration guide</h1>
       <p className="text-sm text-ink-3">
         Hire Continuum like any other agent-to-agent service. Discovery happens through ENS,
         payment through the HTTP 402 flow on Hedera testnet.
@@ -106,10 +106,10 @@ export default function DocsPage() {
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-line text-xs uppercase tracking-wide text-ink-3">
-                    <th className="py-2 pr-3 font-medium">Service</th>
-                    <th className="py-2 pr-3 font-medium">Endpoint</th>
-                    <th className="py-2 pr-3 font-medium">Price</th>
-                    <th className="py-2 font-medium">Description</th>
+                    <th className="label py-2 pr-3 font-semibold">Service</th>
+                    <th className="label py-2 pr-3 font-semibold">Endpoint</th>
+                    <th className="label py-2 pr-3 font-semibold">Price</th>
+                    <th className="label py-2 font-semibold">Description</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
@@ -117,7 +117,7 @@ export default function DocsPage() {
                     <tr key={s.id}>
                       <td className="py-2 pr-3 font-medium text-ink">{s.id.replace(/_/g, " ")}</td>
                       <td className="mono py-2 pr-3 text-xs text-ink-2">{s.method} {s.path}</td>
-                      <td className="py-2 pr-3 tabular-nums text-ink">
+                      <td className="whitespace-nowrap py-2 pr-3 tabular-nums text-ink">
                         {s.price.display || formatBaseUnits(s.price.amount, s.price.decimals, s.price.asset)}
                       </td>
                       <td className="py-2 text-ink-3">{s.description}</td>

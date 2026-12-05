@@ -13,7 +13,7 @@ export default function AttestationsPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold text-ink">Attestations</h1>
+      <h1 className="text-3xl font-semibold tracking-tight text-ink">Attestations</h1>
       <p className="text-sm text-ink-3">
         Every attestation below is anchored on Hedera Consensus Service and verifiable
         against on-chain evidence. Nothing here is generated locally.
@@ -24,37 +24,60 @@ export default function AttestationsPage() {
           isEmpty={attestations.state === "ready" && attestations.data.length === 0}
           emptyLabel="No attestations yet. They appear here after the first verified recovery exercise."
         >
-          <ul className="divide-y divide-line">
-            {attestations.state === "ready" &&
-              attestations.data.map((a: RecoveryAttestation) => (
-                <li key={a.attestationId} className="py-4">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Link href={`/attestations/${a.attestationId}`} className="text-base font-medium text-accent hover:underline">
-                      {a.testScenario}
-                    </Link>
-                    <StatusBadge value={a.testResult} />
-                    <span className="text-xs text-ink-3">{formatTime(a.issuedAt)}</span>
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-4 text-sm text-ink-3">
-                    <span>agent <span className="mono">{truncMiddle(a.agentId, 8, 4)}</span></span>
-                    <span>duration {(a.recoveryDurationMs / 1000).toFixed(1)} s</span>
-                    <span>
-                      treasury {formatHbar(a.treasuryBalanceBefore)} → {formatHbar(a.treasuryBalanceAfter)}
-                    </span>
-                    {a.hcsReference && (
-                      <a
-                        href={a.hcsReference.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mono text-xs text-accent hover:underline"
-                      >
-                        HCS #{a.hcsReference.sequenceNumber} ↗
-                      </a>
-                    )}
-                  </div>
-                </li>
-              ))}
-          </ul>
+          <div className="-mx-5 -my-5 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-line text-left">
+                  <th className="label px-5 py-3 font-semibold">Attestation</th>
+                  <th className="label px-3 py-3 font-semibold">Result</th>
+                  <th className="label px-3 py-3 font-semibold">Issued</th>
+                  <th className="label px-3 py-3 font-semibold">Agent</th>
+                  <th className="label px-3 py-3 text-right font-semibold">Duration</th>
+                  <th className="label px-3 py-3 text-right font-semibold">Treasury (HBAR)</th>
+                  <th className="label px-5 py-3 text-right font-semibold">HCS</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {attestations.state === "ready" &&
+                  attestations.data.map((a: RecoveryAttestation) => (
+                    <tr key={a.attestationId} className="transition-colors hover:bg-wash/60">
+                      <td className="px-5 py-3">
+                        <Link href={`/attestations/${a.attestationId}`} className="font-medium text-accent hover:underline">
+                          {a.testScenario}
+                        </Link>
+                        <div className="mono mt-0.5 text-xs text-ink-3">{a.attestationId}</div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <StatusBadge value={a.testResult} />
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap tabular-nums text-ink-2">{formatTime(a.issuedAt)}</td>
+                      <td className="px-3 py-3">
+                        <span className="mono text-ink-2">{truncMiddle(a.agentId, 8, 4)}</span>
+                      </td>
+                      <td className="px-3 py-3 text-right tabular-nums text-ink-2">
+                        {(a.recoveryDurationMs / 1000).toFixed(1)} s
+                      </td>
+                      <td className="px-3 py-3 text-right whitespace-nowrap tabular-nums text-ink-2">
+                        {formatHbar(a.treasuryBalanceBefore)} <span className="text-ink-3">→</span>{" "}
+                        <span className="text-ink">{formatHbar(a.treasuryBalanceAfter)}</span>
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        {a.hcsReference && (
+                          <a
+                            href={a.hcsReference.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mono text-xs text-accent hover:underline"
+                          >
+                            #{a.hcsReference.sequenceNumber} ↗
+                          </a>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
         </StateBox>
       </Panel>
     </div>

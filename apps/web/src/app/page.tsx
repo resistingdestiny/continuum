@@ -7,7 +7,8 @@ import { usePoll } from "@/lib/usePoll";
 import { erc8004IdOf, ensAppUrl, ENS_KEYS } from "@/lib/ens";
 import { EnsLivePanel } from "@/components/ens-panel";
 import { Panel } from "@/components/panel";
-import { StatusBadge } from "@/components/primitives";
+import { CopyButton, StatusBadge } from "@/components/primitives";
+import { SeparationMap } from "@/components/separation-map";
 import { formatHbar } from "@/lib/format";
 
 const CONTINUUM_TEXT_KEYS = [
@@ -22,9 +23,9 @@ const CONTINUUM_DATA_KEYS = [ENS_KEYS.paymentPreference] as const;
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
-    <div className="rounded-xl border border-line bg-paper p-5">
-      <div className="text-sm text-ink-3">{label}</div>
-      <div className="mt-1 text-3xl font-semibold tabular-nums text-ink">{value}</div>
+    <div className="px-6 py-5">
+      <div className="label">{label}</div>
+      <div className="mt-2 text-3xl font-semibold tracking-tight tabular-nums text-ink">{value}</div>
       {hint && <div className="mt-1 text-xs text-ink-3">{hint}</div>}
     </div>
   );
@@ -68,67 +69,85 @@ export default function LandingPage() {
   }, [agents, attestations, ledger]);
 
   return (
-    <div className="space-y-12">
-      <section className="max-w-3xl pt-6">
-        <h1 className="text-4xl font-semibold leading-tight tracking-tight text-ink">
-          The security layer for the autonomous agent economy
-        </h1>
-        <p className="mt-4 text-lg text-ink-3">
-          Continuum is an autonomous security agent that other agents hire. It watches the
-          treasury, and when an execution key is compromised it replaces it and proves the
-          recovery with an on-chain attestation.
-        </p>
-        {manifest.state === "ready" && manifest.data.ensName !== "unset" && (
-          <p className="mono mt-3 text-sm text-ink-2">
-            Find us on ENS: <span className="font-semibold">{manifest.data.ensName}</span>
-          </p>
-        )}
-        <div className="mt-6 flex gap-3">
-          <Link
-            href="/dashboard"
-            className="rounded-lg bg-ink px-4 py-2 text-sm font-medium text-paper hover:bg-ink-2"
-          >
-            Open the live dashboard
-          </Link>
-          <Link
-            href="/docs"
-            className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-ink hover:bg-wash"
-          >
-            Integration guide
-          </Link>
+    <div className="space-y-10">
+      <section className="relative overflow-hidden rounded-xl border border-line bg-paper">
+        <div
+          className="grid-bg pointer-events-none absolute inset-0 [mask-image:radial-gradient(ellipse_at_70%_40%,black,transparent_75%)]"
+          aria-hidden
+        />
+        <div className="relative grid items-center gap-8 p-8 md:p-10 lg:grid-cols-[1fr_1.15fr]">
+          <div>
+            <div className="label flex items-center gap-2">
+              <span className="live-dot" />
+              Agent security on Hedera and ENS
+            </div>
+            <h1 className="mt-4 text-4xl font-semibold leading-[1.08] tracking-tight text-ink md:text-5xl">
+              The security layer for the autonomous agent economy
+            </h1>
+            <p className="mt-5 max-w-xl text-base leading-relaxed text-ink-2">
+              Continuum is an autonomous security agent that other agents hire. It watches the
+              treasury, and when an execution key is compromised it replaces it and proves the
+              recovery with an on-chain attestation.
+            </p>
+            {manifest.state === "ready" && manifest.data.ensName !== "unset" && (
+              <p className="mt-4 flex flex-wrap items-center gap-2 text-sm text-ink-3">
+                Find us on ENS:
+                <span className="mono rounded border border-line bg-wash px-2 py-0.5 text-ink">
+                  {manifest.data.ensName}
+                </span>
+                <CopyButton text={manifest.data.ensName} />
+              </p>
+            )}
+            <div className="mt-7 flex flex-wrap gap-3">
+              <Link
+                href="/dashboard"
+                className="rounded-md bg-ink px-4 py-2 text-sm font-semibold text-bg hover:bg-white"
+              >
+                Open the live dashboard
+              </Link>
+              <Link
+                href="/docs"
+                className="rounded-md border border-line-2 px-4 py-2 text-sm font-medium text-ink hover:bg-wash"
+              >
+                Integration guide
+              </Link>
+            </div>
+          </div>
+          <div className="hidden sm:block">
+            <SeparationMap />
+          </div>
+        </div>
+
+        <div className="relative border-t border-line">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-6 pt-4">
+            <h2 className="label">Live numbers</h2>
+            {manifest.state === "ready" && <StatusBadge value="info" label={`API ${manifest.data.apiBase}`} />}
+          </div>
+          <div className="grid grid-cols-1 divide-y divide-line md:grid-cols-3 md:divide-x md:divide-y-0">
+            <Stat label="Agents protected" value={numbers.agentsProtected} hint="registered with Continuum" />
+            <Stat label="Recoveries verified" value={numbers.recoveries} hint="passed attestations" />
+            <Stat label="Revenue" value={numbers.revenue} hint="external plus demo" />
+          </div>
+          {(agents.state === "error" || attestations.state === "error" || ledger.state === "error") && (
+            <p className="px-6 pb-4 text-sm text-ink-3">
+              Some numbers are not available yet: the Continuum API is starting up or has not
+              recorded activity. Nothing here is mocked.
+            </p>
+          )}
         </div>
       </section>
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {steps.map((s, i) => (
-          <div key={s.title} className="rounded-xl border border-line bg-paper p-5">
-            <div className="mono text-xs text-accent">Step {i + 1}</div>
-            <h3 className="mt-2 text-base font-semibold text-ink">{s.title}</h3>
-            <p className="mt-1 text-sm text-ink-3">{s.body}</p>
+          <div key={s.title} className="rounded-lg border border-line bg-paper p-5 transition-colors hover:border-line-2">
+            <div className="flex items-center justify-between">
+              <span className="mono text-xs text-accent">{String(i + 1).padStart(2, "0")}</span>
+              <span className="label">Step {i + 1}</span>
+            </div>
+            <h3 className="mt-3 text-base font-semibold text-ink">{s.title}</h3>
+            <p className="mt-1.5 text-sm leading-relaxed text-ink-3">{s.body}</p>
           </div>
         ))}
-      </section>
-
-      <section>
-        <h2 className="mb-4 text-base font-semibold text-ink">
-          Live numbers
-          {manifest.state === "ready" && (
-            <span className="ml-2">
-              <StatusBadge value="info" label={`API ${manifest.data.apiBase}`} />
-            </span>
-          )}
-        </h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <Stat label="Agents protected" value={numbers.agentsProtected} hint="registered with Continuum" />
-          <Stat label="Recoveries verified" value={numbers.recoveries} hint="passed attestations" />
-          <Stat label="Revenue" value={numbers.revenue} hint="external plus demo" />
-        </div>
-        {(agents.state === "error" || attestations.state === "error" || ledger.state === "error") && (
-          <p className="mt-3 text-sm text-ink-3">
-            Some numbers are not available yet: the Continuum API is starting up or has not
-            recorded activity. Nothing here is mocked.
-          </p>
-        )}
       </section>
 
       {manifest.state === "ready" && manifest.data.ensName !== "unset" && (
