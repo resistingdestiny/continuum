@@ -35,6 +35,7 @@ interface IContinuumVault {
     error PerTxLimitExceeded(uint256 amount, uint256 limit);
     error DailyLimitExceeded(uint256 wouldSpend, uint256 limit);
     error InvalidExecutor();
+    error InvalidLimits();
     error TransferFailed();
 
     // ---- views ----

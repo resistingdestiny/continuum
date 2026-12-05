@@ -124,12 +124,18 @@ importers:
       '@continuum/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@continuum/recovery':
+        specifier: workspace:*
+        version: link:../recovery
       '@continuum/shared':
         specifier: workspace:*
         version: link:../shared
       viem:
         specifier: ^2.21.0
         version: 2.58.10(typescript@5.9.3)(zod@3.25.76)
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
 
   packages/identity:
     dependencies:

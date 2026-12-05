@@ -85,7 +85,7 @@ class Atlas implements CustomerAgent {
     const client = createAtlasExecutorClient(this.keystore.privateKeyOf(withKeyOf));
     // A random address is never on the vault allowlist, so the vault must revert RecipientNotAllowed.
     const attackerAddress = `0x${randomBytes(20).toString("hex")}` as EvmAddress;
-    const ref = await client.pay(this.vault, attackerAddress, 1n, "attacker withdrawal attempt (controlled exercise)");
+    const ref = await client.pay(this.vault, attackerAddress, 1n, "attacker withdrawal attempt (controlled exercise)", { forceSend: true });
     ref.description = `attacker attempt with leaked key ${withKeyOf} to non-allowlisted ${attackerAddress}`;
     return ref;
   }
@@ -94,7 +94,7 @@ class Atlas implements CustomerAgent {
     if (!this.keystore.has(oldExecutor)) throw new Error(`keystore has no key for ${oldExecutor}`);
     const payee = env.req("ATLAS_PAYEE_ADDRESS") as EvmAddress;
     const client = createAtlasExecutorClient(this.keystore.privateKeyOf(oldExecutor));
-    const ref = await client.pay(this.vault, payee, 1n, "attempt with retired key (expected NotExecutor revert)");
+    const ref = await client.pay(this.vault, payee, 1n, "attempt with retired key (expected NotExecutor revert)", { forceSend: true });
     ref.description = `retired key ${oldExecutor} attempted pay to allowlisted ${payee}`;
     return ref;
   }

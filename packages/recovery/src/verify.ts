@@ -87,16 +87,20 @@ export const recoveryVerifier: RecoveryVerifier = {
         (rotationVersion !== undefined ? ` (rotation event reports ${rotationVersion})` : ""),
     );
 
-    // ---- rejected old-authority tx: failed on chain, from == previous executor
+    // ---- rejected old-authority tx: failed on chain, from == previous executor.
+    // The mirror node's `from` is the account-num (long-zero) address, so read the sender
+    // from the JSON-RPC transaction itself instead.
     try {
-      const rejRes = await getContractResult(input.rejectedOldAuthorityTx.evmHash ?? input.rejectedOldAuthorityTx.id);
-      const ok = rejRes.result !== "SUCCESS" && eq(rejRes.from, input.previousExecutor);
+      const rejHash = (input.rejectedOldAuthorityTx.evmHash ?? input.rejectedOldAuthorityTx.id) as Hex;
+      const rejRes = await getContractResult(rejHash);
+      const rejTx = await client.getTransaction({ hash: rejHash });
+      const ok = rejRes.result !== "SUCCESS" && eq(rejTx.from, input.previousExecutor);
       push(
         "old_authority_rejected",
         ok,
         `tx ${rejRes.hash}: result=${rejRes.result}` +
           (rejRes.error_message ? `, error=${rejRes.error_message}` : "") +
-          `, from=${rejRes.from}`,
+          `, from=${rejTx.from}`,
       );
     } catch (err) {
       push("old_authority_rejected", false, `could not confirm rejected tx: ${(err as Error).message}`);
@@ -104,7 +108,9 @@ export const recoveryVerifier: RecoveryVerifier = {
 
     // ---- permitted tx: success, from == replacement, Payment event to an allowlisted recipient
     try {
-      const payRes = await getContractResult(input.permittedActionTx.evmHash ?? input.permittedActionTx.id);
+      const payHash = (input.permittedActionTx.evmHash ?? input.permittedActionTx.id) as Hex;
+      const payRes = await getContractResult(payHash);
+      const payTx = await client.getTransaction({ hash: payHash });
       const events = parseEventLogs({ abi: VAULT_ABI, logs: mirrorLogs(payRes.logs), eventName: "Payment" });
       const ev = events[0];
       let recipientAllowed = false;
@@ -118,7 +124,7 @@ export const recoveryVerifier: RecoveryVerifier = {
       }
       const ok =
         payRes.result === "SUCCESS" &&
-        eq(payRes.from, input.replacementExecutor) &&
+        eq(payTx.from, input.replacementExecutor) &&
         !!ev &&
         eq(ev.args.executor as string, input.replacementExecutor) &&
         recipientAllowed;
@@ -126,8 +132,8 @@ export const recoveryVerifier: RecoveryVerifier = {
         "permitted_payment",
         ok,
         payRes.result === "SUCCESS" && ev
-          ? `Payment by ${ev.args.executor} to ${ev.args.recipient} amount=${ev.args.amount} (allowlisted=${recipientAllowed})`
-          : `permitted tx result=${payRes.result}, Payment events found=${events.length}, from=${payRes.from}`,
+          ? `Payment by ${payTx.from} to ${ev.args.recipient} amount=${ev.args.amount} (allowlisted=${recipientAllowed})`
+          : `permitted tx result=${payRes.result}, Payment events found=${events.length}, from=${payTx.from}`,
       );
     } catch (err) {
       push("permitted_payment", false, `could not confirm permitted tx: ${(err as Error).message}`);
