@@ -605,14 +605,18 @@ export function verdictBanner(steps: CheckStep[], predates: boolean): CheckBanne
     const text = legacyOutcome(asChecks).replace("checks re-verified", "chain checks re-verified");
     return { kind: "legacy", label: "LEGACY", text };
   }
-  const requiredSkip = counted.filter((s) => s.status === "skipped" && REQUIRED_STEP_IDS.has(s.id));
-  if (requiredSkip.length > 0) {
-    const reasons = [...new Set(requiredSkip.map((s) => s.read).filter(Boolean))];
+  // PASS needs every counted check to pass, the same rule as the server's outcome
+  // (withLegacyOutcome): any skipped check, required or not, makes it incomplete.
+  const skippedSteps = counted.filter((s) => s.status === "skipped");
+  if (skippedSteps.length > 0) {
+    const required = skippedSteps.filter((s) => REQUIRED_STEP_IDS.has(s.id)).length;
+    const reasons = [...new Set(skippedSteps.map((s) => s.read).filter(Boolean))];
     const reason = reasons.length === 1 ? ` ${reasons[0]}` : "";
+    const what = required === skippedSteps.length ? "required check" : "check";
     return {
       kind: "incomplete",
       label: "INCOMPLETE",
-      text: `${requiredSkip.length} required check${requiredSkip.length === 1 ? "" : "s"} did not run: ${requiredSkip.map((s) => s.title).join(", ")}.${reason} A skipped check is not a pass.`,
+      text: `${skippedSteps.length} ${what}${skippedSteps.length === 1 ? "" : "s"} did not run: ${skippedSteps.map((s) => s.title).join(", ")}.${reason} A skipped check is not a pass.`,
     };
   }
   const passed = counted.filter((s) => s.status === "pass").length;
