@@ -48,6 +48,13 @@ export function listAgents(): RegisteredAgent[] {
   return store.list<RegisteredAgent>("agent");
 }
 
+/** Sync the registry entry with the vault's on-chain executor and credential version. */
+export async function syncAgentFromVault(agentId: string): Promise<RegisteredAgent> {
+  const agent = requireAgent(agentId);
+  const state = await readVaultState(agent.treasuryAddress);
+  return upsertAgent({ ...agent, executionAccount: state.executor, credentialVersion: state.credentialVersion });
+}
+
 export function upsertAgent(agent: RegisteredAgent): RegisteredAgent {
   return store.put("agent", agent.agentId, agent, agent.agentId);
 }
