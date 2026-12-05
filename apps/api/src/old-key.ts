@@ -33,9 +33,9 @@ export const MIN_KEY_BALANCE_TINYBARS = HEDERA_TESTNET.tinybarsPerHbar / 2n;
 
 export const COOLDOWN_MS = 15_000;
 export const PER_VISITOR_CAP = 3;
-/** Hard ceiling. The live cap is the smaller of this and what the key can pay. */
+/** Tries allowed across all visitors in one UTC day. */
 export const GLOBAL_CAP = 30;
-/** Tinybars counted per try when sizing the daily cap to the key's balance. */
+/** Measured fee of one try. Used when the gas price cannot be read. */
 export const FEE_PER_TRY_TINYBARS = (7n * HEDERA_TESTNET.tinybarsPerHbar) / 100n;
 /** Left on the key so the last allowed try can still pay its fee. */
 export const KEY_RESERVE_TINYBARS = HEDERA_TESTNET.tinybarsPerHbar / 2n;
@@ -219,16 +219,6 @@ function expandIpv6(ip: string): string[] | undefined {
 /** Salted hash of the visitor bucket. The raw address is never stored. */
 export function visitorKey(ip: string, salt: string): string {
   return createHash("sha256").update(`${salt}:${visitorBucket(ip)}`).digest("hex");
-}
-
-/**
- * Tries the key can still pay for. 0.07 HBAR per try, after a reserve, and
- * never above the hard ceiling.
- */
-export function runwayCap(balanceTinybars: bigint, ceiling = GLOBAL_CAP): number {
-  if (balanceTinybars <= KEY_RESERVE_TINYBARS) return 0;
-  const affordable = Number((balanceTinybars - KEY_RESERVE_TINYBARS) / FEE_PER_TRY_TINYBARS);
-  return Math.max(0, Math.min(ceiling, affordable));
 }
 
 export function utcDay(now: number): string {
@@ -665,7 +655,7 @@ async function nextTryCost(): Promise<bigint> {
     const weibars = TRY_GAS_LIMIT * price;
     return weibars / 10_000_000_000n;
   } catch (e) {
-    console.error("[old-key] gas price unread, using the measured fee", e instanceof Error ? e.message : e);
+    console.error("[old-key] gas price unread, using the measured fee", sanitize(e instanceof Error ? e.message : String(e)));
     return FEE_PER_TRY_TINYBARS;
   }
 }
@@ -682,7 +672,7 @@ async function countFee(deps: OldKeyDeps, hash: Hex, now: number): Promise<void>
     else recordFee(fee, now);
     if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) console.error(`[old-key] daily fee cap reached after ${hash}`);
   } catch (e) {
-    console.error("[old-key] fee total was not stored", e instanceof Error ? e.message : e);
+    console.error("[old-key] fee total was not stored", sanitize(e instanceof Error ? e.message : String(e)));
   }
 }
 

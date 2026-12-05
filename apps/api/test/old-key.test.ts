@@ -34,7 +34,6 @@ import {
   oldKeyOrigins,
   resetReadThrottle,
   setAtlasLoader,
-  runwayCap,
   tryOldKey,
   visitorBucket,
   visitorKey,
@@ -444,14 +443,6 @@ test("IPv6 addresses in one /64 share a bucket, IPv4 does not", () => {
   assert.notEqual(visitorKey(a, SALT), visitorKey(other, SALT));
   assert.notEqual(visitorBucket("203.0.113.1"), visitorBucket("203.0.113.2"));
   assert.equal(visitorBucket("::ffff:203.0.113.8"), "203.0.113.8");
-});
-
-test("the daily cap follows the key balance and never exceeds 30", () => {
-  const hbar = 100_000_000n;
-  assert.equal(runwayCap(176_000_000n), Math.floor((176_000_000 - 50_000_000) / 7_000_000));
-  assert.equal(runwayCap(50_000_000n), 0);
-  assert.equal(runwayCap(30n * 7n * hbar / 100n + hbar), 30);
-  assert.equal(runwayCap(1_000n * hbar), 30);
 });
 
 test("chain reads are throttled per bucket and globally", () => {
