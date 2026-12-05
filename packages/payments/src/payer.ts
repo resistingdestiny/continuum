@@ -16,6 +16,7 @@ import { ExactHederaScheme } from "@x402/hedera/exact/client";
 import { hashscanTxUrl, nowIso, type PaidFetch, type PaymentRecord } from "@continuum/shared";
 import { EXACT_SCHEME, HBAR_ASSET, HBAR_DECIMALS, HEDERA_NETWORK, X402_VERSION } from "./config.ts";
 import { classifyCounterparty } from "./classify.ts";
+import { getTransaction } from "./mirror.ts";
 
 export interface PaidFetchOptions {
   /** Payer Hedera account id, 0.0.x form. */
@@ -26,17 +27,27 @@ export interface PaidFetchOptions {
   maxPerRequest: bigint;
   network?: Network;
   fetchImpl?: typeof globalThis.fetch;
+  /**
+   * Confirm the settled tx on the mirror node before marking it settled.
+   * Defaults to the real mirror node. Tests inject a stub.
+   */
+  confirm?: (txId: string) => Promise<{ result: string } | undefined>;
 }
 
 export class PaymentRefusedError extends Error {}
 
-/** Choose the exact/hedera requirement, preferring HBAR (asset 0.0.0). */
+/**
+ * Choose the exact/hedera HBAR requirement. Non-HBAR assets are refused: the
+ * local spend cap is denominated in tinybars and must not be compared to
+ * another asset's base units.
+ */
 export function chooseRequirement(
   required: PaymentRequired,
   network: Network = HEDERA_NETWORK,
 ): PaymentRequirements | undefined {
-  const candidates = required.accepts.filter((r) => r.network === network && r.scheme === EXACT_SCHEME);
-  return candidates.find((r) => r.asset === HBAR_ASSET) ?? candidates[0];
+  return required.accepts.find(
+    (r) => r.network === network && r.scheme === EXACT_SCHEME && r.asset === HBAR_ASSET,
+  );
 }
 
 async function readPaymentRequired(res: Response): Promise<PaymentRequired | null> {
@@ -107,14 +118,24 @@ export function createPaidFetch(opts: PaidFetchOptions): PaidFetch {
 
     const settle = decodeSettleResponse(response);
     if (response.status === 402 || (settle && !settle.success)) {
-      throw new PaymentRefusedError(
-        `payment rejected: ${settle?.errorReason ?? "no settlement"} ${settle?.errorMessage ?? ""}`.trim(),
-      );
+      throw new PaymentRefusedError("payment rejected by the seller");
     }
     if (!settle || !settle.transaction) {
       // Paid retry returned no receipt: report the response without a payment
       // rather than inventing one.
       return { response };
+    }
+
+    // The seller's PAYMENT-RESPONSE is a claim. Record the expense as pending
+    // until the mirror node confirms the transfer; the amount is the one we
+    // signed, never the echo in the settle header.
+    const confirm = opts.confirm ?? ((txId: string) => getTransaction(txId));
+    let confirmed = false;
+    try {
+      const tx = await confirm(settle.transaction);
+      confirmed = tx?.result === "SUCCESS";
+    } catch {
+      confirmed = false;
     }
 
     const counterparty = await classifyCounterparty(requirement.payTo);
@@ -124,17 +145,19 @@ export function createPaidFetch(opts: PaidFetchOptions): PaidFetch {
       serviceProviderAccount: requirement.payTo,
       direction: "expense",
       serviceType: "external_input",
-      amount: settle.amount ?? requirement.amount,
-      asset: requirement.asset === HBAR_ASSET ? "HBAR" : requirement.asset,
-      assetDecimals: requirement.asset === HBAR_ASSET ? HBAR_DECIMALS : 6,
+      amount: requirement.amount,
+      asset: "HBAR",
+      assetDecimals: HBAR_DECIMALS,
       network: "hedera-testnet",
       transactionId: settle.transaction,
       txUrl: hashscanTxUrl(settle.transaction),
-      settlementStatus: "settled",
+      settlementStatus: confirmed ? "settled" : "pending",
       timestamp: nowIso(),
       externalCounterparty: counterparty.external,
       counterpartyLabel: counterparty.reason,
-      memo: `x402 payment for ${url}`,
+      memo: confirmed
+        ? `x402 payment for ${url}`
+        : `x402 payment for ${url}; awaiting mirror confirmation`,
     };
     return { response, payment };
   };

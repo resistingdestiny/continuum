@@ -42,10 +42,18 @@ async function getJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * Pick the consensus entry that matters when the mirror node returns one row
+ * per nonce/duplicate of a transaction id. A SUCCESS entry wins; otherwise
+ * the first row (so a genuine failure is still visible).
+ */
+export function pickConsensusTransaction(all: MirrorTransaction[]): MirrorTransaction | undefined {
+  return all.find((t) => t.result === "SUCCESS") ?? all[0];
+}
+
 /** One transaction by id, or undefined when the mirror node does not know it (yet). */
 export async function getTransaction(txId: string): Promise<MirrorTransaction | undefined> {
-  const all = await getTransactionBatch(txId);
-  return all[0];
+  return pickConsensusTransaction(await getTransactionBatch(txId));
 }
 
 /** All nonces (parent + children) of a transaction id. */

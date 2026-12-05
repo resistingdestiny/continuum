@@ -158,18 +158,59 @@ function checkTransfers(
 }
 
 /**
- * Re-check every settled ledger record against the mirror node: the tx exists,
- * succeeded, and moves exactly the recorded amount from payer to payee. Also
- * totals Continuum's own network fees (business + guardian accounts).
+ * Apply a mirror-node read to a stored record. A pending payment that the
+ * mirror node now shows as SUCCESS is upgraded to settled (so a timed-out
+ * confirmation still lands in the books). A pending payment the mirror node
+ * shows as failed is marked failed. A record the mirror node does not know
+ * yet is left as-is.
+ */
+export function applyMirrorConfirmation(p: PaymentRecord, tx: MirrorTransaction | undefined): PaymentRecord {
+  if (!tx || p.settlementStatus === "settled" || p.settlementStatus === "failed") return p;
+  if (tx.result === "SUCCESS") {
+    const upgraded: PaymentRecord = {
+      ...p,
+      settlementStatus: "settled",
+      memo: p.memo ? `${p.memo}; confirmed by reconcile` : "confirmed by reconcile",
+    };
+    store.put("payment", p.paymentId, upgraded);
+    return upgraded;
+  }
+  const failed: PaymentRecord = {
+    ...p,
+    settlementStatus: "failed",
+    memo: p.memo ? `${p.memo}; on-chain result ${tx.result}` : `on-chain result ${tx.result}`,
+  };
+  store.put("payment", p.paymentId, failed);
+  return failed;
+}
+
+/**
+ * Re-check every settled and pending ledger record against the mirror node:
+ * the tx exists, succeeded, and moves exactly the recorded amount from payer
+ * to payee. Pending records are upgraded when the mirror node confirms them,
+ * so a settle whose confirmation timed out is not lost. Also totals
+ * Continuum's own network fees (business + guardian accounts).
  */
 export async function reconcile(): Promise<ReconcileReport> {
-  const entries = (await ledger.list()).filter((p) => p.settlementStatus === "settled");
+  const entries = (await ledger.list()).filter(
+    (p) => p.settlementStatus === "settled" || p.settlementStatus === "pending",
+  );
   const mismatches: ReconcileMismatch[] = [];
   let settled = 0;
-  for (const p of entries) {
-    const tx = await getTransaction(p.transactionId).catch(() => undefined);
+  for (const raw of entries) {
+    const tx = await getTransaction(raw.transactionId).catch(() => undefined);
+    const p = applyMirrorConfirmation(raw, tx);
+    if (!tx && p.settlementStatus === "pending") {
+      // Still invisible. Not a mismatch: the background poller and the next
+      // reconcile pass will try again. The tx id stays usable for a retry.
+      continue;
+    }
     if (!tx) {
       mismatches.push({ paymentId: p.paymentId, check: "mirror node has transaction", expected: p.transactionId, actual: "not found" });
+      continue;
+    }
+    if (p.settlementStatus !== "settled") {
+      mismatches.push({ paymentId: p.paymentId, check: "success", expected: "SUCCESS", actual: tx.result });
       continue;
     }
     settled++;
