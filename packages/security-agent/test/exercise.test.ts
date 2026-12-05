@@ -289,6 +289,23 @@ test("skipped checks with no failure warn with the verifier's outcome text", asy
   assert.doesNotMatch(verifyEvent?.title ?? "", /Verification failed/);
 });
 
+test("an empty check list is an error, never a warning", async () => {
+  upsertAgent(agent);
+  setupDeps(fakeAtlas(), {
+    verifyResult: {
+      passed: false,
+      checks: [],
+      treasuryBalanceAfter: 990_000_000n,
+      identityContinuityVerified: true,
+    },
+  });
+  const { events, emit } = collect();
+  await runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx });
+  const verifyEvent = events.find((e) => e.step === "verify" && e.status !== "running");
+  assert.equal(verifyEvent?.status, "error");
+  assert.equal(verifyEvent?.title, "Verification failed: no checks");
+});
+
 test("ENS attestation pointer failure is non-fatal", async () => {
   upsertAgent(agent);
   setupDeps(fakeAtlas(), { failAttestationPointer: true });
