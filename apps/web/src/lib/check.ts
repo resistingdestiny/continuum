@@ -20,7 +20,7 @@ import {
   txIdOf,
 } from "@continuum/recovery/boundaries";
 import { evidenceDigest } from "@continuum/recovery/digest";
-import { getContractResult, getTopicMessage, type MirrorClient } from "@continuum/recovery/mirror";
+import { getBalanceTinybars, getContractResult, getTopicMessage, type MirrorClient } from "@continuum/recovery/mirror";
 import { VAULT_ABI, verifyRecovery, type VerifierEndpoints } from "@continuum/recovery/verify";
 import { resolveEnsLive, recordOf } from "./ens";
 
@@ -65,9 +65,33 @@ const REQUIRED_STEP_IDS = new Set([
 
 /**
  * Notes the page adds beside the verifier. A skip here is not a gap in the
- * document, so it does not turn a legacy outcome into incomplete.
+ * document, so it does not turn a legacy outcome into incomplete, and it is
+ * not part of the server's legacy count.
  */
-const NOTE_STEP_IDS = new Set(["ens_update_tx"]);
+const NOTE_STEP_IDS = new Set(["ens_update_tx", "treasury_balance_after", "ens_topic"]);
+
+/**
+ * Checks the recovery verifier always returns, in order, when it can read the
+ * vault. The browser banner counts these, plus the signer and the anchor,
+ * which the re-check runs beside the verifier. Document fetch and page notes
+ * are not in that count.
+ */
+export const SERVER_CHECK_IDS = [
+  "previous_executor_revoked",
+  "rotation_by_guardian",
+  "rotation_event",
+  "executor_is_replacement",
+  "credential_version_advanced",
+  "attack_refused",
+  "old_authority_rejected",
+  "permitted_payment",
+  "treasury_reconciliation",
+  "treasury_assets_retained",
+  "identity_continuity",
+] as const;
+
+/** Signer and anchor sit beside the verifier. Together they are the re-check the page reports. */
+const BESIDE_VERIFIER = new Set(["signer", "anchor"]);
 
 export interface CheckStep {
   id: string;
@@ -152,16 +176,16 @@ export function parseAttestation(raw: unknown): { ok: true; att: RecoveryAttesta
 }
 
 /** Topic id from an ENS record. Accepts `0.0.x` or `hedera:testnet:0.0.x`. */
+/** The record is `hedera:testnet:0.0.N`. A bare topic id is not accepted. */
+const ENS_TOPIC = /^hedera:testnet:(\d+\.\d+\.\d+)$/;
+
 export function topicIdFromEns(record: string | null | undefined): { id?: string; reason?: string } {
   if (!record) return { reason: "continuum.attestation-topic is unset on continuum-security.eth" };
-  const id = record.startsWith("hedera:testnet:") ? record.slice("hedera:testnet:".length) : record;
-  if (!/^\d+\.\d+\.\d+$/.test(id)) {
-    return { reason: `continuum.attestation-topic is ${record}, which is not a Hedera testnet topic id` };
+  const match = ENS_TOPIC.exec(record);
+  if (!match) {
+    return { reason: `continuum.attestation-topic is ${record}, which is not hedera:testnet:0.0.N` };
   }
-  if (record !== id && !record.startsWith("hedera:testnet:")) {
-    return { reason: `continuum.attestation-topic is ${record}, which does not name Hedera testnet` };
-  }
-  return { id };
+  return { id: match[1] };
 }
 
 export interface SignerCheckInput {
@@ -170,10 +194,6 @@ export interface SignerCheckInput {
   ensSigner: string | null;
 }
 
-/**
- * The typed name must publish this vault as continuum.treasury. A mismatch fails
- * the identity and guardian steps: the name is not this vault's name.
- */
 /** Address comparison that does not require a mixed-case checksum. */
 function sameAddress(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b) return false;
@@ -181,28 +201,65 @@ function sameAddress(a: string | null | undefined, b: string | null | undefined)
   return a.toLowerCase() === b.toLowerCase();
 }
 
-export function treasuryMatchesVault(record: string | null | undefined, vault: string | undefined): { ok: boolean; detail: string } {
-  if (!vault) return { ok: false, detail: "no vault to compare with continuum.treasury" };
-  if (!record) return { ok: false, detail: `continuum.treasury is unset, so the name is not tied to vault ${vault}` };
-  if (!isAddress(record, { strict: false })) return { ok: false, detail: `continuum.treasury is ${record}, which is not an address` };
-  if (!sameAddress(record, vault)) {
-    return { ok: false, detail: `continuum.treasury is ${record}, not this attestation's vault ${vault}` };
-  }
-  return { ok: true, detail: `continuum.treasury is ${record}, the same as this attestation's vault` };
+export interface NameTie {
+  /** The name still publishes this attestation's vault. */
+  tied: boolean;
+  /**
+   * The name now publishes a different vault. The checks that depend on the
+   * name are skipped, not failed: the document was valid when it was issued.
+   */
+  moved: boolean;
+  detail: string;
 }
 
-/** The guardian record must be the address the vault itself names. */
-export function guardianMatchesVault(ensGuardian: string | null | undefined, onChain: string | undefined): { ok: boolean; detail: string } {
-  if (!ensGuardian || !isAddress(ensGuardian, { strict: false })) {
-    return { ok: false, detail: `continuum.guardian is ${ensGuardian ?? "unset"}, so it cannot be compared with the vault` };
+/**
+ * Whether the typed name still publishes this attestation's vault.
+ * A different vault is a move, not a mismatch to fail.
+ */
+export function nameTreasuryTie(record: string | null | undefined, vault: string | undefined): NameTie {
+  if (!vault) {
+    return { tied: false, moved: false, detail: "no vault to compare with continuum.treasury" };
+  }
+  if (!record) {
+    return { tied: false, moved: false, detail: `continuum.treasury is unset, so the name is not tied to vault ${vault}` };
+  }
+  if (!isAddress(record, { strict: false })) {
+    return { tied: false, moved: false, detail: `continuum.treasury is ${record}, which is not an address` };
+  }
+  if (!sameAddress(record, vault)) {
+    return {
+      tied: false,
+      moved: true,
+      detail: `the name has since moved to vault ${record}; this attestation is for vault ${vault}`,
+    };
+  }
+  return { tied: true, moved: false, detail: `continuum.treasury is ${record}, the same as this attestation's vault` };
+}
+
+/**
+ * The guardian recorded for this attestation, against vault.guardian() of the
+ * document's vault. The current ENS guardian record is not an argument: it
+ * only counts while the name still points at this vault, and the caller passes
+ * that recorded address in.
+ */
+export function guardianMatchesVault(recorded: string | null | undefined, onChain: string | undefined): { ok: boolean; detail: string } {
+  if (!recorded || !isAddress(recorded, { strict: false })) {
+    return { ok: false, detail: `no guardian is recorded for this attestation (${recorded ?? "unset"})` };
   }
   if (!onChain || !isAddress(onChain, { strict: false })) {
     return { ok: false, detail: `the vault's guardian() was not read (${onChain ?? "unset"})` };
   }
-  if (!sameAddress(ensGuardian, onChain)) {
-    return { ok: false, detail: `continuum.guardian is ${ensGuardian}, but the vault's guardian() is ${onChain}` };
+  if (!sameAddress(recorded, onChain)) {
+    return { ok: false, detail: `recorded guardian ${recorded} does not match the vault's guardian() ${onChain}` };
   }
-  return { ok: true, detail: `continuum.guardian ${ensGuardian} matches the vault's guardian()` };
+  return { ok: true, detail: `recorded guardian ${recorded} matches the vault's guardian()` };
+}
+
+/** Guardian the document recorded, from the rotation check it already ran. */
+export function recordedGuardian(att: Pick<RecoveryAttestation, "checks">): string | undefined {
+  const row = att.checks.find((c) => c.name === "rotation_by_guardian" && c.passed);
+  const match = row?.detail.match(/0x[a-fA-F0-9]{40}/);
+  return match?.[0];
 }
 
 /** The recovered key must match both the document and the live ENS record. */
@@ -439,7 +496,20 @@ export function chainStep(
 
 /** Steps that count toward the banner. Fetching the document is not a check. */
 export function countedSteps(steps: CheckStep[]): CheckStep[] {
-  return steps.filter((s) => s.id !== "document");
+  return steps.filter((s) => s.id !== "document" && !NOTE_STEP_IDS.has(s.id));
+}
+
+/**
+ * The checks legacyOutcome counts: the verifier's own list, not the document
+ * step and not a note the page added. Signer and anchor are reported beside
+ * that sentence, the way the server's re-check reports them beside the outcome.
+ */
+export function legacyCountSteps(steps: CheckStep[]): CheckStep[] {
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  return SERVER_CHECK_IDS.flatMap((id) => {
+    const step = byId.get(id);
+    return step ? [step] : [];
+  });
 }
 
 /**
@@ -447,6 +517,15 @@ export function countedSteps(steps: CheckStep[]): CheckStep[] {
  * predates the refused-call field and that check is the only gap: then it is legacy.
  * The document step is not counted.
  */
+function asVerifierChecks(steps: CheckStep[]) {
+  return steps.map((s) => ({
+    name: s.id,
+    passed: s.status === "pass",
+    status: (s.status === "skipped" ? "skip" : s.status) as "pass" | "fail" | "skip",
+    detail: s.read,
+  }));
+}
+
 export function verdictBanner(steps: CheckStep[], predates: boolean): CheckBanner {
   const counted = countedSteps(steps);
   const failed = counted.filter((s) => s.status === "fail");
@@ -457,23 +536,20 @@ export function verdictBanner(steps: CheckStep[], predates: boolean): CheckBanne
       text: `${failed.length} check${failed.length === 1 ? "" : "s"} failed. A skipped check is not a pass.`,
     };
   }
-  const asChecks = counted
-    .filter((s) => !NOTE_STEP_IDS.has(s.id))
-    .map((s) => ({
-      name: s.id,
-      passed: s.status === "pass",
-      status: (s.status === "skipped" ? "skip" : s.status) as "pass" | "fail" | "skip",
-      detail: s.read,
-    }));
-  if (predates && legacyConsistent(asChecks)) {
+  // The outcome sentence counts only what the server's legacyOutcome counts.
+  const serverSteps = legacyCountSteps(steps);
+  const asChecks = asVerifierChecks(serverSteps);
+  if (predates && legacyConsistent(asChecks) && counted.filter((s) => !BESIDE_VERIFIER.has(s.id) && s.status === "skipped").every((s) => s.id === "attack_refused")) {
     return { kind: "legacy", label: "LEGACY", text: legacyOutcome(asChecks) };
   }
   const requiredSkip = counted.filter((s) => s.status === "skipped" && REQUIRED_STEP_IDS.has(s.id));
   if (requiredSkip.length > 0) {
+    const reasons = [...new Set(requiredSkip.map((s) => s.read).filter(Boolean))];
+    const reason = reasons.length === 1 ? ` ${reasons[0]}` : "";
     return {
       kind: "incomplete",
       label: "INCOMPLETE",
-      text: `${requiredSkip.length} required check${requiredSkip.length === 1 ? "" : "s"} did not run: ${requiredSkip.map((s) => s.title).join(", ")}. A skipped check is not a pass.`,
+      text: `${requiredSkip.length} required check${requiredSkip.length === 1 ? "" : "s"} did not run: ${requiredSkip.map((s) => s.title).join(", ")}.${reason} A skipped check is not a pass.`,
     };
   }
   const passed = counted.filter((s) => s.status === "pass").length;
@@ -629,8 +705,13 @@ export interface RunCheckOptions {
   /** Injected so unit tests never touch the network. */
   readEns?: typeof resolveEnsLive;
   readTopic?: typeof getTopicMessage;
-  /** Vault guardian() on Hedera. Injected in tests. */
+  /** Vault guardian() on Hedera, for the document's vault. Injected in tests. */
   readVaultGuardian?: (vault: string) => Promise<string>;
+  /**
+   * Vault HBAR balance in tinybars at the attestation, from the mirror.
+   * Injected in tests. When omitted, the public mirror is read.
+   */
+  readBalanceAt?: (vault: string) => Promise<bigint>;
   /** Mirror contract result, used only when the document has no vault. */
   readContractResult?: typeof getContractResult;
   verify?: typeof verifyRecovery;
@@ -662,6 +743,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     const g = await client.readContract({ address: vault as Hex, abi: VAULT_ABI, functionName: "guardian" });
     return g as string;
   });
+  const readBalanceAt = opts.readBalanceAt ?? (async (vault: string) => getBalanceTinybars(vault, { mirror }));
   const verify = opts.verify ?? verifyRecovery;
   const ensName = normaliseEnsInput(opts.ensName);
 
@@ -880,10 +962,11 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
           : skip.reason;
       steps.push(step(skip.name, chainTitle(skip.name), "skipped", reason, rotationReadFailed ? [PUBLIC_HOSTS.mirror] : []));
     }
+    steps.push(await balanceAfterStep(att, vault.address, readBalanceAt, log));
   } else {
     log.note(PUBLIC_HOSTS.hederaRpc);
     let guardian = "";
-    let nameTied = true;
+    let nameMoved = false;
     let tieDetail = "";
     let guardianFail = "";
     let guardianNote = ensName
@@ -892,32 +975,37 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     if (ensName) {
       try {
         const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian, ENS_KEYS.treasury] });
-        const treasury = treasuryMatchesVault(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
-        nameTied = treasury.ok;
+        const treasury = nameTreasuryTie(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
         tieDetail = `${ensName}: ${treasury.detail}`;
-        const g = recordOf(agentEns, ENS_KEYS.guardian);
-        if (!treasury.ok) {
+        // A name that now points at another vault is skipped, not failed.
+        // The current ENS guardian record counts only while the name still points here.
+        if (treasury.moved) {
+          nameMoved = true;
           guardianNote = tieDetail;
+        } else if (!treasury.tied) {
+          guardianNote = tieDetail;
+          guardianFail = tieDetail;
         } else {
+          const recorded = recordedGuardian(att) ?? recordOf(agentEns, ENS_KEYS.guardian);
           let onChain: string | undefined;
           try {
             onChain = await readVaultGuardian(vault.address!);
           } catch (err) {
-            guardianFail = `vault.guardian() could not be read: ${(err as Error).message}`;
+            guardianFail = `vault.guardian() of ${vault.address} could not be read: ${(err as Error).message}`;
           }
-          const match = guardianMatchesVault(g, onChain);
-          if (match.ok && g) {
-            guardian = g;
-            guardianNote = `${ENS_KEYS.guardian} on ${ensName} is ${g}, and it matches vault.guardian(). ${tieDetail}`;
+          const match = guardianMatchesVault(recorded, onChain);
+          if (match.ok && recorded) {
+            guardian = recorded;
+            guardianNote = `${match.detail}. ${tieDetail}`;
           } else {
             guardianFail = `${match.detail}. ${tieDetail}`;
             guardianNote = guardianFail;
           }
         }
       } catch (err) {
-        nameTied = false;
         tieDetail = `could not read ${ensName}: ${(err as Error).message}`;
         guardianNote = tieDetail;
+        guardianFail = tieDetail;
       }
     }
     const endpoints: VerifierEndpoints = {
@@ -958,8 +1046,8 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         continue;
       }
       const rendered = chainStep(name, chainTitle(name), found, planned, chainHosts);
-      if (ensName && !nameTied && (name === "rotation_by_guardian" || name === "identity_continuity")) {
-        rendered.status = "fail";
+      if (nameMoved && (name === "rotation_by_guardian" || name === "identity_continuity")) {
+        rendered.status = "skipped";
         rendered.read = tieDetail;
         rendered.hosts = ensHosts;
       } else if (name === "rotation_by_guardian" && guardianFail && rendered.status !== "skipped") {
@@ -987,6 +1075,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         ),
       );
     }
+    steps.push(await balanceAfterStep(att, vault.address, readBalanceAt, log));
   }
 
   return summarise(steps, log.hosts, att.attestationId, {
@@ -994,6 +1083,59 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     vaultNote: vault.note,
     predates: predatesRefusedCallField(att),
   });
+}
+
+/**
+ * Compare the document's treasuryBalanceAfter with the vault balance the mirror
+ * reports. The mirror's account balance is the current balance, not the balance
+ * at the attestation, so a difference is reported as checked by signature only
+ * rather than as a chain failure.
+ */
+export async function balanceAfterStep(
+  att: Pick<RecoveryAttestation, "treasuryBalanceAfter">,
+  vault: string | undefined,
+  readBalance: (vault: string) => Promise<bigint>,
+  log: HostLog,
+): Promise<CheckStep> {
+  const claimed = att.treasuryBalanceAfter;
+  if (!vault || !/^\d+$/.test(claimed)) {
+    return step(
+      "treasury_balance_after",
+      "Treasury balance after",
+      "skipped",
+      "Checked by signature only. The document has no vault or no treasury balance to compare.",
+      [],
+    );
+  }
+  log.note(PUBLIC_HOSTS.mirror);
+  try {
+    const onMirror = await readBalance(vault);
+    const claimedUnits = BigInt(claimed);
+    if (onMirror === claimedUnits) {
+      return step(
+        "treasury_balance_after",
+        "Treasury balance after",
+        "pass",
+        `Mirror balance of vault ${vault} is ${onMirror} tinybars, the same as treasuryBalanceAfter.`,
+        [PUBLIC_HOSTS.mirror],
+      );
+    }
+    return step(
+      "treasury_balance_after",
+      "Treasury balance after",
+      "skipped",
+      `Checked by signature only. The mirror reports the current balance of vault ${vault} as ${onMirror} tinybars, and the document records ${claimedUnits} at issue. The mirror account balance is not the balance at the attestation.`,
+      [PUBLIC_HOSTS.mirror],
+    );
+  } catch (err) {
+    return step(
+      "treasury_balance_after",
+      "Treasury balance after",
+      "skipped",
+      `Checked by signature only. The mirror balance of vault ${vault} could not be read: ${(err as Error).message}`,
+      [PUBLIC_HOSTS.mirror],
+    );
+  }
 }
 
 function chainTitle(name: string): string {
