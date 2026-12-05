@@ -87,6 +87,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@continuum/recovery':
+        specifier: workspace:*
+        version: link:../../packages/recovery
       '@continuum/shared':
         specifier: workspace:*
         version: link:../../packages/shared

@@ -3,6 +3,7 @@
  * from the mirror node. Run: pnpm exec tsx packages/recovery/scripts/smoke-hcs.ts
  */
 import { env, hashscanTopicUrl, loadEnv, nowIso } from "@continuum/shared";
+import "../src/server-env.ts";
 import { publishTopicMessage } from "../src/hcs.ts";
 import { getTopicMessage } from "../src/mirror.ts";
 

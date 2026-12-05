@@ -7,11 +7,10 @@ import { createPublicClient, http, parseEventLogs, stringToHex, type Hex } from 
 import { hederaTestnet, sepolia } from "viem/chains";
 import { normalize } from "viem/ens";
 import {
-  ENS_KEYS,
-  env,
   type RecoveryVerificationInput,
   type RecoveryVerifier,
-} from "@continuum/shared";
+} from "@continuum/shared/interfaces";
+import { ENS_KEYS } from "@continuum/shared/ens-records";
 import {
   addressesEqual,
   balanceBeforeTimestamp,
@@ -30,14 +29,74 @@ import {
   getContractLogs,
   getContractResult,
   getTokenInfo,
+  type MirrorClient,
   type MirrorContractResult,
   type MirrorLog,
 } from "./mirror.ts";
 
 type Check = { name: string; passed: boolean; detail: string };
 
-function hederaClient() {
-  return createPublicClient({ chain: hederaTestnet, transport: http(env.hederaRpcUrl()) });
+/**
+ * Where the verifier reads chain state. Omit any field and the server default is used
+ * (env, else the public testnet endpoint), which is the previous behaviour.
+ * A browser passes the public URLs explicitly so this module never reads process.env.
+ */
+export interface VerifierEndpoints {
+  hederaRpcUrl?: string;
+  sepoliaRpcUrl?: string;
+  mirror?: MirrorClient;
+  /**
+   * Continuum's guardian address, the signer the rotation must come from.
+   * Omit it and the server reads CONTINUUM_GUARDIAN_ADDRESS, as before.
+   * Pass "" when the caller has no pinned guardian: the check then fails closed.
+   */
+  guardianAddress?: string;
+}
+
+/** Public JSON-RPC defaults. Same hosts env.hederaRpcUrl() / env.sepoliaRpcUrl() fall back to. */
+const DEFAULT_HEDERA_RPC = "https://testnet.hashio.io/api";
+const DEFAULT_SEPOLIA_RPC = "https://ethereum-sepolia-rpc.publicnode.com";
+
+/**
+ * Server RPC and guardian overrides, set by the package root from env.
+ * This file does not import the shared package root, so a browser bundle can
+ * load the verifier without node:fs or node:sqlite.
+ */
+let serverHederaRpc: string | undefined;
+let serverSepoliaRpc: string | undefined;
+let serverGuardian: string | undefined;
+
+export function configureVerifierDefaults(opts: {
+  hederaRpcUrl?: string;
+  sepoliaRpcUrl?: string;
+  guardianAddress?: string;
+}): void {
+  if (opts.hederaRpcUrl) serverHederaRpc = opts.hederaRpcUrl;
+  if (opts.sepoliaRpcUrl) serverSepoliaRpc = opts.sepoliaRpcUrl;
+  if (opts.guardianAddress !== undefined) serverGuardian = opts.guardianAddress;
+}
+
+function hederaClient(endpoints?: VerifierEndpoints) {
+  return createPublicClient({
+    chain: hederaTestnet,
+    transport: http(endpoints?.hederaRpcUrl ?? serverHederaRpc ?? DEFAULT_HEDERA_RPC),
+  });
+}
+
+function sepoliaClient(endpoints?: VerifierEndpoints) {
+  return createPublicClient({
+    chain: sepolia,
+    transport: http(endpoints?.sepoliaRpcUrl ?? serverSepoliaRpc ?? DEFAULT_SEPOLIA_RPC),
+  });
+}
+
+function pinnedGuardian(endpoints?: VerifierEndpoints): string | undefined {
+  if (endpoints?.guardianAddress !== undefined) {
+    const v = endpoints.guardianAddress.trim();
+    return v === "" ? undefined : v;
+  }
+  const v = serverGuardian?.trim();
+  return v ? v : undefined;
 }
 
 /** Logs of one tx, kept only when the contract that emitted them is the vault. */
@@ -79,11 +138,30 @@ export function pqMatchesChain(args: {
   return eqAddr(statement.executionAccount, rotation.replacement) && statement.credentialVersion === Number(rotation.credentialVersion);
 }
 
+export async function verifyRecovery(
+  input: RecoveryVerificationInput,
+  endpoints?: VerifierEndpoints,
+): Promise<{
+  passed: boolean;
+  checks: { name: string; passed: boolean; detail: string }[];
+  treasuryBalanceAfter: bigint;
+  identityContinuityVerified: boolean;
+}> {
+  return verifyWithEndpoints(input, endpoints);
+}
+
+/** Server entry. With no endpoints, reads the same env defaults as before. */
 export const recoveryVerifier: RecoveryVerifier = {
   async verify(input: RecoveryVerificationInput) {
+    return verifyWithEndpoints(input);
+  },
+};
+
+async function verifyWithEndpoints(input: RecoveryVerificationInput, endpoints?: VerifierEndpoints) {
     const checks: Check[] = [];
     const push = (name: string, passed: boolean, detail: string) => checks.push({ name, passed, detail });
-    const client = hederaClient();
+    const client = hederaClient(endpoints);
+    const mirror = endpoints?.mirror;
     const vault = input.vault as Hex;
 
     // ---- vault state: previous revoked, credential version advanced. The executor check
@@ -104,7 +182,7 @@ export const recoveryVerifier: RecoveryVerifier = {
     let rotationVersion: bigint | undefined;
     let rotationTimestamp: string | undefined;
     try {
-      const rotRes = await getContractResult(txIdOf(input.rotationTx));
+      const rotRes = await getContractResult(txIdOf(input.rotationTx), { mirror });
       rotationTimestamp = rotRes.timestamp;
       const rotHash = (rotRes.hash ?? txIdOf(input.rotationTx)) as Hex;
       const rotTx = await client.getTransaction({ hash: rotHash });
@@ -124,17 +202,17 @@ export const recoveryVerifier: RecoveryVerifier = {
       rotationVersion = ev?.args.credentialVersion as bigint | undefined;
       // Continuum's guardian must be the signer of record. Pinned from config, not read
       // from the vault, so a later guardian handover does not change the answer.
-      const pinnedGuardian = env.opt("CONTINUUM_GUARDIAN_ADDRESS");
+      const guardian = pinnedGuardian(endpoints);
       const by = (ev?.args.by as string | undefined) ?? "";
-      const byGuardian = !!pinnedGuardian && addressesEqual(by, pinnedGuardian) && addressesEqual(rotTx.from, pinnedGuardian);
+      const byGuardian = !!guardian && addressesEqual(by, guardian) && addressesEqual(rotTx.from, guardian);
       push(
         "rotation_by_guardian",
         byGuardian,
         byGuardian
-          ? `rotation signed by Continuum's guardian ${pinnedGuardian} (event by=${by})`
-          : pinnedGuardian
-            ? `rotation by=${by || "(none)"}, tx from=${rotTx.from}; expected the guardian ${pinnedGuardian}`
-            : "no guardian address pinned (CONTINUUM_GUARDIAN_ADDRESS), so the rotation's signer cannot be checked",
+          ? `rotation signed by Continuum's guardian ${guardian} (event by=${by})`
+          : guardian
+            ? `rotation by=${by || "(none)"}, tx from=${rotTx.from}; expected the guardian ${guardian}`
+            : "no guardian address pinned, so the rotation's signer cannot be checked",
       );
       push(
         "rotation_event",
@@ -178,7 +256,7 @@ export const recoveryVerifier: RecoveryVerifier = {
     // vault with RecipientNotAllowed, before the rotation. Checked only when supplied.
     if (input.attackTx) {
       try {
-        const atkRes = await getContractResult(txIdOf(input.attackTx));
+        const atkRes = await getContractResult(txIdOf(input.attackTx), { mirror });
         const atkTx = await client.getTransaction({ hash: (atkRes.hash ?? txIdOf(input.attackTx)) as Hex });
         const toVault = addressesEqual(atkRes.to ?? "", vault) && addressesEqual(atkTx.to ?? "", vault);
         const decoded = decodeVaultRevert(atkRes.error_message);
@@ -209,7 +287,7 @@ export const recoveryVerifier: RecoveryVerifier = {
     // from the JSON-RPC transaction itself.
     try {
       const rejHash = txIdOf(input.rejectedOldAuthorityTx) as Hex;
-      const rejRes = await getContractResult(rejHash);
+      const rejRes = await getContractResult(rejHash, { mirror });
       const rejTx = await client.getTransaction({ hash: (rejRes.hash ?? rejHash) as Hex });
       const sentToVault = addressesEqual(rejRes.to ?? "", vault) && addressesEqual(rejTx.to ?? "", vault);
       const decoded = decodeVaultRevert(rejRes.error_message);
@@ -247,7 +325,7 @@ export const recoveryVerifier: RecoveryVerifier = {
     let permittedAmount: bigint | undefined;
     try {
       const payHash = txIdOf(input.permittedActionTx) as Hex;
-      const payRes = await getContractResult(payHash);
+      const payRes = await getContractResult(payHash, { mirror });
       const payTx = await client.getTransaction({ hash: (payRes.hash ?? payHash) as Hex });
       const sentToVault = addressesEqual(payRes.to ?? "", vault) && addressesEqual(payTx.to ?? "", vault);
       const events = parseEventLogs({
@@ -307,7 +385,7 @@ export const recoveryVerifier: RecoveryVerifier = {
       if (!rotationTimestamp) throw new Error("rotation timestamp unknown, so the window cannot start");
       if (!permittedTimestamp || !permittedHash) throw new Error("permitted payment not confirmed, so the window cannot close");
       const end = timestampNanos(permittedTimestamp);
-      const all = await getContractLogs(vault, { timestampGte: rotationTimestamp });
+      const all = await getContractLogs(vault, { timestampGte: rotationTimestamp, mirror });
       const inWindow = vaultLogs(all, vault).filter((l) => timestampNanos(l.timestamp) <= end);
       const byKind = (name: "Payment" | "Deposit" | "Swept" | "DefiAction") =>
         inWindow.flatMap((l) => {
@@ -346,9 +424,9 @@ export const recoveryVerifier: RecoveryVerifier = {
     let treasuryBalanceAfter = 0n;
     try {
       if (flowsError) throw new Error(`could not read the vault's window: ${flowsError}`);
-      const accountId = await getAccountId(vault);
+      const accountId = await getAccountId(vault, { mirror });
       const windowEnd = nextTimestamp(permittedTimestamp!);
-      const transfers = await getAccountTransfers(accountId, { timestampLt: windowEnd });
+      const transfers = await getAccountTransfers(accountId, { timestampLt: windowEnd, mirror });
       const balanceBefore = balanceBeforeTimestamp(transfers, rotationTimestamp!);
       treasuryBalanceAfter = balanceBeforeTimestamp(transfers, windowEnd);
       const expected = balanceBefore - paymentOut + depositIn - sweepOut - defiHbarOut + defiHbarIn;
@@ -379,12 +457,12 @@ export const recoveryVerifier: RecoveryVerifier = {
       if (tokensBought.size === 0) {
         push("treasury_assets_retained", true, "no token purchases in the reconciliation window");
       } else {
-        const balances = await getAccountTokens(vault);
+        const balances = await getAccountTokens(vault, { mirror });
         const details: string[] = [];
         let allRetained = true;
         for (const [token, t] of tokensBought) {
           const tokenId = tokenIdFromAddress(token);
-          const info = await getTokenInfo(tokenId);
+          const info = await getTokenInfo(tokenId, { mirror });
           const label = info?.symbol ?? "token";
           const id = info?.tokenId ?? tokenId;
           const bal = balances.find((b) => b.tokenId === id)?.balance ?? 0n;
@@ -410,11 +488,11 @@ export const recoveryVerifier: RecoveryVerifier = {
         ensSkipped = true;
         push("identity_continuity", true, "skipped: no ENS name configured for this agent");
       } else {
-        const sepoliaClient = createPublicClient({ chain: sepolia, transport: http(env.sepoliaRpcUrl()) });
+        const ensClient = sepoliaClient(endpoints);
         const name = normalize(input.ensName);
         const [execRecord, versionRecord] = await Promise.all([
-          sepoliaClient.getEnsText({ name, key: ENS_KEYS.executionAccount }),
-          sepoliaClient.getEnsText({ name, key: ENS_KEYS.credentialVersion }),
+          ensClient.getEnsText({ name, key: ENS_KEYS.executionAccount }),
+          ensClient.getEnsText({ name, key: ENS_KEYS.credentialVersion }),
         ]);
         // The name must still point at the replacement from this rotation, or at a
         // later executor whose credential version is strictly newer. A stale or
@@ -465,5 +543,4 @@ export const recoveryVerifier: RecoveryVerifier = {
       identityContinuityVerified: ensSkipped ? false : identityContinuityVerified,
       pqMatchesRotation,
     };
-  },
-};
+}

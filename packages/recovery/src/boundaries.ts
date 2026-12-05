@@ -3,7 +3,7 @@
  * so the security boundaries can be tested without a chain.
  */
 import { decodeErrorResult, type Hex, type Log } from "viem";
-import type { RecoveryAttestation, TxRef } from "@continuum/shared";
+import type { RecoveryAttestation, TxRef } from "@continuum/shared/schemas";
 import { VAULT_ABI } from "./vault-abi.ts";
 
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();

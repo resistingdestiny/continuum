@@ -3,7 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./digest": "./src/digest.ts",
+    "./boundaries": "./src/boundaries.ts",
+    "./verify": "./src/verify.ts",
+    "./mirror": "./src/mirror.ts"
+  },
   "scripts": { "typecheck": "tsc -p tsconfig.json", "test": "tsx --test test/*.test.ts" },
   "dependencies": {
     "@continuum/shared": "workspace:*",

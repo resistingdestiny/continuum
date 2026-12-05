@@ -1,8 +1,38 @@
 /**
  * Mirror node read helpers (Hedera testnet). Read-only; used by the verifier and the
  * attestation service so they can re-check chain facts independently.
+ *
+ * The base URL is injectable so a browser can call the public mirror node without
+ * reading process.env. When omitted, the server default (env, else the public testnet
+ * mirror) is used, which is the previous behaviour.
  */
-import { env } from "@continuum/shared";
+/** Public Hedera testnet mirror. Same default env.mirrorNodeUrl() falls back to. */
+export const DEFAULT_MIRROR_URL = "https://testnet.mirrornode.hedera.com";
+
+export interface MirrorClient {
+  /** Origin only, no trailing slash. Example: https://testnet.mirrornode.hedera.com */
+  baseUrl: string;
+}
+
+/**
+ * Server default, set by the package root (index.ts) from env.mirrorNodeUrl().
+ * This file does not import @continuum/shared: a browser bundle of the public
+ * mirror helpers must not pull node:fs, node:sqlite or node:crypto.
+ * When unset, the public testnet mirror is used, which is also env's fallback.
+ */
+let serverMirrorUrl: string | undefined;
+
+export function configureMirrorUrl(url: string): void {
+  serverMirrorUrl = url.replace(/\/$/, "");
+}
+
+export function defaultMirror(): MirrorClient {
+  return { baseUrl: mirrorBase() };
+}
+
+function mirrorBase(mirror?: MirrorClient): string {
+  return (mirror?.baseUrl ?? serverMirrorUrl ?? DEFAULT_MIRROR_URL).replace(/\/$/, "");
+}
 
 export interface MirrorContractResult {
   result: string; // "SUCCESS" or a failure label such as "CONTRACT_REVERT_EXECUTED"
@@ -37,12 +67,19 @@ export interface MirrorContractLog extends MirrorLog {
 }
 
 /** All logs for a contract, optionally from a consensus timestamp onward (paginated). */
-export async function getContractLogs(idOrEvm: string, opts: { timestampGte?: string } = {}): Promise<MirrorContractLog[]> {
+export async function getContractLogs(
+  idOrEvm: string,
+  opts: { timestampGte?: string; mirror?: MirrorClient } = {},
+): Promise<MirrorContractLog[]> {
   let path = `/api/v1/contracts/${encodeURIComponent(idOrEvm)}/results/logs?order=asc&limit=100` +
     (opts.timestampGte ? `&timestamp=gte:${opts.timestampGte}` : "");
   const logs: MirrorContractLog[] = [];
   while (path) {
-    const res = await mirrorGet<{ logs: MirrorContractLog[]; links?: { next?: string | null } }>(path, { retries: 2, delayMs: 1_000 });
+    const res = await mirrorGet<{ logs: MirrorContractLog[]; links?: { next?: string | null } }>(path, {
+      retries: 2,
+      delayMs: 1_000,
+      mirror: opts.mirror,
+    });
     logs.push(...res.logs);
     path = res.links?.next ?? "";
   }
@@ -50,19 +87,26 @@ export async function getContractLogs(idOrEvm: string, opts: { timestampGte?: st
 }
 
 /** HTS token balances of an account/contract. */
-export async function getAccountTokens(idOrEvm: string): Promise<{ tokenId: string; balance: bigint }[]> {
+export async function getAccountTokens(
+  idOrEvm: string,
+  opts: { mirror?: MirrorClient } = {},
+): Promise<{ tokenId: string; balance: bigint }[]> {
   const res = await mirrorGet<{ tokens: { token_id: string; balance: number | string }[] }>(
     `/api/v1/accounts/${encodeURIComponent(idOrEvm)}/tokens`,
+    { mirror: opts.mirror },
   );
   return res.tokens.map((t) => ({ tokenId: t.token_id, balance: BigInt(t.balance) }));
 }
 
 /** Token metadata (symbol, decimals). Returns undefined when the mirror node has no such token. */
-export async function getTokenInfo(idOrEvm: string): Promise<{ tokenId: string; symbol: string; decimals: number } | undefined> {
+export async function getTokenInfo(
+  idOrEvm: string,
+  opts: { mirror?: MirrorClient } = {},
+): Promise<{ tokenId: string; symbol: string; decimals: number } | undefined> {
   try {
     const res = await mirrorGet<{ token_id: string; symbol: string; decimals: string | number }>(
       `/api/v1/tokens/${encodeURIComponent(idOrEvm)}`,
-      { retries: 1, delayMs: 0 },
+      { retries: 1, delayMs: 0, mirror: opts.mirror },
     );
     return { tokenId: res.token_id, symbol: res.symbol, decimals: Number(res.decimals) };
   } catch {
@@ -89,10 +133,13 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** GET a mirror node path with retries (mirror node lags a few seconds behind consensus). */
-export async function mirrorGet<T>(path: string, opts: { retries?: number; delayMs?: number } = {}): Promise<T> {
+export async function mirrorGet<T>(
+  path: string,
+  opts: { retries?: number; delayMs?: number; mirror?: MirrorClient } = {},
+): Promise<T> {
   const retries = opts.retries ?? 6;
   const delayMs = opts.delayMs ?? 2_000;
-  const url = `${env.mirrorNodeUrl()}${path}`;
+  const url = `${mirrorBase(opts.mirror)}${path}`;
   let lastErr: Error | undefined;
   for (let i = 0; i < retries; i++) {
     try {
@@ -113,13 +160,14 @@ export async function mirrorGet<T>(path: string, opts: { retries?: number; delay
 }
 
 /** Fetch a contract result by EVM tx hash (0x...) or Hedera transaction id. */
-export function getContractResult(txHashOrId: string): Promise<MirrorContractResult> {
-  return mirrorGet<MirrorContractResult>(`/api/v1/contracts/results/${encodeURIComponent(txHashOrId)}`);
+export function getContractResult(txHashOrId: string, opts: { mirror?: MirrorClient } = {}): Promise<MirrorContractResult> {
+  return mirrorGet<MirrorContractResult>(`/api/v1/contracts/results/${encodeURIComponent(txHashOrId)}`, opts);
 }
 
-export async function getHederaTransaction(txId: string): Promise<MirrorTransaction> {
+export async function getHederaTransaction(txId: string, opts: { mirror?: MirrorClient } = {}): Promise<MirrorTransaction> {
   const res = await mirrorGet<{ transactions: MirrorTransaction[] }>(
     `/api/v1/transactions/${encodeURIComponent(txId)}`,
+    opts,
   );
   const tx = res.transactions[0];
   if (!tx) throw new Error(`mirror node returned no transaction for ${txId}`);
@@ -127,9 +175,9 @@ export async function getHederaTransaction(txId: string): Promise<MirrorTransact
 }
 
 /** Resolve an EVM address or account id to a `0.0.x` account id (needed for transfer queries). */
-export async function getAccountId(idOrEvm: string): Promise<string> {
+export async function getAccountId(idOrEvm: string, opts: { mirror?: MirrorClient } = {}): Promise<string> {
   if (/^0\.0\.\d+$/.test(idOrEvm)) return idOrEvm;
-  const res = await mirrorGet<{ account: string }>(`/api/v1/accounts/${encodeURIComponent(idOrEvm)}`);
+  const res = await mirrorGet<{ account: string }>(`/api/v1/accounts/${encodeURIComponent(idOrEvm)}`, opts);
   if (!res.account) throw new Error(`mirror node returned no account id for ${idOrEvm}`);
   return res.account;
 }
@@ -140,7 +188,7 @@ export async function getAccountId(idOrEvm: string): Promise<string> {
  */
 export async function getAccountTransfers(
   accountId: string,
-  opts: { timestampLt?: string } = {},
+  opts: { timestampLt?: string; mirror?: MirrorClient } = {},
 ): Promise<{ consensusTimestamp: string; amount: bigint; result: string }[]> {
   let path =
     `/api/v1/transactions?account.id=${encodeURIComponent(accountId)}&limit=100&order=asc` +
@@ -150,6 +198,7 @@ export async function getAccountTransfers(
     const res = await mirrorGet<{ transactions: MirrorTransaction[]; links?: { next?: string | null } }>(path, {
       retries: 2,
       delayMs: 1_000,
+      mirror: opts.mirror,
     });
     for (const tx of res.transactions) {
       let amount = 0n;
@@ -165,8 +214,12 @@ export async function getAccountTransfers(
   return out;
 }
 
-export function getTopicMessage(topicId: string, sequenceNumber: number): Promise<MirrorTopicMessage> {
-  return mirrorGet<MirrorTopicMessage>(`/api/v1/topics/${topicId}/messages/${sequenceNumber}`);
+export function getTopicMessage(
+  topicId: string,
+  sequenceNumber: number,
+  opts: { mirror?: MirrorClient } = {},
+): Promise<MirrorTopicMessage> {
+  return mirrorGet<MirrorTopicMessage>(`/api/v1/topics/${topicId}/messages/${sequenceNumber}`, opts);
 }
 
 /** Wait until the mirror node shows an account (used after auto-creating a hollow account). */
@@ -186,9 +239,10 @@ export async function waitForAccount(idOrEvm: string, opts: { timeoutMs?: number
 }
 
 /** HBAR balance of an account/contract in tinybars, read from the mirror node. */
-export async function getBalanceTinybars(idOrEvm: string): Promise<bigint> {
+export async function getBalanceTinybars(idOrEvm: string, opts: { mirror?: MirrorClient } = {}): Promise<bigint> {
   const res = await mirrorGet<{ balance: { balance: number | string } }>(
     `/api/v1/accounts/${encodeURIComponent(idOrEvm)}`,
+    opts,
   );
   return BigInt(res.balance.balance);
 }
