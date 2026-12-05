@@ -8,7 +8,8 @@
  * passes in. This module never reads process.env and never signs or sends a transaction.
  */
 import { createPublicClient, http, isAddress, recoverMessageAddress, type Hex } from "viem";
-import { hederaTestnet } from "viem/chains";
+import { hederaTestnet, sepolia } from "viem/chains";
+import { namehash, normalize } from "viem/ens";
 import { ENS_KEYS } from "@continuum/shared/ens-records";
 import type { RecoveryAttestation, TxRef } from "@continuum/shared/schemas";
 import {
@@ -17,10 +18,18 @@ import {
   legacyOutcome,
   predatesRefusedCallField,
   REFUSED_CALL_SKIP_DETAIL,
+  timestampNanos,
   txIdOf,
 } from "@continuum/recovery/boundaries";
 import { evidenceDigest } from "@continuum/recovery/digest";
-import { getBalanceTinybars, getContractResult, getTopicMessage, type MirrorClient } from "@continuum/recovery/mirror";
+import {
+  getBalanceSnapshot,
+  getBalanceTinybars,
+  getContractResult,
+  getTopicMessage,
+  type BalanceSnapshot,
+  type MirrorClient,
+} from "@continuum/recovery/mirror";
 import { VAULT_ABI, verifyRecovery, type VerifierEndpoints } from "@continuum/recovery/verify";
 import { resolveEnsLive, recordOf } from "./ens";
 
@@ -175,7 +184,6 @@ export function parseAttestation(raw: unknown): { ok: true; att: RecoveryAttesta
   return { ok: true, att: doc as RecoveryAttestation };
 }
 
-/** Topic id from an ENS record. Accepts `0.0.x` or `hedera:testnet:0.0.x`. */
 /** The record is `hedera:testnet:0.0.N`. A bare topic id is not accepted. */
 const ENS_TOPIC = /^hedera:testnet:(\d+\.\d+\.\d+)$/;
 
@@ -205,16 +213,17 @@ export interface NameTie {
   /** The name still publishes this attestation's vault. */
   tied: boolean;
   /**
-   * The name now publishes a different vault. The checks that depend on the
-   * name are skipped, not failed: the document was valid when it was issued.
+   * The name now publishes a different vault. Whether that is a real move is decided
+   * by the document's ENS update transaction, not by this record alone: see
+   * ensUpdateTouchedName. A confirmed move skips the name checks; an unrelated name fails them.
    */
   moved: boolean;
   detail: string;
 }
 
 /**
- * Whether the typed name still publishes this attestation's vault.
- * A different vault is a move, not a mismatch to fail.
+ * Whether the typed name publishes this attestation's vault. A different address is a
+ * candidate move only; the caller confirms it from the document's ENS update transaction.
  */
 export function nameTreasuryTie(record: string | null | undefined, vault: string | undefined): NameTie {
   if (!vault) {
@@ -234,6 +243,26 @@ export function nameTreasuryTie(record: string | null | undefined, vault: string
     };
   }
   return { tied: true, moved: false, detail: `continuum.treasury is ${record}, the same as this attestation's vault` };
+}
+
+/** Receipt logs, as read from the Sepolia RPC. Only the topics are needed. */
+export interface ReceiptLog {
+  topics: readonly string[];
+}
+
+/**
+ * Whether the document's ENS update transaction wrote records for this name: a resolver
+ * log whose node topic is namehash(name). Only then is a different continuum.treasury a
+ * real move; otherwise the name is simply not tied to this vault.
+ */
+export function ensUpdateTouchedName(name: string, logs: readonly ReceiptLog[]): boolean {
+  let node: string;
+  try {
+    node = namehash(normalize(name.toLowerCase()));
+  } catch {
+    return false;
+  }
+  return logs.some((l) => typeof l.topics?.[1] === "string" && l.topics[1].toLowerCase() === node.toLowerCase());
 }
 
 /**
@@ -540,7 +569,10 @@ export function verdictBanner(steps: CheckStep[], predates: boolean): CheckBanne
   const serverSteps = legacyCountSteps(steps);
   const asChecks = asVerifierChecks(serverSteps);
   if (predates && legacyConsistent(asChecks) && counted.filter((s) => !BESIDE_VERIFIER.has(s.id) && s.status === "skipped").every((s) => s.id === "attack_refused")) {
-    return { kind: "legacy", label: "LEGACY", text: legacyOutcome(asChecks) };
+    // The browser re-runs the recovery verifier's chain checks; the server's paid
+    // verifier counts a longer list, so say which list this number is over.
+    const text = legacyOutcome(asChecks).replace("checks re-verified", "chain checks re-verified");
+    return { kind: "legacy", label: "LEGACY", text };
   }
   const requiredSkip = counted.filter((s) => s.status === "skipped" && REQUIRED_STEP_IDS.has(s.id));
   if (requiredSkip.length > 0) {
@@ -708,10 +740,17 @@ export interface RunCheckOptions {
   /** Vault guardian() on Hedera, for the document's vault. Injected in tests. */
   readVaultGuardian?: (vault: string) => Promise<string>;
   /**
-   * Vault HBAR balance in tinybars at the attestation, from the mirror.
+   * Vault HBAR balance snapshot in tinybars at a consensus-time bound, from the mirror.
    * Injected in tests. When omitted, the public mirror is read.
    */
-  readBalanceAt?: (vault: string) => Promise<bigint>;
+  readBalanceSnapshot?: (vault: string, movement: string) => Promise<BalanceSnapshot>;
+  /** Current vault balance, shown as information when no usable snapshot exists. */
+  readBalanceCurrent?: (vault: string) => Promise<bigint>;
+  /**
+   * Receipt logs of the document's ENS update transaction on Sepolia. Injected in
+   * tests. When omitted, the public Sepolia RPC is read.
+   */
+  readEnsUpdateLogs?: (hash: string) => Promise<ReceiptLog[]>;
   /** Mirror contract result, used only when the document has no vault. */
   readContractResult?: typeof getContractResult;
   verify?: typeof verifyRecovery;
@@ -743,7 +782,17 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     const g = await client.readContract({ address: vault as Hex, abi: VAULT_ABI, functionName: "guardian" });
     return g as string;
   });
-  const readBalanceAt = opts.readBalanceAt ?? (async (vault: string) => getBalanceTinybars(vault, { mirror }));
+  const mirror: MirrorClient = { baseUrl: MIRROR_URL };
+  const readBalanceSnapshot =
+    opts.readBalanceSnapshot ?? ((vault: string, movement: string) => getBalanceSnapshot(vault, movement, { mirror }));
+  const readBalanceCurrent = opts.readBalanceCurrent ?? ((vault: string) => getBalanceTinybars(vault, { mirror }));
+  const readEnsUpdateLogs =
+    opts.readEnsUpdateLogs ??
+    (async (hash: string) => {
+      const client = createPublicClient({ chain: sepolia, transport: http(SEPOLIA_RPC_URL) });
+      const receipt = await client.getTransactionReceipt({ hash: hash as Hex });
+      return receipt.logs.map((l) => ({ topics: l.topics as readonly string[] }));
+    });
   const verify = opts.verify ?? verifyRecovery;
   const ensName = normaliseEnsInput(opts.ensName);
 
@@ -786,6 +835,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   // 2. Who signed it. ENS from the browser, digest from the same code the attester uses.
   let ensSigner: string | null = null;
   let ensTopicId: string | undefined;
+  let ensTopicRecord: string | null = null;
   const ensHosts = [PUBLIC_HOSTS.sepoliaRpc];
   log.note(PUBLIC_HOSTS.sepoliaRpc);
   try {
@@ -795,6 +845,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     const ens = await readEns(CONTINUUM_ENS, { textKeys: ENS_TEXT_KEYS });
     ensSigner = recordOf(ens, ENS_KEYS.attestationSigner);
     const topicRecord = recordOf(ens, ENS_KEYS.attestationTopic);
+    ensTopicRecord = topicRecord;
     const topic = topicIdFromEns(topicRecord);
     ensTopicId = topic.id;
     const recomputed = await evidenceDigest(att);
@@ -827,8 +878,10 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         ),
       );
     }
-    if (!ensTopicId && topic.reason) {
-      steps.push(step("ens_topic", "ENS topic record", "fail", topic.reason, ensHosts));
+    if (!ensTopicId && topic.reason && !topicRecord) {
+      // A missing record is a note. A record that is present but not hedera:testnet:0.0.N
+      // fails the anchor step below.
+      steps.push(step("ens_topic", "ENS topic record", "skipped", topic.reason, ensHosts));
     }
     }
   } catch (err) {
@@ -844,7 +897,6 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   }
 
   // 3. Anchor. Public mirror node, compared with the same tx map the publisher writes.
-  const mirror: MirrorClient = { baseUrl: MIRROR_URL };
   log.note(PUBLIC_HOSTS.mirror);
   if (!att.hcsReference) {
     const current = !predatesRefusedCallField(att);
@@ -860,13 +912,18 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
       ),
     );
   } else if (!ensTopicId) {
+    // A topic record that is present but not hedera:testnet:0.0.N is a failure; only a
+    // missing record is a note, and then the anchor cannot be compared.
+    const wrong = ensTopicRecord !== null;
     steps.push(
       step(
         "anchor",
         "Anchor",
-        "skipped",
-        "The ENS topic record was not read, so the anchored message cannot be compared to it.",
-        [],
+        wrong ? "fail" : "skipped",
+        wrong
+          ? `${ENS_KEYS.attestationTopic} on ${CONTINUUM_ENS} is ${ensTopicRecord}, which is not hedera:testnet:0.0.N, so the anchored message cannot be compared to it.`
+          : "The ENS topic record was not read, so the anchored message cannot be compared to it.",
+        wrong ? ensHosts : [],
       ),
     );
   } else if (att.hcsReference.topicId !== ensTopicId) {
@@ -953,6 +1010,24 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     ? "from the document only, not re-checked"
     : undefined;
 
+  // The permitted payment's consensus time is the attestation's last recorded vault
+  // movement; the balance snapshot is only meaningful at or after it.
+  const movementTs = async (): Promise<string | undefined> => {
+    const ref = att.verificationTransaction;
+    if (!ref) return undefined;
+    try {
+      const res = await readContractResult(txIdOf(ref), { mirror });
+      return res.timestamp;
+    } catch {
+      return undefined;
+    }
+  };
+  const balanceDeps: BalanceDeps = {
+    movement: movementTs,
+    snapshot: readBalanceSnapshot,
+    current: readBalanceCurrent,
+  };
+
   if (!plan.input) {
     for (const skip of plan.skipped) {
       const reason = vault.fromRotation && skip.reason.includes("no vault")
@@ -962,11 +1037,13 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
           : skip.reason;
       steps.push(step(skip.name, chainTitle(skip.name), "skipped", reason, rotationReadFailed ? [PUBLIC_HOSTS.mirror] : []));
     }
-    steps.push(await balanceAfterStep(att, vault.address, readBalanceAt, log));
+    steps.push(await balanceAfterStep(att, vault.address, balanceDeps, log));
   } else {
     log.note(PUBLIC_HOSTS.hederaRpc);
     let guardian = "";
     let nameMoved = false;
+    let nameNotTied = false;
+    let nameUnreadable = false;
     let tieDetail = "";
     let guardianFail = "";
     let guardianNote = ensName
@@ -1000,11 +1077,38 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         const treasury = nameTreasuryTie(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
         tieDetail = `${ensName}: ${treasury.detail}`;
         if (treasury.moved) {
-          // A name that now points at another vault: its ENS step is skipped, not failed,
-          // and its current guardian record is not used.
-          nameMoved = true;
-          guardianNote = tieDetail;
-          if (fromDocument) await checkGuardian(fromDocument);
+          // A different vault in the record counts as a move only when the document's ENS
+          // update transaction wrote records for this name. Otherwise the name is unrelated
+          // and fails. An unreadable receipt neither confirms nor rules out a move.
+          const ref = att.ensUpdateTransaction;
+          if (!ref) {
+            nameNotTied = true;
+            tieDetail = `${ensName}: the name is not tied to this vault: ${treasury.detail}, and the document has no ENS update transaction that could show a move`;
+            guardianNote = tieDetail;
+            guardianFail = tieDetail;
+          } else {
+            log.note(PUBLIC_HOSTS.sepoliaRpc);
+            try {
+              const logs = await readEnsUpdateLogs(txIdOf(ref));
+              if (ensUpdateTouchedName(ensName, logs)) {
+                // Confirmed move: the name checks are skipped, not failed, and the current
+                // guardian record is not used.
+                nameMoved = true;
+                guardianNote = tieDetail;
+                if (fromDocument) await checkGuardian(fromDocument);
+              } else {
+                nameNotTied = true;
+                tieDetail = `${ensName}: the name is not tied to this vault: ${treasury.detail}, and the document's ENS update transaction wrote no record for this name`;
+                guardianNote = tieDetail;
+                guardianFail = tieDetail;
+              }
+            } catch (err) {
+              nameUnreadable = true;
+              tieDetail = `${ensName}: continuum.treasury names another vault, but the ENS update transaction's receipt could not be read from ${PUBLIC_HOSTS.sepoliaRpc}: ${(err as Error).message}. Whether the name moved cannot be decided.`;
+              guardianNote = tieDetail;
+              if (fromDocument) await checkGuardian(fromDocument);
+            }
+          }
         } else if (!treasury.tied) {
           guardianNote = tieDetail;
           guardianFail = tieDetail;
@@ -1057,7 +1161,12 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         continue;
       }
       const rendered = chainStep(name, chainTitle(name), found, planned, chainHosts);
-      if (nameMoved && (name === "identity_continuity" || (name === "rotation_by_guardian" && !guardian && !guardianFail))) {
+      if (nameNotTied && (name === "identity_continuity" || name === "rotation_by_guardian")) {
+        // An unrelated name fails both checks that depend on the name.
+        rendered.status = "fail";
+        rendered.read = tieDetail;
+        rendered.hosts = ensHosts;
+      } else if ((nameMoved || nameUnreadable) && (name === "identity_continuity" || (name === "rotation_by_guardian" && !guardian && !guardianFail))) {
         rendered.status = "skipped";
         rendered.read = tieDetail;
         rendered.hosts = ensHosts;
@@ -1088,7 +1197,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         ),
       );
     }
-    steps.push(await balanceAfterStep(att, vault.address, readBalanceAt, log));
+    steps.push(await balanceAfterStep(att, vault.address, balanceDeps, log));
   }
 
   return summarise(steps, log.hosts, att.attestationId, {
@@ -1099,15 +1208,28 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
 }
 
 /**
- * Compare the document's treasuryBalanceAfter with the vault balance the mirror
- * reports. The mirror's account balance is the current balance, not the balance
- * at the attestation, so a difference is reported as checked by signature only
- * rather than as a chain failure.
+ * Deps for the balance step. `movement` is the permitted payment's consensus time (the
+ * attestation's last recorded vault movement); `snapshot` is the mirror's balance
+ * snapshot at that bound; `current` is the current balance, shown as information when
+ * no usable snapshot exists.
+ */
+export interface BalanceDeps {
+  movement: () => Promise<string | undefined>;
+  snapshot: (vault: string, movement: string) => Promise<BalanceSnapshot>;
+  current: (vault: string) => Promise<bigint>;
+}
+
+/**
+ * Compare the document's treasuryBalanceAfter with the mirror's balance snapshot of the
+ * vault at the permitted payment's consensus time. The step passes only when the
+ * snapshot's own timestamp is at or after that movement and the balance matches: after
+ * that point the vault may legitimately move again, so any other outcome is labelled
+ * checked by signature only, with the current balance shown as information.
  */
 export async function balanceAfterStep(
   att: Pick<RecoveryAttestation, "treasuryBalanceAfter">,
   vault: string | undefined,
-  readBalance: (vault: string) => Promise<bigint>,
+  deps: BalanceDeps,
   log: HostLog,
 ): Promise<CheckStep> {
   const claimed = att.treasuryBalanceAfter;
@@ -1121,23 +1243,39 @@ export async function balanceAfterStep(
     );
   }
   log.note(PUBLIC_HOSTS.mirror);
-  try {
-    const onMirror = await readBalance(vault);
-    const claimedUnits = BigInt(claimed);
-    if (onMirror === claimedUnits) {
-      return step(
-        "treasury_balance_after",
-        "Treasury balance after",
-        "pass",
-        `Mirror balance of vault ${vault} is ${onMirror} tinybars, the same as treasuryBalanceAfter.`,
-        [PUBLIC_HOSTS.mirror],
-      );
+  const claimedUnits = BigInt(claimed);
+  const movement = await deps.movement().catch(() => undefined);
+  let gap: string | undefined;
+  if (movement) {
+    try {
+      const snap = await deps.snapshot(vault, movement);
+      if (timestampNanos(snap.timestamp) >= timestampNanos(movement)) {
+        if (snap.balance === claimedUnits) {
+          return step(
+            "treasury_balance_after",
+            "Treasury balance after",
+            "pass",
+            `The mirror's balance snapshot of vault ${vault} at ${snap.timestamp} (at or after the permitted payment at ${movement}) is ${snap.balance} tinybars, the same as treasuryBalanceAfter.`,
+            [PUBLIC_HOSTS.mirror],
+          );
+        }
+        gap = `the snapshot at ${snap.timestamp} is ${snap.balance} tinybars, and the vault may have moved after the permitted payment`;
+      } else {
+        gap = `the snapshot the mirror returned is at ${snap.timestamp}, before the permitted payment at ${movement}`;
+      }
+    } catch (err) {
+      gap = `no balance snapshot at ${movement} could be read: ${(err as Error).message}`;
     }
+  } else {
+    gap = "the permitted payment's consensus time could not be read";
+  }
+  try {
+    const current = await deps.current(vault);
     return step(
       "treasury_balance_after",
       "Treasury balance after",
       "skipped",
-      `Checked by signature only. The mirror reports the current balance of vault ${vault} as ${onMirror} tinybars, and the document records ${claimedUnits} at issue. The mirror account balance is not the balance at the attestation.`,
+      `Checked by signature only. The mirror reports the current balance of vault ${vault} as ${current} tinybars; the document records ${claimedUnits} at issue, and ${gap}.`,
       [PUBLIC_HOSTS.mirror],
     );
   } catch (err) {

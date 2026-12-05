@@ -302,7 +302,7 @@ function CheckPageInner() {
             )}
             {ensSource === "empty" && (
               <p className="mt-1 text-xs text-ink-3">
-Leave this empty and the identity check is skipped, so the verdict is incomplete. If this name has since moved to another vault, the name checks are skipped rather than failed.
+                Leave this empty and the identity check is skipped. A skipped check is not a pass, so a current document shows incomplete; a document issued before the refused-call field shows legacy only when that field's check is its only gap.
               </p>
             )}
           </div>
