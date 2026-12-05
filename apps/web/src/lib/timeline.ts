@@ -36,8 +36,8 @@ function checksOf(data: TimelineEvent["data"]): CheckRow[] {
 
 /**
  * One row per step occurrence, in order. A later event folds into an earlier row only when that
- * row is still "running" for the same step (the running -> final pair); a step that happens again
- * later in the job gets its own row, so times never run backwards.
+ * row is still "running" for the same step and the new event is a final one (the running -> final
+ * pair); a step that starts again later gets its own row, so times never run backwards.
  * When the job has finished, a row that never got a final event is shown as done, not spinning.
  */
 export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["status"]): CollapsedStep[] {
@@ -45,7 +45,8 @@ export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["sta
   for (const ev of timeline) {
     const checks = checksOf(ev.data);
     let i = -1;
-    for (let k = steps.length - 1; k >= 0; k--) {
+    // A new "running" event is a fresh start of the step, never a continuation.
+    for (let k = steps.length - 1; ev.status !== "running" && k >= 0; k--) {
       if (steps[k].step === ev.step && steps[k].latest.status === "running") {
         i = k;
         break;
