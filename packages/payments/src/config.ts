@@ -61,6 +61,26 @@ export function loadGateConfig(): GateConfig {
  */
 export const KNOWN_BUILDER_ACCOUNTS: readonly string[] = ["0.0.10348741"];
 
+/**
+ * Input sellers known without a local ledger row. The first is the testnet
+ * market-data seller Continuum buys from; env can add more.
+ */
+export const KNOWN_INPUT_SELLERS: readonly string[] = ["0.0.11716440"];
+
+/**
+ * Extra x402 input sellers, beyond the payTo accounts already stored on
+ * recorded paid-input entries. Comma-separated Hedera account ids.
+ */
+export function configuredInputSellers(): Set<string> {
+  loadEnv();
+  const ids = new Set<string>(KNOWN_INPUT_SELLERS);
+  for (const id of (process.env.X402_INPUT_SELLERS ?? "").split(",")) {
+    const v = id.trim();
+    if (/^\d+\.\d+\.\d+$/.test(v)) ids.add(v);
+  }
+  return ids;
+}
+
 export function builderAccountIds(): Set<string> {
   loadEnv();
   const ids = new Set<string>(KNOWN_BUILDER_ACCOUNTS);

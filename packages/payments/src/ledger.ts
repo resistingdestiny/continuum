@@ -17,6 +17,15 @@ import {
 import { HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
 import { classifyCounterparty } from "./classify.ts";
 import { getTransaction, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
+import { mirrorTxId } from "./mirror.ts";
+import {
+  combineAccountExpenses,
+  inputSellersFrom,
+  loadChainExpenses,
+  recordedKeys,
+  type ChainExpense,
+  type ChainExpenses,
+} from "./expenses.ts";
 
 export const ledger: Ledger = {
   async record(p: PaymentRecord): Promise<void> {
@@ -84,24 +93,102 @@ async function recheckExternalRevenue(entries: PaymentRecord[]): Promise<Payment
   return out;
 }
 
+/**
+ * Window for the chain read. Default is the account's whole history: expenses
+ * made before this database existed are still the business account's expenses.
+ * `LEDGER_EXPENSE_FROM` (or an explicit override) narrows it.
+ */
+function expenseStart(override?: string): string | undefined {
+  if (override) return override;
+  const from = process.env.LEDGER_EXPENSE_FROM?.trim();
+  return from ? from : undefined;
+}
+
+/**
+ * Expenses from the chain history of the business account and the guardian.
+ * Paid inputs are HBAR the business account sent to a known seller. Network
+ * fees are both accounts' fee shares. Value that left the guardian is an
+ * other outflow. Recorded entries stay on the summary so a purchase can still
+ * be linked to its local record.
+ */
+export async function chainExpenseView(
+  entries: PaymentRecord[],
+  opts: { fromTimestamp?: string } = {},
+): Promise<ChainExpenses | undefined> {
+  const accountId = env.opt("CONTINUUM_ACCOUNT_ID");
+  if (!accountId) return undefined;
+  const fromTimestamp = expenseStart(opts.fromTimestamp);
+  const sellers = inputSellersFrom(
+    entries
+      .filter((p) => p.direction === "expense" && p.serviceType === "external_input")
+      .map((p) => p.serviceProviderAccount),
+  );
+  const business = await loadChainExpenses(accountId, { fromTimestamp, sellers });
+  const guardianId = env.opt("CONTINUUM_GUARDIAN_ACCOUNT_ID");
+  if (!guardianId || guardianId === accountId) return business;
+  const guardian = await loadChainExpenses(guardianId, { fromTimestamp, sellers });
+  return combineAccountExpenses(business, guardian);
+}
+
 export async function ledgerSummary(): Promise<LedgerSummary> {
   const entries = await recheckExternalRevenue(await ledger.list());
-  let networkFees = 0n;
+  let chain: ChainExpenses | undefined;
   let feesNote: string | undefined;
+  let source: "chain" | "recorded" = "recorded";
   try {
-    networkFees = await ownNetworkFeesTinybars();
+    chain = await chainExpenseView(entries);
+    if (chain) source = "chain";
   } catch {
-    feesNote = "mirror node unreachable; network fees not included";
+    feesNote = "mirror node unreachable; expenses taken from recorded entries only";
   }
-  const summary: LedgerSummary = {
+  if (chain?.truncated) {
+    const trunc = "expenses may be incomplete";
+    feesNote = feesNote ? `${feesNote}; ${trunc}` : trunc;
+  }
+  let networkFees = chain?.networkFeesTotal;
+  if (networkFees === undefined) {
+    try {
+      networkFees = (await ownNetworkFeesTinybars()).toString();
+    } catch {
+      networkFees = "0";
+      feesNote ??= "mirror node unreachable; network fees not included";
+    }
+  }
+  const summary: LedgerSummary & {
+    expenses: LedgerSummary["expenses"] & {
+      source: "chain" | "recorded";
+      paidInputCount?: number;
+      otherOutflows?: string;
+      otherOutflowCount?: number;
+      chain?: {
+        paidInputs: ChainExpense[];
+        networkFees: ChainExpense[];
+        otherOutflows: ChainExpense[];
+      };
+    };
+  } = {
     asOf: nowIso(),
     revenue: {
       external: sum(entries, (p) => p.direction === "revenue" && p.externalCounterparty).toString(),
       demo: sum(entries, (p) => p.direction === "revenue" && !p.externalCounterparty).toString(),
     },
     expenses: {
-      paidInputs: sum(entries, (p) => p.direction === "expense").toString(),
-      networkFees: networkFees.toString(),
+      source,
+      paidInputs: chain?.paidInputsTotal ?? sum(entries, (p) => p.direction === "expense").toString(),
+      networkFees,
+      ...(chain
+        ? {
+            paidInputCount: chain.paidInputs.length,
+            otherOutflows: chain.otherOutflowsTotal,
+            otherOutflowCount: chain.otherOutflows.length,
+            window: chain.window,
+            chain: {
+              paidInputs: chain.paidInputs,
+              networkFees: chain.networkFees,
+              otherOutflows: chain.otherOutflows,
+            },
+          }
+        : {}),
     },
     asset: "HBAR",
     assetDecimals: HBAR_DECIMALS,
@@ -119,6 +206,21 @@ export interface ReconcileMismatch {
   expected: string;
   actual: string;
 }
+/** A chain debit the local ledger has no entry for. Reported, not a failure. */
+export interface UnrecordedDebit {
+  transactionId: string;
+  txUrl: string;
+  kind: ChainExpense["kind"];
+  amount: string;
+  counterparty?: string;
+}
+
+export interface ChainReadStatus {
+  ok: boolean;
+  error?: string;
+  truncated: boolean;
+}
+
 export interface ReconcileReport {
   checkedAt: string;
   mirrorNode: string;
@@ -127,6 +229,10 @@ export interface ReconcileReport {
   mismatches: ReconcileMismatch[];
   /** Records whose mirror-node read failed (timeout, 5xx): neither confirmed nor counted as missing. */
   unreadable: { paymentId: string; error: string }[];
+  /** Chain debits of the business account with no local ledger entry. */
+  unrecorded: UnrecordedDebit[];
+  /** Whether the chain-history read that feeds `unrecorded` succeeded. */
+  chainRead: ChainReadStatus;
   networkFeesTinybars: { continuum: string; guardian: string };
   ok: boolean;
 }
@@ -241,6 +347,37 @@ export async function reconcile(): Promise<ReconcileReport> {
     continuum: continuum ? (await networkFeesPaidBy(continuum).catch(() => 0n)).toString() : "0",
     guardian: guardian ? (await networkFeesPaidBy(guardian).catch(() => 0n)).toString() : "0",
   };
+  // Chain debits with no local entry are reported, never treated as a failure.
+  // `ok` stays about recorded entries matching what the chain shows. A failed
+  // chain read is visible on `chainRead` rather than looking like a clean match.
+  let unrecorded: UnrecordedDebit[] = [];
+  let chainRead: ChainReadStatus = { ok: false, truncated: false, error: "no business account" };
+  if (continuum) {
+    try {
+      const chain = await chainExpenseView(entries);
+      if (chain) {
+        chainRead = { ok: true, truncated: chain.truncated };
+        const known = recordedKeys(entries.flatMap((p) => [p.transactionId, p.paymentId]));
+        unrecorded = [...chain.paidInputs, ...chain.networkFees, ...chain.otherOutflows]
+          .filter((d) => !known.has(mirrorTxId(d.transactionId)))
+          .map((d) => ({
+            transactionId: d.transactionId,
+            txUrl: d.txUrl,
+            kind: d.kind,
+            amount: d.amount,
+            ...(d.counterparty ? { counterparty: d.counterparty } : {}),
+          }));
+      } else {
+        chainRead = { ok: false, truncated: false, error: "no business account" };
+      }
+    } catch (e) {
+      chainRead = {
+        ok: false,
+        truncated: false,
+        error: e instanceof Error ? e.message.slice(0, 160) : "chain read failed",
+      };
+    }
+  }
   return {
     checkedAt: nowIso(),
     mirrorNode: env.mirrorNodeUrl(),
@@ -248,6 +385,8 @@ export async function reconcile(): Promise<ReconcileReport> {
     settled,
     mismatches,
     unreadable,
+    unrecorded,
+    chainRead,
     networkFeesTinybars: fees,
     ok: mismatches.length === 0 && unreadable.length === 0,
   };
