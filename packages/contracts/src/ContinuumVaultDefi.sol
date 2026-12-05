@@ -28,11 +28,19 @@ interface IHederaTokenService {
 ///    Token->hbar swaps consume a separate per-token daily limit (`tokenDailyLimit`,
 ///    token-denominated, own UTC day window) set by the recovery authority; a token
 ///    without a limit set cannot be swapped back to HBAR (default deny).
-///  - The guardian's freeze also halts swaps. The guardian still cannot move funds.
+///  - The guardian's freeze also halts swaps. The guardian cannot move funds directly,
+///    but it can install an executor that can (see ContinuumVault's guardian bound).
+///  - Per-token daily limits are set in the constructor, so a deploy needs no signature
+///    from the recovery authority. The recovery authority can recover any token held by
+///    the vault with sweepToken.
 /// @dev minOut must be non-zero and is computed off-chain from a fresh quote with max
-/// slippage. A compromised executor could still accept a bad price by passing a low
-/// minOut; the damage is bounded by the per-tx/daily HBAR limits on the way in and by
-/// the per-token daily limit on the way out.
+/// slippage. That floor protects an honest executor only: an attacker-held executor key
+/// (stolen, or installed by a compromised guardian) can pass whatever minOut the pool
+/// currently gives, including after a third party has moved the price, so value can
+/// leave to that third party through the swap. The loss is bounded by the per-tx/daily
+/// HBAR limits on the way in and by the per-token daily limit on the way out, until the
+/// recovery authority freezes the vault. A router-quote floor checked on chain would not
+/// change this, since it reads the same pool.
 contract ContinuumVaultDefi is ContinuumVault {
     bytes32 public constant ACTION_SWAP_HBAR_FOR_TOKENS = bytes32("SWAP_HBAR_FOR_TOKENS");
     bytes32 public constant ACTION_SWAP_TOKENS_FOR_HBAR = bytes32("SWAP_TOKENS_FOR_HBAR");
@@ -54,6 +62,7 @@ contract ContinuumVaultDefi is ContinuumVault {
     event RouterAllowed(address indexed router, bool allowed);
     event TokenAllowed(address indexed token, bool allowed);
     event TokenLimitChanged(address indexed token, uint256 perDay);
+    event TokenSwept(address indexed token, address indexed to, uint256 amount);
 
     error RouterNotAllowed(address router);
     error TokenNotAllowed(address token);
@@ -63,6 +72,8 @@ contract ContinuumVaultDefi is ContinuumVault {
     error TokenDailyLimitExceeded(uint256 wouldSpend, uint256 limit);
     error NotExecutorOrRecovery();
     error HtsCallFailed(int64 responseCode);
+    error TokenTransferFailed(address token);
+    error TokenLimitsLength();
 
     constructor(
         address _recoveryAuthority,
@@ -72,13 +83,19 @@ contract ContinuumVaultDefi is ContinuumVault {
         uint256 _dailyLimit,
         address[] memory _allowed,
         address[] memory _routers,
-        address[] memory _tokens
+        address[] memory _tokens,
+        uint256[] memory _tokenLimits
     ) ContinuumVault(_recoveryAuthority, _guardian, _executor, _perTxLimit, _dailyLimit, _allowed) {
+        if (_tokenLimits.length != _tokens.length) revert TokenLimitsLength();
         for (uint256 i = 0; i < _routers.length; i++) {
             _setRouterAllowed(_routers[i], true);
         }
         for (uint256 i = 0; i < _tokens.length; i++) {
             _setTokenAllowed(_tokens[i], true);
+            if (_tokenLimits[i] != 0) {
+                tokenDailyLimit[_tokens[i]] = _tokenLimits[i];
+                emit TokenLimitChanged(_tokens[i], _tokenLimits[i]);
+            }
         }
     }
 
@@ -114,6 +131,17 @@ contract ContinuumVaultDefi is ContinuumVault {
     /// @notice Token units consumed against `tokenDailyLimit` in the current UTC day window.
     function currentTokenSpent(address token) external view returns (uint256) {
         return block.timestamp / 1 days == _tokenSpentDay[token] ? _tokenSpent[token] : 0;
+    }
+
+    /// @notice Recovery authority moves `amount` of any token the vault holds to `to`.
+    /// The token counterpart of sweep(): works whether or not the vault is frozen, and
+    /// for tokens that are not (or no longer) allowlisted. HTS tokens are moved through
+    /// their ERC-20 facade; `to` must be able to receive the token.
+    function sweepToken(address token, address to, uint256 amount) external nonReentrant onlyRecovery {
+        if (to == address(0)) revert TransferFailed();
+        (bool ok, bytes memory ret) = token.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
+        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert TokenTransferFailed(token);
+        emit TokenSwept(token, to, amount);
     }
 
     /// @notice Associate the vault with an HTS token so it can receive swap output.

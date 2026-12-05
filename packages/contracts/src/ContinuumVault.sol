@@ -8,12 +8,14 @@ import {IContinuumVault} from "./IContinuumVault.sol";
 /// @notice See IContinuumVault. Three separated authorities (recovery, guardian, executor).
 /// Amounts are tinybars. No upgradeability, no proxies.
 ///
-/// @dev Guardian-compromise bound: a compromised guardian can rotate the executor to an
-/// attacker-controlled key, but that executor can still only move funds to allowlisted
-/// recipients, at most perTxLimit per payment and dailyLimit per UTC day window. The
-/// recovery authority (cold key) can freeze, rotate back to a fresh executor, and sweep
-/// the treasury at any time, bounding the damage of a guardian compromise to one day of
-/// allowlisted payments.
+/// @dev Guardian-compromise bound: the guardian cannot move funds itself, but it can
+/// rotate the executor to an attacker-controlled key. That executor can still only pay
+/// allowlisted recipients, at most perTxLimit per payment and dailyLimit per UTC day
+/// window (in ContinuumVaultDefi it can also swap within the same limits, see there).
+/// The recovery authority (an offline owner key) can freeze, rotate to a fresh executor,
+/// replace the guardian and sweep the treasury at any time; the guardian cannot lift a
+/// freeze the recovery authority set. Until the owner acts, the exposure is capped
+/// payments to pre-approved recipients, up to dailyLimit per day.
 ///
 /// @dev Known limitation: the daily window is a fixed UTC day (block.timestamp / 1 days),
 /// not a rolling 24h window. Up to 2x dailyLimit can leave the vault across a midnight
