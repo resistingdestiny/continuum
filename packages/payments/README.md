@@ -37,12 +37,16 @@ external inputs.
 - `expenses.ts` — HBAR that left the business account, read from the mirror
   node (paginated, oldest first, one parent record per transaction). A debit
   to a known input seller is a paid input; the per-transaction fee share is a
-  network fee, including the fee on a failed transaction; anything else is an
-  other outflow. The default window is the account's whole history
-  (`LEDGER_EXPENSE_FROM` narrows it). The ledger summary names that window.
-  The read is cached for 60 seconds and shared with `reconcile()`. A page cap
-  that still has a next link is marked truncated. `reconcile()` lists chain
-  debits with no local entry as unrecorded; that list does not fail the check.
+  network fee, including the fee on a failed transaction and the fee on a
+  payment the account itself submitted; anything else is an other outflow.
+  The guardian account's fees are included, and value that left the guardian
+  is an other outflow. The default window starts at the account's creation.
+  (`LEDGER_EXPENSE_FROM` narrows it). The ledger summary names the window and
+  whether the numbers came from the chain or from recorded entries. The read
+  is cached for 60 seconds and shared with `reconcile()`. A page cap that
+  still has a next link is marked truncated. `reconcile()` lists chain debits
+  with no local entry as unrecorded, matching both transaction-id forms; that
+  list does not fail the check, and a failed chain read is reported as such.
 - `classify.ts` — the external-revenue boundary (below).
 
 ## How external revenue is decided

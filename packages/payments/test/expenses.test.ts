@@ -4,8 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { MirrorTransaction } from "../src/mirror.ts";
-import { classifyDebit, parentRecords, summarizeExpenses } from "../src/expenses.ts";
-import { accountTransactionsAll } from "../src/mirror.ts";
+import { classifyDebit, combineAccountExpenses, parentRecords, recordedKeys, summarizeExpenses } from "../src/expenses.ts";
+import { accountTransactionsAll, mirrorTxId } from "../src/mirror.ts";
 
 const BUSINESS = "0.0.5001";
 const SELLER = "0.0.4242";
@@ -140,6 +140,7 @@ test("pagination follows links.next and keeps order", async () => {
   try {
     const all = await accountTransactionsAll(BUSINESS, { fromTimestamp: "0.0" });
     assert.equal(all.truncated, false);
+    assert.equal(all.pages, 2);
     assert.equal(all.transactions.length, 2);
     assert.equal(all.transactions[0]?.transaction_id, "0.0.1@1.000000000");
     assert.equal(all.transactions[1]?.transaction_id, "0.0.1@2.000000000");
@@ -150,6 +151,65 @@ test("pagination follows links.next and keeps order", async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("a fee payer whose net HBAR rose still counts charged_tx_fee", () => {
+  const received = tx({
+    transaction_id: "0.0.5001@1796465406.463407843",
+    name: "CRYPTOTRANSFER",
+    charged_tx_fee: 442_105,
+    transfers: [
+      { account: "0.0.802", amount: 442_105 },
+      { account: BUSINESS, amount: 99_557_895 },
+      { account: "0.0.9002", amount: -100_000_000 },
+    ],
+  });
+  const items = classifyDebit(received, BUSINESS, new Set([SELLER]));
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.kind, "networkFee");
+  assert.equal(items[0]?.amount, "442105");
+  assert.equal(items[0]?.account, BUSINESS);
+});
+
+test("a dash-form chain id matches an at-form stored id", () => {
+  const chainId = "0.0.5001-1796465406-463407843";
+  const storedId = "0.0.5001@1796465406.463407843";
+  assert.equal(mirrorTxId(chainId), mirrorTxId(storedId));
+  const known = recordedKeys([storedId]);
+  assert.equal(known.has(mirrorTxId(chainId)), true);
+  const fee = tx({
+    transaction_id: chainId,
+    charged_tx_fee: 1000,
+    transfers: [
+      { account: BUSINESS, amount: -1000 },
+      { account: "0.0.98", amount: 1000 },
+    ],
+  });
+  const items = classifyDebit(fee, BUSINESS, new Set());
+  assert.equal(known.has(mirrorTxId(items[0]?.transactionId ?? "")), true);
+});
+
+test("the same valid-start at two consensus times is two parents", () => {
+  const a = tx({ transaction_id: "0.0.5001@10.000000001", consensus_timestamp: "10.100" });
+  const b = tx({ transaction_id: "0.0.5001-10-000000001", consensus_timestamp: "11.200" });
+  assert.equal(parentRecords([a, b]).length, 2);
+  assert.equal(parentRecords([a, { ...a, transaction_id: "0.0.5001-10-000000001" }]).length, 1);
+});
+
+test("guardian fees are added and guardian value is an other outflow", () => {
+  const business = summarizeExpenses(BUSINESS, [
+    { kind: "networkFee", amount: "100", transactionId: "0.0.1@1.0", txUrl: "https://hashscan.io/testnet/transaction/a", account: BUSINESS },
+    { kind: "paidInput", amount: "50", transactionId: "0.0.1@2.0", txUrl: "https://hashscan.io/testnet/transaction/b", account: BUSINESS, counterparty: SELLER },
+  ]);
+  const guardian = summarizeExpenses("0.0.6001", [
+    { kind: "networkFee", amount: "30", transactionId: "0.0.9@1.0", txUrl: "https://hashscan.io/testnet/transaction/c", account: "0.0.6001" },
+    { kind: "otherOutflow", amount: "7", transactionId: "0.0.9@2.0", txUrl: "https://hashscan.io/testnet/transaction/d", account: "0.0.6001", counterparty: OTHER },
+  ]);
+  const both = combineAccountExpenses(business, guardian);
+  assert.equal(both.networkFeesTotal, "130");
+  assert.equal(both.paidInputsTotal, "50");
+  assert.equal(both.otherOutflowsTotal, "7");
+  assert.deepEqual(both.networkFees.map((i) => i.account), [BUSINESS, "0.0.6001"]);
 });
 
 test("a failed call paid by the account counts its fee once and nothing else", () => {
@@ -192,6 +252,7 @@ test("stopping at the page cap with a next link is marked truncated", async () =
   try {
     const all = await accountTransactionsAll(BUSINESS, { maxPages: 1 });
     assert.equal(all.truncated, true);
+    assert.equal(all.pages, 1);
     assert.equal(all.transactions.length, 1);
   } finally {
     globalThis.fetch = original;

@@ -87,6 +87,22 @@ export async function getAccount(idOrAddress: string): Promise<MirrorAccount | u
   return (await res.json()) as MirrorAccount;
 }
 
+const createdAtCache = new Map<string, string>();
+
+/**
+ * Consensus time the account was created, cached after a successful read.
+ * A failed read is not cached. Used as the start of an unbounded history so
+ * the walk does not page through years before the account existed.
+ */
+export async function accountCreatedTimestamp(accountId: string): Promise<string | undefined> {
+  const cached = createdAtCache.get(accountId);
+  if (cached) return cached;
+  const account = await getAccount(accountId);
+  const created = account?.created_timestamp;
+  if (created) createdAtCache.set(accountId, created);
+  return created;
+}
+
 /** Transactions touching an account, oldest first (bounded, one page). */
 export async function accountTransactions(
   accountId: string,
@@ -122,6 +138,8 @@ export interface AccountHistory {
   transactions: MirrorTransaction[];
   /** True when a next page remained after the page cap. The list is then incomplete. */
   truncated: boolean;
+  /** Transaction pages fetched for this read. */
+  pages: number;
 }
 
 /**
@@ -137,19 +155,24 @@ export async function accountTransactionsAll(
   const transactions: MirrorTransaction[] = [];
   let next: string | undefined;
   const maxPages = opts.maxPages ?? 50;
+  // No explicit bound: start at creation. Nothing before that belongs to the account.
+  let from = opts.fromTimestamp;
+  if (!from) from = await accountCreatedTimestamp(accountId).catch(() => undefined);
+  let pages = 0;
   for (let page = 0; page < maxPages; page++) {
+    pages++;
     const body = await accountTransactionsPage(accountId, {
       order: "asc",
       limit: opts.pageSize ?? 100,
-      timestamp: next ? undefined : opts.fromTimestamp,
+      timestamp: next ? undefined : from,
       next,
     });
     transactions.push(...(body.transactions ?? []));
     const link = body.links?.next;
-    if (!link) return { transactions, truncated: false };
+    if (!link) return { transactions, truncated: false, pages };
     next = link;
   }
-  return { transactions, truncated: true };
+  return { transactions, truncated: true, pages };
 }
 
 /** Transactions at an exact consensus timestamp (used to find an account's creation record). */

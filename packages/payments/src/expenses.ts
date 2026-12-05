@@ -9,7 +9,9 @@ import { configuredInputSellers } from "./config.ts";
 import {
   accountTransactionsAll,
   feePaidBy,
+  mirrorTxId,
   pickConsensusTransaction,
+  txPayerAccount,
   type MirrorTransaction,
 } from "./mirror.ts";
 
@@ -24,6 +26,8 @@ export interface ChainExpense {
   consensusTimestamp?: string;
   /** Consensus result of the parent record (`SUCCESS`, or the failure name). */
   result?: string;
+  /** Account the debit left. Set so a guardian fee can be told from a business fee. */
+  account?: string;
   /** Seller, for a paid input; the other party, for any other outflow. */
   counterparty?: string;
 }
@@ -36,6 +40,8 @@ export interface ChainExpenses {
   window: string;
   /** True when the mirror page cap was hit and more pages remain. */
   truncated: boolean;
+  /** Transaction pages fetched to build this view. */
+  pages: number;
   paidInputs: ChainExpense[];
   networkFees: ChainExpense[];
   otherOutflows: ChainExpense[];
@@ -44,23 +50,38 @@ export interface ChainExpenses {
   otherOutflowsTotal: string;
 }
 
-/** Parent records only, one per transaction id. A failed parent is kept: its fee was still paid. */
+/**
+ * One parent per transaction id and consensus time. A payer can reuse a
+ * valid-start, so the timestamp is part of the key. `@` and dash forms of the
+ * same id collapse. A failed parent is kept: its fee was still paid.
+ */
+export function parentKey(tx: MirrorTransaction): string {
+  return `${mirrorTxId(tx.transaction_id)}|${tx.consensus_timestamp ?? ""}`;
+}
+
 export function parentRecords(txs: MirrorTransaction[]): MirrorTransaction[] {
-  const byId = new Map<string, MirrorTransaction[]>();
+  const byKey = new Map<string, MirrorTransaction[]>();
   for (const tx of txs) {
     if ((tx.nonce ?? 0) !== 0) continue;
-    const id = tx.transaction_id;
-    if (!id) continue;
-    const group = byId.get(id) ?? [];
+    if (!tx.transaction_id) continue;
+    const key = parentKey(tx);
+    const group = byKey.get(key) ?? [];
     group.push(tx);
-    byId.set(id, group);
+    byKey.set(key, group);
   }
   const out: MirrorTransaction[] = [];
-  for (const group of byId.values()) {
+  for (const group of byKey.values()) {
     const picked = pickConsensusTransaction(group);
     if (picked) out.push(picked);
   }
   return out;
+}
+
+/** Both id forms (`0.0.x@s.n` and `0.0.x-s-n`) collapse to the mirror form. */
+export function recordedKeys(ids: Iterable<string>): Set<string> {
+  const keys = new Set<string>();
+  for (const id of ids) if (id) keys.add(mirrorTxId(id));
+  return keys;
 }
 
 function netByAccount(tx: MirrorTransaction): Map<string, bigint> {
@@ -76,6 +97,7 @@ function item(
   kind: ExpenseKind,
   amount: bigint,
   tx: MirrorTransaction,
+  accountId: string,
   counterparty?: string,
 ): ChainExpense {
   return {
@@ -85,13 +107,29 @@ function item(
     txUrl: hashscanTxUrl(tx.transaction_id),
     consensusTimestamp: tx.consensus_timestamp,
     result: tx.result,
+    account: accountId,
     ...(counterparty ? { counterparty } : {}),
   };
 }
 
 /**
+ * Fee this account paid. When it is the transaction-id payer and the call was
+ * not sent through a relay, the fee is `charged_tx_fee` even if the account's
+ * net HBAR went up (it paid the fee and received a larger credit). A relayed
+ * EVM call keeps the transfer-based share.
+ */
+export function feeFor(tx: MirrorTransaction, accountId: string): bigint {
+  const payer = txPayerAccount(tx.transaction_id ?? "");
+  const relayed = tx.name === "ETHEREUMTRANSACTION" && payer !== accountId;
+  if (payer === accountId && !relayed && typeof tx.charged_tx_fee === "number") {
+    return BigInt(tx.charged_tx_fee);
+  }
+  return feePaidBy(tx, accountId);
+}
+
+/**
  * Split one parent transaction into the HBAR that left `accountId`.
- * The network fee comes from `feePaidBy`. What remains of the account's net
+ * The network fee comes from `feeFor`. What remains of the account's net
  * debit is a payment: to a known input seller, or to someone else.
  */
 export function classifyDebit(
@@ -100,16 +138,18 @@ export function classifyDebit(
   sellers: ReadonlySet<string>,
 ): ChainExpense[] {
   if ((tx.nonce ?? 0) !== 0) return [];
-  const fee = feePaidBy(tx, accountId);
+  const fee = feeFor(tx, accountId);
   // A failed transaction still charges a fee. It moved no value, so the fee is
   // the only thing that left the account.
-  if (tx.result !== "SUCCESS") return fee > 0n ? [item("networkFee", fee, tx)] : [];
+  if (tx.result !== "SUCCESS") return fee > 0n ? [item("networkFee", fee, tx, accountId)] : [];
   const net = netByAccount(tx);
   const accountNet = net.get(accountId) ?? 0n;
-  if (accountNet >= 0n) return [];
 
   const out: ChainExpense[] = [];
-  if (fee > 0n) out.push(item("networkFee", fee, tx));
+  if (fee > 0n) out.push(item("networkFee", fee, tx, accountId));
+  // A net credit is not a value outflow. The fee, if this account paid it, was
+  // already recorded above.
+  if (accountNet >= 0n) return out;
 
   // Net debit already includes the fee. The rest is value that left the account.
   const value = -accountNet - fee;
@@ -130,10 +170,10 @@ export function classifyDebit(
     if (remaining <= 0n) break;
     const share = credit.amount < remaining ? credit.amount : remaining;
     const kind: ExpenseKind = sellers.has(credit.account) ? "paidInput" : "otherOutflow";
-    out.push(item(kind, share, tx, credit.account));
+    out.push(item(kind, share, tx, accountId, credit.account));
     remaining -= share;
   }
-  if (remaining > 0n) out.push(item("otherOutflow", remaining, tx));
+  if (remaining > 0n) out.push(item("otherOutflow", remaining, tx, accountId));
   return out;
 }
 
@@ -152,6 +192,7 @@ export function summarizeExpenses(
   items: ChainExpense[],
   fromTimestamp?: string,
   truncated = false,
+  pages = 0,
 ): ChainExpenses {
   const paidInputs = items.filter((i) => i.kind === "paidInput");
   const networkFees = items.filter((i) => i.kind === "networkFee");
@@ -161,6 +202,7 @@ export function summarizeExpenses(
     fromTimestamp,
     window: fromTimestamp ?? "full history",
     truncated,
+    pages,
     paidInputs,
     networkFees,
     otherOutflows,
@@ -193,25 +235,44 @@ export async function readChainExpenses(
     maxPages: opts.maxPages,
   });
   const items = parentRecords(history.transactions).flatMap((tx) => classifyDebit(tx, accountId, sellers));
-  return summarizeExpenses(accountId, items, opts.fromTimestamp, history.truncated);
+  return summarizeExpenses(accountId, items, opts.fromTimestamp, history.truncated, history.pages);
+}
+
+/**
+ * Business account plus guardian. Guardian fees are added; value that left the
+ * guardian is an other outflow, never a paid input. Each item keeps `account`.
+ */
+export function combineAccountExpenses(business: ChainExpenses, guardian?: ChainExpenses): ChainExpenses {
+  const fees = [...business.networkFees];
+  const other = [...business.otherOutflows];
+  if (guardian && guardian.accountId !== business.accountId) {
+    fees.push(...guardian.networkFees);
+    other.push(
+      ...guardian.otherOutflows,
+      ...guardian.paidInputs.map((item) => ({ ...item, kind: "otherOutflow" as const })),
+    );
+  }
+  const summary = summarizeExpenses(
+    business.accountId,
+    [...business.paidInputs, ...fees, ...other],
+    business.fromTimestamp,
+    business.truncated || (guardian?.truncated ?? false),
+    business.pages + (guardian && guardian.accountId !== business.accountId ? guardian.pages : 0),
+  );
+  return { ...summary, window: business.window };
 }
 
 const CHAIN_CACHE_MS = 60_000;
-interface CachedRead {
-  at: number;
-  sellersKey: string;
-  value: ChainExpenses;
-}
-const chainCache = new Map<string, CachedRead>();
+const chainCache = new Map<string, { at: number; value: ChainExpenses }>();
 const chainInflight = new Map<string, Promise<ChainExpenses>>();
 
-function sellersKey(sellers: ReadonlySet<string> | undefined): string {
-  return sellers ? [...sellers].sort().join(",") : "";
-}
-
-/** Cache key for one account and one window. An empty bound is the full history. */
-export function chainCacheKey(accountId: string, fromTimestamp?: string): string {
-  return `${accountId}|${fromTimestamp ?? ""}`;
+/** One key for the cache and the in-flight map: account, window, sellers, page cap. */
+export function chainCacheKey(
+  accountId: string,
+  opts: { fromTimestamp?: string; sellers?: ReadonlySet<string>; maxPages?: number } = {},
+): string {
+  const sellers = opts.sellers ? [...opts.sellers].sort().join(",") : "";
+  return `${accountId}|${opts.fromTimestamp ?? ""}|${sellers}|${opts.maxPages ?? ""}`;
 }
 
 /**
@@ -222,15 +283,14 @@ export async function loadChainExpenses(
   accountId: string,
   opts: { fromTimestamp?: string; sellers?: ReadonlySet<string>; maxPages?: number } = {},
 ): Promise<ChainExpenses> {
-  const key = chainCacheKey(accountId, opts.fromTimestamp);
-  const wanted = sellersKey(opts.sellers);
+  const key = chainCacheKey(accountId, opts);
   const hit = chainCache.get(key);
-  if (hit && hit.sellersKey === wanted && Date.now() - hit.at < CHAIN_CACHE_MS) return hit.value;
+  if (hit && Date.now() - hit.at < CHAIN_CACHE_MS) return hit.value;
   const pending = chainInflight.get(key);
   if (pending) return pending;
   const job = readChainExpenses(accountId, opts).then(
     (value) => {
-      chainCache.set(key, { at: Date.now(), sellersKey: wanted, value });
+      chainCache.set(key, { at: Date.now(), value });
       chainInflight.delete(key);
       return value;
     },

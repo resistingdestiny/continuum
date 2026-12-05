@@ -17,9 +17,12 @@ import {
 import { HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
 import { classifyCounterparty } from "./classify.ts";
 import { getTransaction, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
+import { mirrorTxId } from "./mirror.ts";
 import {
+  combineAccountExpenses,
   inputSellersFrom,
   loadChainExpenses,
+  recordedKeys,
   type ChainExpense,
   type ChainExpenses,
 } from "./expenses.ts";
@@ -102,11 +105,11 @@ function expenseStart(override?: string): string | undefined {
 }
 
 /**
- * Expenses from the business account's chain history. Paid inputs are HBAR
- * sent to a known seller; network fees use the per-transaction fee share;
- * everything else that left the account is an other outflow. Recorded entries
- * stay on the summary so a purchase can still be linked to its local record.
- * Falls back to the recorded totals when the mirror node cannot be read.
+ * Expenses from the chain history of the business account and the guardian.
+ * Paid inputs are HBAR the business account sent to a known seller. Network
+ * fees are both accounts' fee shares. Value that left the guardian is an
+ * other outflow. Recorded entries stay on the summary so a purchase can still
+ * be linked to its local record.
  */
 export async function chainExpenseView(
   entries: PaymentRecord[],
@@ -114,20 +117,27 @@ export async function chainExpenseView(
 ): Promise<ChainExpenses | undefined> {
   const accountId = env.opt("CONTINUUM_ACCOUNT_ID");
   if (!accountId) return undefined;
+  const fromTimestamp = expenseStart(opts.fromTimestamp);
   const sellers = inputSellersFrom(
     entries
       .filter((p) => p.direction === "expense" && p.serviceType === "external_input")
       .map((p) => p.serviceProviderAccount),
   );
-  return loadChainExpenses(accountId, { fromTimestamp: expenseStart(opts.fromTimestamp), sellers });
+  const business = await loadChainExpenses(accountId, { fromTimestamp, sellers });
+  const guardianId = env.opt("CONTINUUM_GUARDIAN_ACCOUNT_ID");
+  if (!guardianId || guardianId === accountId) return business;
+  const guardian = await loadChainExpenses(guardianId, { fromTimestamp, sellers });
+  return combineAccountExpenses(business, guardian);
 }
 
 export async function ledgerSummary(): Promise<LedgerSummary> {
   const entries = await recheckExternalRevenue(await ledger.list());
   let chain: ChainExpenses | undefined;
   let feesNote: string | undefined;
+  let source: "chain" | "recorded" = "recorded";
   try {
     chain = await chainExpenseView(entries);
+    if (chain) source = "chain";
   } catch {
     feesNote = "mirror node unreachable; expenses taken from recorded entries only";
   }
@@ -146,6 +156,7 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
   }
   const summary: LedgerSummary & {
     expenses: LedgerSummary["expenses"] & {
+      source: "chain" | "recorded";
       paidInputCount?: number;
       otherOutflows?: string;
       otherOutflowCount?: number;
@@ -162,6 +173,7 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
       demo: sum(entries, (p) => p.direction === "revenue" && !p.externalCounterparty).toString(),
     },
     expenses: {
+      source,
       paidInputs: chain?.paidInputsTotal ?? sum(entries, (p) => p.direction === "expense").toString(),
       networkFees,
       ...(chain
@@ -203,6 +215,12 @@ export interface UnrecordedDebit {
   counterparty?: string;
 }
 
+export interface ChainReadStatus {
+  ok: boolean;
+  error?: string;
+  truncated: boolean;
+}
+
 export interface ReconcileReport {
   checkedAt: string;
   mirrorNode: string;
@@ -213,6 +231,8 @@ export interface ReconcileReport {
   unreadable: { paymentId: string; error: string }[];
   /** Chain debits of the business account with no local ledger entry. */
   unrecorded: UnrecordedDebit[];
+  /** Whether the chain-history read that feeds `unrecorded` succeeded. */
+  chainRead: ChainReadStatus;
   networkFeesTinybars: { continuum: string; guardian: string };
   ok: boolean;
 }
@@ -328,15 +348,18 @@ export async function reconcile(): Promise<ReconcileReport> {
     guardian: guardian ? (await networkFeesPaidBy(guardian).catch(() => 0n)).toString() : "0",
   };
   // Chain debits with no local entry are reported, never treated as a failure.
-  // `ok` stays about recorded entries matching what the chain shows.
+  // `ok` stays about recorded entries matching what the chain shows. A failed
+  // chain read is visible on `chainRead` rather than looking like a clean match.
   let unrecorded: UnrecordedDebit[] = [];
+  let chainRead: ChainReadStatus = { ok: false, truncated: false, error: "no business account" };
   if (continuum) {
     try {
       const chain = await chainExpenseView(entries);
       if (chain) {
-        const known = new Set(entries.map((p) => p.transactionId));
+        chainRead = { ok: true, truncated: chain.truncated };
+        const known = recordedKeys(entries.flatMap((p) => [p.transactionId, p.paymentId]));
         unrecorded = [...chain.paidInputs, ...chain.networkFees, ...chain.otherOutflows]
-          .filter((d) => !known.has(d.transactionId))
+          .filter((d) => !known.has(mirrorTxId(d.transactionId)))
           .map((d) => ({
             transactionId: d.transactionId,
             txUrl: d.txUrl,
@@ -344,9 +367,15 @@ export async function reconcile(): Promise<ReconcileReport> {
             amount: d.amount,
             ...(d.counterparty ? { counterparty: d.counterparty } : {}),
           }));
+      } else {
+        chainRead = { ok: false, truncated: false, error: "no business account" };
       }
-    } catch {
-      /* a chain-history read failure does not fail the recorded-entry checks */
+    } catch (e) {
+      chainRead = {
+        ok: false,
+        truncated: false,
+        error: e instanceof Error ? e.message.slice(0, 160) : "chain read failed",
+      };
     }
   }
   return {
@@ -357,6 +386,7 @@ export async function reconcile(): Promise<ReconcileReport> {
     mismatches,
     unreadable,
     unrecorded,
+    chainRead,
     networkFeesTinybars: fees,
     ok: mismatches.length === 0 && unreadable.length === 0,
   };
