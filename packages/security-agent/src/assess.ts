@@ -262,11 +262,12 @@ async function buyExternalIntel(ensName: string): Promise<PostureFinding | undef
   if (!input) return undefined;
   try {
     const { output, payment } = await input.buy("threat_intel", { subject: ensName });
+    const amount = payment.asset === "HBAR" ? formatHbar(BigInt(payment.amount)) : `${payment.amount} ${payment.asset}`;
     return finding(
       "external_intel",
       "low",
       "External threat intel purchased",
-      `Bought threat intel for ${ensName} via x402 (${payment.amount} ${payment.asset}, tx ${payment.transactionId}). Output: ${JSON.stringify(output).slice(0, 300)}`,
+      `Bought threat intel for ${ensName} via x402 (${amount}, tx ${payment.transactionId}${payment.txUrl ? `, ${payment.txUrl}` : ""}). Output: ${JSON.stringify(output).slice(0, 300)}`,
       true,
     );
   } catch (e) {
