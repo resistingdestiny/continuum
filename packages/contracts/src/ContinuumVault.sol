@@ -65,6 +65,7 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         ) {
             revert InvalidExecutor();
         }
+        if (_perTxLimit > _dailyLimit) revert InvalidLimits();
         recoveryAuthority = _recoveryAuthority;
         guardian = _guardian;
         executor = _executor;
@@ -178,6 +179,7 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     }
 
     function setLimits(uint256 _perTxLimit, uint256 _dailyLimit) external onlyRecovery {
+        if (_perTxLimit > _dailyLimit) revert InvalidLimits();
         perTxLimit = _perTxLimit;
         dailyLimit = _dailyLimit;
         emit LimitsChanged(_perTxLimit, _dailyLimit);
