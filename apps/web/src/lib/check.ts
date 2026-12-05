@@ -555,6 +555,9 @@ function asVerifierChecks(steps: CheckStep[]) {
   }));
 }
 
+/** The anchor note for an older document that was issued without an HCS reference. */
+export const NO_HCS_REFERENCE_NOTE = "This attestation has no HCS reference, so there is no topic and sequence to read.";
+
 export function verdictBanner(steps: CheckStep[], predates: boolean): CheckBanner {
   const counted = countedSteps(steps);
   const failed = counted.filter((s) => s.status === "fail");
@@ -568,7 +571,14 @@ export function verdictBanner(steps: CheckStep[], predates: boolean): CheckBanne
   // The outcome sentence counts only what the server's legacyOutcome counts.
   const serverSteps = legacyCountSteps(steps);
   const asChecks = asVerifierChecks(serverSteps);
-  if (predates && legacyConsistent(asChecks) && counted.filter((s) => !BESIDE_VERIFIER.has(s.id) && s.status === "skipped").every((s) => s.id === "attack_refused")) {
+  // LEGACY needs the document itself confirmed: the signer passed, and the anchor passed or
+  // the older document simply has no HCS reference. Anything less is incomplete.
+  const signerStep = steps.find((s) => s.id === "signer");
+  const anchorStep = steps.find((s) => s.id === "anchor");
+  const documentConfirmed =
+    signerStep?.status === "pass" &&
+    (anchorStep?.status === "pass" || (anchorStep?.status === "skipped" && anchorStep.read === NO_HCS_REFERENCE_NOTE));
+  if (predates && documentConfirmed && legacyConsistent(asChecks) && counted.filter((s) => !BESIDE_VERIFIER.has(s.id) && s.status === "skipped").every((s) => s.id === "attack_refused")) {
     // The browser re-runs the recovery verifier's chain checks; the server's paid
     // verifier counts a longer list, so say which list this number is over.
     const text = legacyOutcome(asChecks).replace("checks re-verified", "chain checks re-verified");
@@ -832,74 +842,95 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     );
   }
 
-  // 2. Who signed it. ENS from the browser, digest from the same code the attester uses.
+  // 2. Who signed it. The document is checked against its own signature first, without
+  // ENS: a changed document, an unrecoverable signature or a signer other than the one the
+  // document names fails whatever ENS does. ENS only says whether that signer is the one
+  // Continuum publishes; if ENS cannot be read, only that comparison is left unchecked.
   let ensSigner: string | null = null;
   let ensTopicId: string | undefined;
   let ensTopicRecord: string | null = null;
   const ensHosts = [PUBLIC_HOSTS.sepoliaRpc];
+  const oneLine = (err: unknown) => String((err as Error)?.message ?? err).split("\n")[0];
   log.note(PUBLIC_HOSTS.sepoliaRpc);
-  // A failed read of Continuum's ENS name leaves the signer unchecked (incomplete). A
-  // signature that cannot be recovered is a failure.
-  let continuumEnsRead = false;
-  try {
-    if (!att.signature) {
-      steps.push(step("signer", "Who signed it", "fail", "The document has no signature, so the signer was not recovered.", ensHosts));
+  if (!att.signature) {
+    steps.push(step("signer", "Who signed it", "fail", "The document has no signature, so the signer was not recovered.", ensHosts));
+  } else {
+    let recovered: string | undefined;
+    let documentFail: string | undefined;
+    try {
+      const recomputed = await evidenceDigest(att);
+      if (recomputed.toLowerCase() !== att.evidenceHash.toLowerCase()) {
+        documentFail = `Recomputed digest ${recomputed} does not match the document's evidence hash ${att.evidenceHash}: the document was changed after it was signed.`;
+      } else {
+        recovered = await recoverMessageAddress({
+          message: { raw: att.evidenceHash as Hex },
+          signature: att.signature as Hex,
+        });
+        if (recovered.toLowerCase() !== att.issuer.signer.toLowerCase()) {
+          documentFail = `Recovered ${recovered} from the signature, but the document names ${att.issuer.signer} as its signer.`;
+        }
+      }
+    } catch (err) {
+      documentFail = `The signature could not be recovered from the document: ${oneLine(err)}.`;
+    }
+    if (documentFail || !recovered) {
+      steps.push(step("signer", "Who signed it", "fail", documentFail ?? "The signature could not be recovered.", []));
     } else {
-    const ens = await readEns(CONTINUUM_ENS, { textKeys: ENS_TEXT_KEYS });
-    continuumEnsRead = true;
-    ensSigner = recordOf(ens, ENS_KEYS.attestationSigner);
-    const topicRecord = recordOf(ens, ENS_KEYS.attestationTopic);
-    ensTopicRecord = topicRecord;
-    const topic = topicIdFromEns(topicRecord);
-    ensTopicId = topic.id;
-    const recomputed = await evidenceDigest(att);
-    if (recomputed !== att.evidenceHash.toLowerCase() && recomputed !== att.evidenceHash) {
-      steps.push(
-        step(
-          "signer",
-          "Who signed it",
-          "fail",
-          `Recomputed digest ${recomputed} does not match the document's evidence hash ${att.evidenceHash}, so the signature was not checked. ENS ${CONTINUUM_ENS} via ${PUBLIC_HOSTS.sepoliaRpc}: signer ${ensSigner ?? "(unset)"}, topic ${topicRecord ?? "(unset)"}.`,
-          ensHosts,
-        ),
-      );
-    } else {
-      const recovered = await recoverMessageAddress({
-        message: { raw: att.evidenceHash as Hex },
-        signature: att.signature as Hex,
-      });
-      const match = signerMatches({ recovered, claimed: att.issuer.signer, ensSigner });
-      const topicNote = topic.id
-        ? `Topic record ${topicRecord} is ${topic.id}.`
-        : topic.reason ?? "No topic record.";
-      steps.push(
-        step(
-          "signer",
-          "Who signed it",
-          match.passed ? "pass" : "fail",
-          `Read ${ENS_KEYS.attestationSigner} and ${ENS_KEYS.attestationTopic} from ${CONTINUUM_ENS} via ${PUBLIC_HOSTS.sepoliaRpc}. Recomputed the signed digest with Continuum's signing code and recovered ${recovered}. ${match.detail}. ${topicNote}`,
-          ensHosts,
-        ),
-      );
+      let ens: Awaited<ReturnType<typeof readEns>> | undefined;
+      let ensError: string | undefined;
+      try {
+        ens = await readEns(CONTINUUM_ENS, { textKeys: ENS_TEXT_KEYS });
+      } catch (err) {
+        ensError = oneLine(err);
+      }
+      if (!ens) {
+        steps.push(
+          step(
+            "signer",
+            "Who signed it",
+            "skipped",
+            `The document matches its signature (recovered ${recovered}, the signer it names), but ${CONTINUUM_ENS} could not be read to confirm that is Continuum's published signer (${ensError}).`,
+            ensHosts,
+          ),
+        );
+      } else {
+        ensSigner = recordOf(ens, ENS_KEYS.attestationSigner);
+        const topicRecord = recordOf(ens, ENS_KEYS.attestationTopic);
+        ensTopicRecord = topicRecord;
+        const topic = topicIdFromEns(topicRecord);
+        ensTopicId = topic.id;
+        const topicNote = topic.id ? `Topic record ${topicRecord} is ${topic.id}.` : topic.reason ?? "No topic record.";
+        if (!ensSigner) {
+          // An unset record and a record whose read failed look the same here: neither
+          // confirms the signer, and neither shows the document is wrong.
+          steps.push(
+            step(
+              "signer",
+              "Who signed it",
+              "skipped",
+              `The document matches its signature (recovered ${recovered}, the signer it names), but ${ENS_KEYS.attestationSigner} on ${CONTINUUM_ENS} was not read or is unset, so it is not confirmed as Continuum's published signer. ${topicNote}`,
+              ensHosts,
+            ),
+          );
+        } else {
+          const match = signerMatches({ recovered, claimed: att.issuer.signer, ensSigner });
+          steps.push(
+            step(
+              "signer",
+              "Who signed it",
+              match.passed ? "pass" : "fail",
+              `Read ${ENS_KEYS.attestationSigner} and ${ENS_KEYS.attestationTopic} from ${CONTINUUM_ENS} via ${PUBLIC_HOSTS.sepoliaRpc}. Recomputed the signed digest with Continuum's signing code and recovered ${recovered}. ${match.detail}. ${topicNote}`,
+              ensHosts,
+            ),
+          );
+        }
+        if (!ensTopicId && topic.reason && !topicRecord) {
+          // A missing record is a note. A record that is present but not hedera:testnet:0.0.N
+          // fails the anchor step below.
+          steps.push(step("ens_topic", "ENS topic record", "skipped", topic.reason, ensHosts));
+        }
+      }
     }
-    if (!ensTopicId && topic.reason && !topicRecord) {
-      // A missing record is a note. A record that is present but not hedera:testnet:0.0.N
-      // fails the anchor step below.
-      steps.push(step("ens_topic", "ENS topic record", "skipped", topic.reason, ensHosts));
-    }
-    }
-  } catch (err) {
-    steps.push(
-      step(
-        "signer",
-        "Who signed it",
-        continuumEnsRead || !att.signature ? "fail" : "skipped",
-        continuumEnsRead || !att.signature
-          ? `Could not check the signer: ${String((err as Error).message).split("\n")[0]}`
-          : `Could not read ${CONTINUUM_ENS} to learn the published signer (${String((err as Error).message).split("\n")[0]}), so the signer was not checked`,
-        ensHosts,
-      ),
-    );
   }
 
   // 3. Anchor. Public mirror node, compared with the same tx map the publisher writes.
@@ -913,7 +944,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         current ? "fail" : "skipped",
         current
           ? "This document was issued after the refused-call field and has no HCS reference, so the anchor cannot be read."
-          : "This attestation has no HCS reference, so there is no topic and sequence to read.",
+          : NO_HCS_REFERENCE_NOTE,
         [],
       ),
     );
@@ -976,12 +1007,18 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         );
       }
     } catch (err) {
+      // No message at that topic and sequence (404) is a failure of the document. Any other
+      // error is the mirror node not answering: the anchor is unchecked, not wrong.
+      const message = String((err as Error)?.message ?? err).split("\n")[0];
+      const missing = /^mirror node 404\b/.test(message);
       steps.push(
         step(
           "anchor",
           "Anchor",
-          "fail",
-          `Could not read topic ${att.hcsReference.topicId} sequence ${att.hcsReference.sequenceNumber} from ${PUBLIC_HOSTS.mirror}: ${(err as Error).message}`,
+          missing ? "fail" : "skipped",
+          missing
+            ? `Topic ${att.hcsReference.topicId} has no message at sequence ${att.hcsReference.sequenceNumber} on ${PUBLIC_HOSTS.mirror}, so the anchor the document names does not exist.`
+            : `Could not read topic ${att.hcsReference.topicId} sequence ${att.hcsReference.sequenceNumber} from ${PUBLIC_HOSTS.mirror} (${message.slice(0, 200)}), so the anchor was not checked.`,
           [PUBLIC_HOSTS.mirror],
         ),
       );
@@ -1082,35 +1119,42 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     const fromDocument = recordedGuardian(att);
     let ensGuardian: string | undefined;
     if (ensName) {
-      try {
-        const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian, ENS_KEYS.treasury] });
-        const treasury = nameTreasuryTie(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
-        tieDetail = `${ensName}: ${treasury.detail}`;
-        if (treasury.tied) {
-          // The name's own guardian record counts only while the name points at this vault.
-          ensGuardian = recordOf(agentEns, ENS_KEYS.guardian) ?? undefined;
-        } else if (treasury.moved) {
-          // A different vault in the record is a move only when the document's ENS update
-          // transaction wrote records for this name. Otherwise the name is simply not this one.
-          const ref = att.ensUpdateTransaction;
-          if (!ref) {
-            nameIssue = `${ensName}: the name is not tied to this vault: ${treasury.detail}, and the document has no ENS update transaction that could show a move`;
-          } else {
-            log.note(PUBLIC_HOSTS.sepoliaRpc);
-            try {
-              const logs = await readEnsUpdateLogs(txIdOf(ref));
-              nameIssue = ensUpdateTouchedName(ensName, logs)
-                ? tieDetail
-                : `${ensName}: the name is not tied to this vault: ${treasury.detail}, and the document's ENS update transaction wrote no record for this name`;
-            } catch (err) {
-              nameIssue = `${ensName}: continuum.treasury names another vault, and the ENS update transaction's receipt could not be read (${firstLineOf(err)}), so whether the name moved cannot be decided`;
-            }
+      // A typed or linked name is a visitor's input, and anyone can point their own name's
+      // records at this vault. The name is used only if the document's own ENS update
+      // transaction wrote records for it; otherwise identity is not checked against it, and
+      // its records (guardian included) are never used.
+      const ref = att.ensUpdateTransaction;
+      let belongs = false;
+      if (!ref) {
+        nameIssue = `${ensName} was not checked: the document has no ENS update transaction, so nothing ties this name to the attestation`;
+      } else {
+        log.note(PUBLIC_HOSTS.sepoliaRpc);
+        try {
+          belongs = ensUpdateTouchedName(ensName, await readEnsUpdateLogs(txIdOf(ref)));
+          if (!belongs) {
+            nameIssue = `${ensName} was not checked: the document's ENS update transaction wrote no record for this name, so it is not the name this attestation updated`;
           }
-        } else {
-          nameIssue = `${ensName}: the name is not tied to this vault: ${treasury.detail}`;
+        } catch (err) {
+          nameIssue = `${ensName} was not checked: the receipt of the document's ENS update transaction could not be read (${firstLineOf(err)}), so whether this is the attestation's name cannot be decided`;
         }
-      } catch (err) {
-        nameIssue = `could not read ${ensName}: ${firstLineOf(err)}`;
+      }
+      if (belongs) {
+        try {
+          const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian, ENS_KEYS.treasury] });
+          const treasury = nameTreasuryTie(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
+          tieDetail = `${ensName}: ${treasury.detail}`;
+          if (treasury.tied) {
+            // The name's own guardian record counts only while the name points at this vault.
+            ensGuardian = recordOf(agentEns, ENS_KEYS.guardian) ?? undefined;
+          } else if (treasury.moved) {
+            // The attestation updated this name and it now points at another vault: a move.
+            nameIssue = tieDetail;
+          } else {
+            nameIssue = `${ensName}: the name is not tied to this vault: ${treasury.detail}`;
+          }
+        } catch (err) {
+          nameIssue = `could not read ${ensName}: ${firstLineOf(err)}`;
+        }
       }
       if (nameIssue) tieDetail = nameIssue;
     }
@@ -1147,12 +1191,20 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
       const found = ran.find((c) => c.name === name);
       const planned = skipByName.get(name);
       if (verifyError && !found) {
+        // The verifier stopped (usually a public RPC or mirror read failed). The signed
+        // document is checked above on its own; these chain checks simply did not run.
         steps.push(
-          step(name, chainTitle(name), "fail", `Verifier did not finish: ${verifyError}`, chainHosts),
+          step(name, chainTitle(name), "skipped", `Verifier did not finish, so this was not checked: ${verifyError.split("\n")[0]}`, chainHosts),
         );
         continue;
       }
       const rendered = chainStep(name, chainTitle(name), found, planned, chainHosts);
+      // The verifier reports a failed ENS read as a failed identity check. Here a read
+      // error is not evidence against the document, so it is shown as not checked.
+      if (name === "identity_continuity" && rendered.status === "fail" && /^ENS continuity check failed: /.test(found?.detail ?? "")) {
+        rendered.status = "skipped";
+        rendered.read = `The ENS records could not be read, so identity was not checked: ${(found?.detail ?? "").replace(/^ENS continuity check failed: /, "").split("\n")[0]}`;
+      }
       if (name === "identity_continuity" && nameIssue) {
         rendered.status = "skipped";
         rendered.read = nameIssue;

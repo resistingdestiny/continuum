@@ -62,6 +62,8 @@ function baseAtt(extra: Record<string, unknown> = {}): RecoveryAttestation {
     revocationTransaction: tx("0x" + "11".repeat(32)),
     replacementTransaction: tx("0x" + "11".repeat(32)),
     verificationTransaction: tx("0x" + "22".repeat(32)),
+    // The ENS update the exercise sent; the page uses a typed name only if this wrote it.
+    ensUpdateTransaction: tx("0x" + "66".repeat(32)),
     treasuryBalanceBefore: "100",
     treasuryBalanceAfter: "90",
     recoveryDurationMs: 1000,
@@ -214,6 +216,7 @@ test("a failed attestation and a missing attack tx are reported, not passed", as
       rot: draft.replacementTransaction.id,
       pay: draft.verificationTransaction.id,
       rej: draft.rejectedOldAuthorityTransaction!.id,
+      ens: draft.ensUpdateTransaction!.id,
     },
   };
   const log = createHostLog();
@@ -221,6 +224,7 @@ test("a failed attestation and a missing attack tx are reported, not passed", as
     att: draft,
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
+    readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
     log,
     readEns: async (name) => ({
       name,
@@ -451,6 +455,7 @@ test("a missing vault is taken from the rotation transaction", async () => {
     att: draft,
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
+    readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
     readContractResult: async () => ({
       result: "SUCCESS",
       from: "0x1111111111111111111111111111111111111111",
@@ -506,6 +511,11 @@ test("the suggested ENS name is a label, not an input the check fetches itself",
   );
   assert.equal(name, "atlas.continuum-security.eth");
 });
+
+/** Receipt logs of an ENS update transaction that wrote records for this name. */
+function touchedLogs(name: string) {
+  return [{ topics: ["0x" + "ab".repeat(32), namehash(normalize(name))] }];
+}
 
 function ensReader(signer: string, extra: { guardian?: string; treasury?: string; topic?: string | null } = {}) {
   const topic = extra.topic === undefined ? `hedera:testnet:${TOPIC}` : extra.topic;
@@ -621,6 +631,7 @@ test("a current document with the anchor removed fails, an older one is legacy, 
     att: withoutAnchor as RecoveryAttestation,
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
+    readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
     readVaultGuardian: async () => GUARDIAN,
     readBalanceCurrent: async () => 90n,
@@ -659,12 +670,14 @@ test("a current document with the anchor removed fails, an older one is legacy, 
       rot: older.replacementTransaction.id,
       pay: older.verificationTransaction.id,
       rej: older.rejectedOldAuthorityTransaction!.id,
+      ens: older.ensUpdateTransaction!.id,
     },
   };
   const legacyRun = await runBrowserCheck({
     att: older,
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
+    readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
     readVaultGuardian: async () => GUARDIAN,
     readTopic: async () => ({
@@ -697,7 +710,7 @@ test("a current document with the anchor removed fails, an older one is legacy, 
     }),
   });
   assert.equal(legacyRun.steps.find((s) => s.id === "attack_refused")?.status, "skipped");
-  assert.equal(legacyRun.steps.find((s) => s.id === "ens_update_tx")?.status, "skipped");
+  assert.notEqual(legacyRun.steps.find((s) => s.id === "ens_update_tx")?.status, "fail");
   assert.equal(legacyRun.banner.kind, "legacy");
   assert.equal(legacyRun.banner.label, "LEGACY");
   assert.match(legacyRun.banner.text, /legacy: issued before the refused-call field/);
@@ -720,6 +733,7 @@ test("a current document with the anchor removed fails, an older one is legacy, 
     att: tampered,
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
+    readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
     readVaultGuardian: async () => GUARDIAN,
     readBalanceCurrent: async () => 1n,
@@ -737,6 +751,54 @@ test("a current document with the anchor removed fails, an older one is legacy, 
   assert.equal(badBalance.steps.find((s) => s.id === "signer")?.status, "fail");
   assert.equal(badBalance.banner.kind, "fail");
   assert.equal(badBalance.banner.label, "FAIL");
+
+  // Continuum's ENS name unreadable: the document is still checked against its own
+  // signature, so every changed document fails, and nothing reaches LEGACY or PASS.
+  const ensDown = async () => {
+    throw new Error("sepolia rpc 429");
+  };
+  const runEnsDown = (att: RecoveryAttestation, seq: number, message: unknown) =>
+    runBrowserCheck({
+      att,
+      source: { kind: "paste" },
+      ensName: "",
+      readEns: ensDown,
+      readVaultGuardian: async () => GUARDIAN,
+      readBalanceCurrent: async () => 90n,
+      readContractResult: async () => {
+        throw new Error("not used");
+      },
+      readTopic: async () => ({
+        sequence_number: seq,
+        consensus_timestamp: "1.0",
+        message: btoa(JSON.stringify(message)),
+        topic_id: TOPIC,
+      }),
+      verify: passingVerify(),
+    });
+  const alteredOlder = await runEnsDown({ ...older, agentId: "someone-else", treasuryBalanceAfter: "1" }, 9, body);
+  assert.equal(alteredOlder.steps.find((s) => s.id === "signer")?.status, "fail");
+  assert.equal(alteredOlder.banner.kind, "fail");
+  const backdated = { ...full, issuedAt: "2026-12-05T11:00:00.000Z" } as RecoveryAttestation;
+  delete (backdated as { attackTransaction?: unknown }).attackTransaction;
+  const backdatedRun = await runEnsDown(backdated, 23, { attestationId: full.attestationId, evidenceHash: full.evidenceHash });
+  assert.equal(backdatedRun.steps.find((s) => s.id === "signer")?.status, "fail");
+  assert.equal(backdatedRun.banner.kind, "fail");
+  const badSignature = await runEnsDown({ ...full, signature: "0xdeadbeef" }, 23, { attestationId: full.attestationId, evidenceHash: full.evidenceHash });
+  assert.equal(badSignature.steps.find((s) => s.id === "signer")?.status, "fail");
+  assert.equal(badSignature.banner.kind, "fail");
+  const otherSigner = privateKeyToAccount(generatePrivateKey());
+  const wrongSigner = await runEnsDown(
+    { ...full, signature: await otherSigner.signMessage({ message: { raw: full.evidenceHash as `0x${string}` } }) },
+    23,
+    { attestationId: full.attestationId, evidenceHash: full.evidenceHash },
+  );
+  assert.equal(wrongSigner.steps.find((s) => s.id === "signer")?.status, "fail");
+  assert.equal(wrongSigner.banner.kind, "fail");
+  // The unchanged older document, ENS unreadable: its signer is not confirmed, so not LEGACY.
+  const olderEnsDown = await runEnsDown(older, 9, body);
+  assert.equal(olderEnsDown.steps.find((s) => s.id === "signer")?.status, "skipped");
+  assert.equal(olderEnsDown.banner.kind, "incomplete");
 });
 
 test("a name that now points at another vault is incomplete, and a wrong guardian on this vault fails", async () => {
@@ -847,7 +909,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
   const unGuardian = unrelated.steps.find((s) => s.id === "rotation_by_guardian");
   assert.equal(unIdentity?.status, "skipped");
   assert.equal(unGuardian?.status, "pass");
-  assert.match(unIdentity?.read ?? "", /not tied to this vault/);
+  assert.match(unIdentity?.read ?? "", /not the name this attestation updated/);
   assert.equal(unrelated.banner.kind, "incomplete");
 
   // An unreadable receipt: neither moved nor tied, so the name checks are skipped and
@@ -877,7 +939,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     readEnsUpdateLogs: async () => movedLog,
   });
   assert.equal(noTx.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
-  assert.match(noTx.steps.find((s) => s.id === "identity_continuity")?.read ?? "", /not tied to this vault/);
+  assert.match(noTx.steps.find((s) => s.id === "identity_continuity")?.read ?? "", /no ENS update transaction/);
   // Removing the field changes the signed document, so it fails, but not because of the name.
   const noTxFailed = noTx.steps.filter((x) => x.status === "fail").map((x) => x.id);
   assert.ok(!noTxFailed.includes("identity_continuity") && !noTxFailed.includes("rotation_by_guardian"), noTxFailed.join(","));
@@ -902,11 +964,98 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
       if (name === "does-not-exist.continuum-security.eth") throw new Error("resolver call failed");
       return ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT })(name);
     },
-    readEnsUpdateLogs: async () => movedLog,
+    // The attestation did update this name, but the name cannot be read now.
+    readEnsUpdateLogs: async () => touchedLogs("does-not-exist.continuum-security.eth"),
   });
   assert.equal(unreadableName.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
   assert.match(unreadableName.steps.find((s) => s.id === "identity_continuity")?.read ?? "", /could not read/);
   assert.equal(unreadableName.banner.kind, "incomplete");
+
+  // Someone points their own name at this vault with a wrong guardian record. The document's
+  // ENS update never wrote that name, so neither its identity nor its guardian record is used:
+  // the proof is incomplete for that name, never FAIL.
+  const spoofName = "spoof.example.eth";
+  const spoofed = await runBrowserCheck({
+    ...shared,
+    ensName: spoofName,
+    readEns: ensReader(account.address, { guardian: "0x000000000000000000000000000000000000bEEF", treasury: VAULT }),
+    readEnsUpdateLogs: async () => movedLog,
+  });
+  assert.equal(spoofed.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
+  assert.notEqual(spoofed.steps.find((s) => s.id === "rotation_by_guardian")?.status, "fail");
+  assert.equal(spoofed.banner.kind, "incomplete");
+
+  // The same spoofed name against an older document that records no guardian: the name's
+  // guardian record is not used, so the guardian step is skipped, not failed.
+  const bare = { ...draft, checks: [] } as RecoveryAttestation;
+  bare.evidenceHash = await evidenceDigest(bare);
+  bare.signature = await account.signMessage({ message: { raw: bare.evidenceHash as `0x${string}` } });
+  const spoofedBare = await runBrowserCheck({
+    ...shared,
+    att: bare,
+    readTopic: async () => ({
+      sequence_number: 1,
+      consensus_timestamp: "1.0",
+      message: btoa(JSON.stringify({ ...anchored, evidenceHash: bare.evidenceHash, signature: bare.signature })),
+      topic_id: TOPIC,
+    }),
+    ensName: spoofName,
+    readEns: ensReader(account.address, { guardian: "0x000000000000000000000000000000000000bEEF", treasury: VAULT }),
+    readEnsUpdateLogs: async () => movedLog,
+  });
+  assert.equal(spoofedBare.steps.find((s) => s.id === "signer")?.status, "pass");
+  assert.equal(spoofedBare.steps.find((s) => s.id === "rotation_by_guardian")?.status, "skipped");
+  assert.notEqual(spoofedBare.banner.kind, "fail");
+
+  // Read errors elsewhere: the mirror node not answering for the anchor, the verifier
+  // stopping, and the verifier's own ENS read failing. None is evidence against the document.
+  const tiedName = { ensName: "atlas.continuum-security.eth", readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth") };
+  const mirrorDown = await runBrowserCheck({
+    ...shared,
+    ...tiedName,
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    readTopic: async () => {
+      throw new Error("mirror node 503 for /api/v1/topics/x: busy");
+    },
+  });
+  assert.equal(mirrorDown.steps.find((s) => s.id === "anchor")?.status, "skipped");
+  assert.equal(mirrorDown.banner.kind, "incomplete");
+  const noSuchMessage = await runBrowserCheck({
+    ...shared,
+    ...tiedName,
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    readTopic: async () => {
+      throw new Error("mirror node 404 for /api/v1/topics/x: not found");
+    },
+  });
+  assert.equal(noSuchMessage.steps.find((s) => s.id === "anchor")?.status, "fail");
+  assert.equal(noSuchMessage.banner.kind, "fail");
+  const verifierStopped = await runBrowserCheck({
+    ...shared,
+    ...tiedName,
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    verify: async () => {
+      throw new Error("hashio 429");
+    },
+  });
+  assert.equal(verifierStopped.steps.filter((s) => s.status === "fail").length, 0);
+  assert.equal(verifierStopped.banner.kind, "incomplete");
+  const ensReadFailed = await runBrowserCheck({
+    ...shared,
+    ...tiedName,
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    verify: async (input, endpoints) => {
+      const base = await passingVerify()(input, endpoints);
+      return {
+        ...base,
+        checks: base.checks.map((c) =>
+          c.name === "identity_continuity" ? { ...c, passed: false, status: "fail" as const, detail: "ENS continuity check failed: HTTP request failed. Status: 429" } : c,
+        ),
+      };
+    },
+  });
+  assert.equal(ensReadFailed.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
+  assert.equal(ensReadFailed.banner.kind, "incomplete");
 
   // Continuum's own name unreadable: the signer is not checked, and that is incomplete, not a failure.
   const continuumDown = await runBrowserCheck({
@@ -959,6 +1108,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     att: draft,
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
+    readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
     readVaultGuardian: async () => other,
     readBalanceCurrent: async () => 90n,
@@ -1068,6 +1218,7 @@ test("a topic record that is not hedera:testnet fails the anchor; a missing one 
       rot: draft.replacementTransaction.id,
       pay: draft.verificationTransaction.id,
       rej: draft.rejectedOldAuthorityTransaction!.id,
+      ens: draft.ensUpdateTransaction!.id,
       atk: draft.attackTransaction!.id,
     },
   };
@@ -1075,6 +1226,7 @@ test("a topic record that is not hedera:testnet fails the anchor; a missing one 
     att: draft,
     source: { kind: "paste" } as const,
     ensName: "atlas.continuum-security.eth",
+    readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
     readVaultGuardian: async () => GUARDIAN,
     readBalanceCurrent: async () => 90n,
     readContractResult: async (): Promise<never> => {
