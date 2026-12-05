@@ -18,3 +18,4 @@ coverage/
 .kimi/
 keystore/
 packages/defi/data/
+.local/

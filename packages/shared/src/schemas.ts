@@ -180,6 +180,7 @@ export const PostureFinding = z.object({
   detail: z.string(),
   passed: z.boolean(),
 });
+export type PostureFinding = z.infer<typeof PostureFinding>;
 export const SecurityPosture = z.object({
   agentId: z.string(),
   ensName: z.string(),

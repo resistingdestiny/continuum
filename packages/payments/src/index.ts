@@ -1,2 +1,11 @@
-// Owner: see docs/ARCHITECTURE.md. Implement the interface from @continuum/shared/interfaces.ts.
-export {};
+/**
+ * @continuum/payments: x402 server gate + payer client on Hedera testnet,
+ * revenue/cost ledger, mirror-node reconciliation, autonomous input purchase.
+ */
+export * from "./config.ts";
+export * from "./facilitator.ts";
+export * from "./mirror.ts";
+export * from "./ledger.ts";
+export * from "./payer.ts";
+export * from "./gate-core.ts";
+export * from "./external-input.ts";

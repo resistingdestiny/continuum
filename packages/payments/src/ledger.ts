@@ -1,0 +1,175 @@
+/**
+ * Revenue/cost ledger. Payments are stored as PaymentRecord docs keyed by their
+ * Hedera transaction id (insertOnce gives replay protection). Revenue from a
+ * builder-controlled account (any *_ACCOUNT_ID in .env, e.g. the demo customer)
+ * is labelled demo revenue; anything else is external.
+ */
+import {
+  env,
+  hashscanTxUrl,
+  nowIso,
+  store,
+  PaymentRecord as PaymentRecordSchema,
+  type Ledger,
+  type LedgerSummary,
+  type PaymentRecord,
+} from "@continuum/shared";
+import { builderAccountIds, HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
+import { getTransaction, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
+
+export function isExternalCounterparty(accountId: string): boolean {
+  return !builderAccountIds().has(accountId);
+}
+
+export function counterpartyLabel(accountId: string): string {
+  return isExternalCounterparty(accountId) ? "external" : "demo (builder-controlled account)";
+}
+
+export const ledger: Ledger = {
+  async record(p: PaymentRecord): Promise<void> {
+    store.put("payment", p.paymentId, PaymentRecordSchema.parse(p));
+  },
+  async list(filter?: { direction?: "revenue" | "expense" }): Promise<PaymentRecord[]> {
+    const all = store.list<PaymentRecord>("payment", { limit: 1000 });
+    return filter?.direction ? all.filter((p) => p.direction === filter.direction) : all;
+  },
+};
+
+function sum(records: PaymentRecord[], pred: (p: PaymentRecord) => boolean): bigint {
+  return records.reduce((acc, p) => (pred(p) && p.settlementStatus === "settled" ? acc + BigInt(p.amount) : acc), 0n);
+}
+
+/**
+ * Network fees Continuum itself pays: the business account (HCS submits, local
+ * facilitator fee payments) plus the guardian account (freeze/revoke/rotate).
+ * Read live from the mirror node; "0" when the mirror node is unreachable.
+ */
+async function ownNetworkFeesTinybars(): Promise<bigint> {
+  const accounts = [env.opt("CONTINUUM_ACCOUNT_ID"), env.opt("CONTINUUM_GUARDIAN_ACCOUNT_ID")].filter(
+    (a): a is string => !!a,
+  );
+  let total = 0n;
+  for (const a of accounts) total += await networkFeesPaidBy(a);
+  return total;
+}
+
+export async function ledgerSummary(): Promise<LedgerSummary> {
+  const entries = await ledger.list();
+  let networkFees = 0n;
+  let feesNote: string | undefined;
+  try {
+    networkFees = await ownNetworkFeesTinybars();
+  } catch {
+    feesNote = "mirror node unreachable; network fees not included";
+  }
+  const summary: LedgerSummary = {
+    asOf: nowIso(),
+    revenue: {
+      external: sum(entries, (p) => p.direction === "revenue" && p.externalCounterparty).toString(),
+      demo: sum(entries, (p) => p.direction === "revenue" && !p.externalCounterparty).toString(),
+    },
+    expenses: {
+      paidInputs: sum(entries, (p) => p.direction === "expense").toString(),
+      networkFees: networkFees.toString(),
+    },
+    asset: "HBAR",
+    assetDecimals: HBAR_DECIMALS,
+    entries,
+  };
+  if (feesNote) {
+    (summary as unknown as Record<string, unknown>).note = feesNote;
+  }
+  return summary;
+}
+
+export interface ReconcileMismatch {
+  paymentId: string;
+  check: string;
+  expected: string;
+  actual: string;
+}
+export interface ReconcileReport {
+  checkedAt: string;
+  mirrorNode: string;
+  recordsChecked: number;
+  settled: number;
+  mismatches: ReconcileMismatch[];
+  networkFeesTinybars: { continuum: string; guardian: string };
+  ok: boolean;
+}
+
+function checkTransfers(
+  tx: MirrorTransaction,
+  p: PaymentRecord,
+  mismatches: ReconcileMismatch[],
+): void {
+  const push = (check: string, expected: string, actual: string) =>
+    mismatches.push({ paymentId: p.paymentId, check, expected, actual });
+  if (tx.result !== "SUCCESS") push("success", "SUCCESS", tx.result);
+  if (p.asset === "HBAR" || p.asset === HBAR_ASSET) {
+    // The mirror node returns net per-account amounts. When an account is also
+    // the transaction's fee payer (local facilitator mode), its net includes
+    // the network fee; adjust the expectation instead of false-mismatching.
+    const feePayer = txPayerAccount(tx.transaction_id ?? "");
+    const fee = BigInt(tx.charged_tx_fee ?? 0);
+    const net = new Map<string, bigint>();
+    for (const t of tx.transfers ?? []) {
+      if (t.is_approval) continue;
+      net.set(t.account, (net.get(t.account) ?? 0n) + BigInt(t.amount));
+    }
+    const expect = (account: string, amount: bigint): bigint =>
+      amount - (account === feePayer ? fee : 0n);
+    const amount = BigInt(p.amount);
+    const payerNet = net.get(p.customerAccount);
+    const payeeNet = net.get(p.serviceProviderAccount);
+    if (payerNet === undefined) push("payer debit", `-${p.amount} from ${p.customerAccount}`, "no transfer from payer");
+    else if (payerNet !== expect(p.customerAccount, -amount)) push("payer debit", expect(p.customerAccount, -amount).toString(), payerNet.toString());
+    if (payeeNet === undefined) push("payee credit", `+${p.amount} to ${p.serviceProviderAccount}`, "no transfer to payee");
+    else if (payeeNet !== expect(p.serviceProviderAccount, amount)) push("payee credit", expect(p.serviceProviderAccount, amount).toString(), payeeNet.toString());
+  } else {
+    const transfers = (tx.token_transfers ?? []).filter((t) => t.token_id === p.asset && !t.is_approval);
+    const debit = transfers.find((t) => t.account === p.customerAccount);
+    const credit = transfers.find((t) => t.account === p.serviceProviderAccount);
+    if (!debit || debit.amount !== -Number(p.amount)) push("payer token debit", `-${p.amount} of ${p.asset}`, JSON.stringify(debit ?? null));
+    if (!credit || credit.amount !== Number(p.amount)) push("payee token credit", `+${p.amount} of ${p.asset}`, JSON.stringify(credit ?? null));
+  }
+}
+
+/**
+ * Re-check every settled ledger record against the mirror node: the tx exists,
+ * succeeded, and moves exactly the recorded amount from payer to payee. Also
+ * totals Continuum's own network fees (business + guardian accounts).
+ */
+export async function reconcile(): Promise<ReconcileReport> {
+  const entries = (await ledger.list()).filter((p) => p.settlementStatus === "settled");
+  const mismatches: ReconcileMismatch[] = [];
+  let settled = 0;
+  for (const p of entries) {
+    const tx = await getTransaction(p.transactionId).catch(() => undefined);
+    if (!tx) {
+      mismatches.push({ paymentId: p.paymentId, check: "mirror node has transaction", expected: p.transactionId, actual: "not found" });
+      continue;
+    }
+    settled++;
+    checkTransfers(tx, p, mismatches);
+  }
+  const continuum = env.opt("CONTINUUM_ACCOUNT_ID");
+  const guardian = env.opt("CONTINUUM_GUARDIAN_ACCOUNT_ID");
+  const fees = {
+    continuum: continuum ? (await networkFeesPaidBy(continuum).catch(() => 0n)).toString() : "0",
+    guardian: guardian ? (await networkFeesPaidBy(guardian).catch(() => 0n)).toString() : "0",
+  };
+  return {
+    checkedAt: nowIso(),
+    mirrorNode: env.mirrorNodeUrl(),
+    recordsChecked: entries.length,
+    settled,
+    mismatches,
+    networkFeesTinybars: fees,
+    ok: mismatches.length === 0,
+  };
+}
+
+export function paymentTxUrl(transactionId: string): string {
+  return hashscanTxUrl(transactionId);
+}

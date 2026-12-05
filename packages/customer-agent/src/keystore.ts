@@ -81,7 +81,10 @@ export class Keystore {
     this.persist();
   }
 
-  /** Internal use only: returns the raw private key for signing. Never expose it. */
+  /**
+   * Raw key material for Atlas's own signing operations (executor client, atlasPayer).
+   * Internal use only: never log, return, or transmit it beyond Atlas's own process.
+   */
   privateKeyOf(address: EvmAddress): Hex {
     const entry = this.data.keys[address];
     if (!entry) throw new Error(`keystore has no key for ${address}`);

@@ -1,0 +1,89 @@
+/**
+ * Mirror node reads. Every confirmation of money movement comes from here (or a
+ * receipt), never from a caller's claim. Hedera transaction ids travel in the
+ * SDK form `0.0.x@seconds.nanos`; the mirror node and HashScan want
+ * `0.0.x-seconds-nanos`.
+ */
+import { env } from "@continuum/shared";
+
+export interface MirrorTransfer {
+  account: string;
+  amount: number; // tinybars, negative = debit
+  is_approval?: boolean;
+}
+export interface MirrorTransaction {
+  transaction_id: string; // 0.0.x@seconds.nanos
+  result: string; // "SUCCESS" etc
+  name?: string;
+  consensus_timestamp?: string;
+  charged_tx_fee?: number;
+  transfers?: MirrorTransfer[];
+  token_transfers?: { token_id: string; account: string; amount: number; is_approval?: boolean }[];
+}
+interface TransactionListPage {
+  transactions?: MirrorTransaction[];
+  links?: { next?: string | null };
+}
+
+/** `0.0.x@s.n` -> `0.0.x-1-2` (mirror node URL form). */
+export function mirrorTxId(txId: string): string {
+  return txId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+}
+
+/** The fee-payer account id out of either transaction id form (`@` or dash). */
+export function txPayerAccount(txId: string): string {
+  return txId.split("@")[0].split("-")[0];
+}
+
+async function getJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new Error(`mirror node ${res.status} for ${url}`);
+  return (await res.json()) as T;
+}
+
+/** One transaction by id, or undefined when the mirror node does not know it (yet). */
+export async function getTransaction(txId: string): Promise<MirrorTransaction | undefined> {
+  const base = env.mirrorNodeUrl().replace(/\/+$/, "");
+  const res = await fetch(`${base}/api/v1/transactions/${mirrorTxId(txId)}`, {
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status === 404) return undefined;
+  if (!res.ok) throw new Error(`mirror node ${res.status} for transaction ${txId}`);
+  const body = (await res.json()) as TransactionListPage;
+  return body.transactions?.[0];
+}
+
+/** Poll until the transaction reaches consensus on the mirror node (or timeout). */
+export async function waitForTransaction(txId: string, timeoutMs = 20_000): Promise<MirrorTransaction | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const tx = await getTransaction(txId).catch(() => undefined);
+    if (tx) return tx;
+    if (Date.now() > deadline) return undefined;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
+/**
+ * Sum of network fees paid BY `accountId` (transactions where it is the fee
+ * payer), over recent history. Bounded pagination so a busy account cannot
+ * turn a ledger read into an unbounded crawl.
+ */
+export async function networkFeesPaidBy(accountId: string, maxPages = 5): Promise<bigint> {
+  const base = env.mirrorNodeUrl().replace(/\/+$/, "");
+  let url: string | null =
+    `${base}/api/v1/transactions?account.id=${encodeURIComponent(accountId)}&limit=100&order=desc`;
+  let total = 0n;
+  for (let page = 0; page < maxPages && url; page++) {
+    const body: TransactionListPage = await getJson<TransactionListPage>(url);
+    for (const tx of body.transactions ?? []) {
+      const payer = txPayerAccount(tx.transaction_id ?? "");
+      if (payer === accountId && typeof tx.charged_tx_fee === "number") {
+        total += BigInt(tx.charged_tx_fee);
+      }
+    }
+    const next: string | null | undefined = body.links?.next;
+    url = next ? `${base}${next}` : null;
+  }
+  return total;
+}
