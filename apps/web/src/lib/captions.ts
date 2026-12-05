@@ -3,9 +3,13 @@
  * exercise, DeFi cycle and demo payment actually emit. A step with no entry
  * shows nothing.
  *
+ * The sentence describes what a completed step did. Warning, error and running
+ * rows do not use it: those rows say skipped or failed from their own title.
+ *
  * Wording is checked against the code that emits the step. Where a draft said
  * something the code does not do, the sentence here follows the code.
  */
+import type { TimelineEvent } from "@continuum/shared";
 
 export const STEP_CAPTIONS: Record<string, string> = {
   "customer.discover":
@@ -60,4 +64,31 @@ export const STEP_CAPTIONS: Record<string, string> = {
 
 export function captionFor(step: string): string | undefined {
   return STEP_CAPTIONS[step];
+}
+
+function reasonFromTitle(title: string, prefix: string): string {
+  const text = title.trim();
+  if (!text) return prefix;
+  return `${prefix}: ${text}`;
+}
+
+function rowWasSkipped(title: string): boolean {
+  return /\bskipped\b/i.test(title);
+}
+
+/**
+ * Caption under a row. A completed success or info row uses the fixed sentence.
+ * A row whose own title says it was skipped, or a warning, uses that title.
+ * An error row uses its title as the failure. A running row shows nothing.
+ */
+export function captionForStatus(
+  step: string,
+  status: TimelineEvent["status"],
+  title: string,
+): string | undefined {
+  if (status === "running") return undefined;
+  if (status === "error") return reasonFromTitle(title, "failed");
+  if (status === "warning" || rowWasSkipped(title)) return reasonFromTitle(title, "skipped");
+  if (status === "success" || status === "info") return captionFor(step);
+  return undefined;
 }

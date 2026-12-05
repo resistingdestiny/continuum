@@ -33,7 +33,7 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
   {
     label: "Time to recover",
     hotKey: "as long as it takes a human to notice and move funds by hand",
-    behind: "the key is replaced on chain in about a minute",
+    behind: "",
   },
   {
     label: "Proof for counterparties",

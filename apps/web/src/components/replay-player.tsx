@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { TimelineList } from "@/components/timeline";
-import { delayUntilNext, type ReplaySpeed } from "@/lib/replay";
+import { delayUntilNext, replayTimelineStatus, type ReplaySpeed } from "@/lib/replay";
 import type { Job } from "@continuum/shared";
 
 /**
@@ -85,7 +85,7 @@ export function ReplayPlayer({ job }: { job: Job }) {
         {total === 0 ? (
           <p className="mt-4 text-sm text-ink-3">This job has no timeline events to replay.</p>
         ) : (
-          <TimelineList timeline={slice} />
+          <TimelineList timeline={slice} jobStatus={replayTimelineStatus(done, job.status)} />
         )}
       </div>
 

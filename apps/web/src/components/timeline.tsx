@@ -1,7 +1,7 @@
 "use client";
 
 import { StatusBadge, TxLink } from "@/components/primitives";
-import { captionFor } from "@/lib/captions";
+import { captionForStatus } from "@/lib/captions";
 import { formatTime } from "@/lib/format";
 import { collapseTimeline, type CollapsedStep } from "@/lib/timeline";
 import type { Job, TimelineEvent } from "@continuum/shared";
@@ -32,7 +32,7 @@ function StepRow({ s, i, prev, isLast }: { s: CollapsedStep; i: number; prev?: C
   const ev = s.latest;
   const durMs = prev ? new Date(s.firstAt).getTime() - new Date(prev.firstAt).getTime() : null;
   const spinning = ev.status === "running";
-  const caption = captionFor(s.step);
+  const caption = captionForStatus(s.step, ev.status, ev.title);
   return (
     <li key={`${s.step}-${i}`} className="relative flex gap-3 pb-5">
       <div className="flex flex-col items-center">

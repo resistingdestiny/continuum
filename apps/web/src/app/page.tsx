@@ -11,7 +11,7 @@ import { CopyButton, StatusBadge } from "@/components/primitives";
 import { SeparationMap } from "@/components/separation-map";
 import { formatHbar } from "@/lib/format";
 import { COMPARISON_FOOTNOTE, COMPARISON_ROWS } from "@/lib/comparison";
-import { formatDuration } from "@/lib/judge-links";
+import { recoveryTimeClaim } from "@/lib/judge-links";
 import { HirePipeline } from "@/components/diagrams/hire-pipeline";
 import { PermissionMatrix } from "@/components/diagrams/permission-matrix";
 import { RecoveryAnatomy } from "@/components/diagrams/recovery-anatomy";
@@ -29,33 +29,22 @@ const CONTINUUM_DATA_KEYS = [ENS_KEYS.paymentPreference] as const;
 function BehindCell({ row }: { row: (typeof COMPARISON_ROWS)[number] }) {
   return (
     <>
-      {row.label === "Time to recover" ? <RecoveryTime fallback={row.behind} /> : row.behind}
+      {row.label === "Time to recover" ? <RecoveryTime /> : row.behind}
       {row.note && <sup className="ml-0.5 text-ink-3">{row.note}</sup>}
     </>
   );
 }
 
-function RecoveryTime({ fallback }: { fallback: string }) {
+function RecoveryTime() {
   const attestations = usePoll(api.attestations, 5000);
-  const latest =
-    attestations.state === "ready"
-      ? attestations.data.find((a) => a.testResult === "passed") ?? attestations.data[0]
-      : undefined;
-  const live =
-    latest && typeof latest.recoveryDurationMs === "number"
-      ? `the key is replaced on chain in about a minute (live: ${formatDuration(latest.recoveryDurationMs)} on the latest attestation)`
-      : fallback;
+  const claim = attestations.state === "ready" ? recoveryTimeClaim(attestations.data) : undefined;
+  if (!claim) return null;
   return (
     <span>
-      {live}
-      {latest && (
-        <>
-          {" "}
-          <Link href={`/attestations/${latest.attestationId}`} className="text-accent hover:underline">
-            {latest.attestationId}
-          </Link>
-        </>
-      )}
+      {claim.text}{" "}
+      <Link href={`/attestations/${claim.attestationId}`} className="text-accent hover:underline">
+        {claim.attestationId}
+      </Link>
     </span>
   );
 }
