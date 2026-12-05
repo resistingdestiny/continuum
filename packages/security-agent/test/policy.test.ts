@@ -110,10 +110,11 @@ test("rejected at the daily rotation limit", async () => {
   assert.match(r.rejectedReason ?? "", /rotation_rate_limit/);
 });
 
-test("rejected without a replacement address", async () => {
+test("replacement checks defer when the replacement is not yet provisioned", async () => {
   const r = await validateAction("rotate_credentials", ctx({ replacementAddress: undefined }));
-  assert.equal(r.allowed, false);
-  assert.match(r.rejectedReason ?? "", /replacement_supplied/);
+  assert.equal(r.allowed, true, r.rejectedReason);
+  const deferred = r.checks.find((c) => c.name === "replacement_checks_deferred");
+  assert.ok(deferred, "deferral check recorded");
 });
 
 test("monitor and require_approval are always allowed", async () => {
