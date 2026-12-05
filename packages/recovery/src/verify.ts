@@ -3,7 +3,7 @@
  * client on the Hedera JSON-RPC, transactions and logs via the mirror node, ENS records via
  * its own Sepolia viem client. It trusts nothing the security agent claims.
  */
-import { createPublicClient, http, parseEventLogs, stringToHex, type Hex } from "viem";
+import { createPublicClient, http, isAddress, parseEventLogs, stringToHex, type Hex } from "viem";
 import { hederaTestnet, sepolia } from "viem/chains";
 import { normalize } from "viem/ens";
 import {
@@ -16,6 +16,9 @@ import {
   balanceBeforeTimestamp,
   finishedCheck,
   nextTimestamp,
+  predatesRefusedCallField,
+  REFUSED_CALL_SKIP_DETAIL,
+  withLegacyOutcome,
   refusedCallInWindow,
   rotationByGuardian,
   skippedCheck,
@@ -34,6 +37,7 @@ import {
   getContractLogs,
   getContractResult,
   getTokenInfo,
+  vaultFromRotationTx,
   type MirrorClient,
   type MirrorContractResult,
   type MirrorLog,
@@ -157,6 +161,8 @@ export function pqRotationFromEvent(
 
 type VerifyResult = {
   passed: boolean;
+  /** Set when the document predates the refused-call field. Not a pass and not a failure. */
+  outcome?: string;
   checks: { name: string; passed: boolean; status?: "pass" | "fail" | "skip"; detail: string }[];
   treasuryBalanceAfter: bigint;
   identityContinuityVerified: boolean;
@@ -194,7 +200,26 @@ async function runVerification(
     const skip = (name: string, detail: string) => checks.push(skippedCheck(name, detail));
     const client = hederaClient(endpoints);
     const mirror = endpoints?.mirror;
-    const vault = input.vault as Hex;
+    const legacy = predatesRefusedCallField({ attackTransaction: input.attackTx });
+    let vault = input.vault as Hex;
+    if (!input.vault) {
+      try {
+        const derived = await vaultFromRotationTx(txIdOf(input.rotationTx), { mirror });
+        if (!derived || !isAddress(derived)) throw new Error("rotation transaction names no contract");
+        vault = derived;
+      } catch (err) {
+        skip("rotation_by_guardian", "rotation transaction could not be read, so the signer was not checked");
+        skip("attack_refused", legacy
+          ? REFUSED_CALL_SKIP_DETAIL
+          : "vault unknown, so the refused call was not checked");
+        const settled = withLegacyOutcome(checks, legacy);
+        return {
+          ...settled,
+          treasuryBalanceAfter: 0n,
+          identityContinuityVerified: false,
+        };
+      }
+    }
 
     // ---- vault state: previous revoked, credential version advanced. The executor check
     // waits for the rotation event: a later exercise may have rotated again, and that
@@ -274,6 +299,7 @@ async function runVerification(
     } catch (err) {
       push("rotation_event", false, `could not confirm rotation tx: ${(err as Error).message}`);
       push("executor_is_replacement", false, `could not confirm the replacement from the rotation tx: ${(err as Error).message}`);
+      skip("rotation_by_guardian", `rotation transaction could not be read, so the signer was not checked: ${(err as Error).message}`);
     }
 
     // credential version advanced (and matches the rotation event when available)
@@ -290,7 +316,9 @@ async function runVerification(
     // the executor: after the rotation that installed it, and before this rotation.
     // Required whenever the caller supplies the transaction.
     let previousInstalledAt: string | undefined;
-    if (input.attackTx) {
+    if (legacy) {
+      skip("attack_refused", REFUSED_CALL_SKIP_DETAIL);
+    } else if (input.attackTx) {
       try {
         const history = vaultLogs(await getContractLogs(vault, { mirror }), vault);
         const timeOf = (eventName: "ExecutorRotated" | "ExecutorAuthorized", match: (args: Record<string, unknown>) => boolean) => {
@@ -333,8 +361,6 @@ async function runVerification(
       } catch (err) {
         push("attack_refused", false, `could not confirm the refused call: ${(err as Error).message}`);
       }
-    } else {
-      skip("attack_refused", "no refused-call transaction supplied, so it was not checked");
     }
 
     // ---- rejected old-authority tx: sent to the vault, from the previous executor, and the
@@ -590,9 +616,9 @@ async function runVerification(
       });
     }
 
+    const settled = withLegacyOutcome(checks, legacy);
     return {
-      passed: checks.every((c) => c.passed),
-      checks,
+      ...settled,
       treasuryBalanceAfter,
       identityContinuityVerified: ensSkipped ? false : identityContinuityVerified,
       pqMatchesRotation,

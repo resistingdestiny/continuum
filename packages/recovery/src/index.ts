@@ -10,6 +10,11 @@ export {
   balanceBeforeTimestamp,
   checkLabel,
   compareAnchoredTxs,
+  LEGACY_OUTCOME_PREFIX,
+  legacyOutcome,
+  predatesRefusedCallField,
+  REFUSED_CALL_SKIP_DETAIL,
+  withLegacyOutcome,
   decodeVaultRevert,
   finishedCheck,
   hederaEvidenceRefs,
@@ -21,7 +26,7 @@ export {
 } from "./boundaries.ts";
 export { attestationService, pinnedAttester, signerCheck, topicCheck } from "./attest.ts";
 export { evidenceDigest, hashablePayload } from "./digest.ts";
-export { DEFAULT_MIRROR_URL, type MirrorClient } from "./mirror.ts";
+export { DEFAULT_MIRROR_URL, vaultFromRotationTx, type MirrorClient } from "./mirror.ts";
 export { VAULT_ABI } from "./vault-abi.ts";
 export * as mirror from "./mirror.ts";
 export { publishTopicMessage, continuumHederaClient } from "./hcs.ts";

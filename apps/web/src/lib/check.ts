@@ -233,17 +233,23 @@ const CHAIN_CHECKS = [
 /**
  * Decide which chain checks can run from this document. A missing vault, a missing
  * transaction, or a missing ENS name skips that check. Nothing here is reported as passed.
+ * When the document names no vault, pass the one already read from the rotation transaction.
  */
-export function planChainChecks(att: RecoveryAttestation, ensName: string | undefined): ChainPlan {
+export function planChainChecks(
+  att: RecoveryAttestation,
+  ensName: string | undefined,
+  vaultFromRotation?: string,
+): ChainPlan {
   const skipped: { name: string; reason: string }[] = [];
   const lack = (name: string, reason: string) => skipped.push({ name, reason });
+  const vault = att.vault ?? vaultFromRotation;
 
-  if (!att.vault) {
+  if (!vault) {
     for (const name of CHAIN_CHECKS) lack(name, "this attestation has no vault field, so the chain checks cannot run");
     return { skipped };
   }
-  if (!isAddress(att.vault)) {
-    for (const name of CHAIN_CHECKS) lack(name, `vault ${att.vault} is not an address`);
+  if (!isAddress(vault)) {
+    for (const name of CHAIN_CHECKS) lack(name, `vault ${vault} is not an address`);
     return { skipped };
   }
   if (!isAddress(att.previousExecutionAccount) || !isAddress(att.replacementExecutionAccount)) {
@@ -278,7 +284,7 @@ export function planChainChecks(att: RecoveryAttestation, ensName: string | unde
     input: {
       agentId: att.agentId,
       ensName: ensName ?? "",
-      vault: att.vault,
+      vault,
       previousExecutor: att.previousExecutionAccount,
       replacementExecutor: att.replacementExecutionAccount,
       revocationTx: att.revocationTransaction ?? rotation,

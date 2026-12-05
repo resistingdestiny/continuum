@@ -13,9 +13,13 @@ import {
   compareAnchoredTxs,
   decodeVaultRevert,
   finishedCheck,
+  legacyOutcome,
+  LEGACY_OUTCOME_PREFIX,
+  REFUSED_CALL_SKIP_DETAIL,
   refusedCallInWindow,
   rotationByGuardian,
   skippedCheck,
+  withLegacyOutcome,
   sumVaultFlows,
   vaultLogs,
 } from "../src/boundaries.ts";
@@ -207,6 +211,8 @@ test("HCS read-back requires the anchored txs map to match the attestation refs"
     a,
   );
   assert.equal(older.passed, true);
+  assert.match(older.detail, /atk not anchored \(message predates the field\)/);
+  assert.doesNotMatch(older.detail, /\([^)]*\batk\b[^)]*\)/);
 
   const wrongAtk = compareAnchoredTxs(
     { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens", atk: "0xother" },
@@ -222,6 +228,34 @@ test("HCS read-back requires the anchored txs map to match the attestation refs"
 
   const absent = compareAnchoredTxs(undefined, a);
   assert.equal(absent.passed, false);
+});
+
+test("a document without the refused-call field gets one legacy outcome, not a pass or a failure", () => {
+  const full = [
+    finishedCheck("rotation_event", true, "confirmed"),
+    finishedCheck("attack_refused", true, "refused"),
+  ];
+  const fullResult = withLegacyOutcome(full, false);
+  assert.equal(fullResult.passed, true);
+  assert.equal(fullResult.outcome, undefined);
+
+  const legacy = [
+    finishedCheck("rotation_event", true, "confirmed"),
+    skippedCheck("attack_refused", REFUSED_CALL_SKIP_DETAIL),
+    finishedCheck("expiry", true, "valid"),
+  ];
+  const legacyResult = withLegacyOutcome(legacy, true);
+  assert.equal(legacyResult.passed, true);
+  assert.equal(legacyResult.outcome, legacyOutcome(legacy));
+  assert.equal(legacyResult.outcome, `${LEGACY_OUTCOME_PREFIX}; 2 of 3 checks re-verified`);
+  assert.equal(legacyResult.checks.find((c) => c.name === "attack_refused")?.status, "skip");
+  assert.equal(legacyResult.checks.find((c) => c.name === "attack_refused")?.passed, false);
+
+  const broken = [...legacy, finishedCheck("evidence_sent_to_vault", false, "target mismatch")];
+  const brokenResult = withLegacyOutcome(broken, true);
+  assert.equal(brokenResult.passed, false);
+  assert.match(brokenResult.outcome ?? "", new RegExp(`^${LEGACY_OUTCOME_PREFIX}`));
+  assert.match(brokenResult.outcome ?? "", /3 of 4 checks re-verified/);
 });
 
 test("rotation_by_guardian requires the event signer and the tx sender", () => {

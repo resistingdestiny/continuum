@@ -11,11 +11,13 @@
  * With no flags it loads the published example. The guardian defaults to the
  * continuum.guardian text record on the agent's ENS name (Sepolia).
  */
-import { createPublicClient, http, encodeFunctionData, decodeFunctionResult, namehash, toHex, parseAbi, type Hex } from "viem";
+import { createPublicClient, http, encodeFunctionData, decodeFunctionResult, namehash, recoverMessageAddress, toHex, parseAbi, type Hex } from "viem";
 import { normalize, packetToBytes } from "viem/ens";
 import { sepolia } from "viem/chains";
 import { ENS_KEYS, env, loadEnv, type EvmAddress, type RecoveryAttestation, type TxRef } from "@continuum/shared";
-import { checkLabel } from "../src/boundaries.ts";
+import { checkLabel, legacyOutcome, predatesRefusedCallField } from "../src/boundaries.ts";
+import { evidenceDigest } from "../src/digest.ts";
+import { getTopicMessage, vaultFromRotationTx } from "../src/mirror.ts";
 import "../src/server-env.ts";
 import { recoveryVerifier } from "../src/verify.ts";
 
@@ -74,22 +76,56 @@ const id = arg("id") ?? DEFAULT_ID;
 const att = await loadAttestation(id);
 console.log(`attestation ${att.attestationId} (${att.testResult}) from ${env.opt("PUBLIC_API_BASE") ?? PUBLIC_API}`);
 
-if (!att.vault) throw new Error("attestation names no vault");
 if (!att.replacementTransaction || !att.rejectedOldAuthorityTransaction || !att.verificationTransaction) {
   throw new Error("attestation is missing a rotation, refusal or payment reference");
 }
 
+// The API JSON is not trusted for the hash. Recompute it and compare with the HCS message.
+const recomputed = await evidenceDigest(att);
+let anchoredHash: string | undefined;
+if (att.hcsReference) {
+  const msg = await getTopicMessage(att.hcsReference.topicId, att.hcsReference.sequenceNumber);
+  const decoded = JSON.parse(Buffer.from(msg.message, "base64").toString("utf8")) as { evidenceHash?: string };
+  anchoredHash = decoded.evidenceHash;
+}
+const digestMatch = !!anchoredHash && recomputed.toLowerCase() === anchoredHash.toLowerCase();
+console.log(
+  digestMatch
+    ? `evidence digest matches HCS evidenceHash ${anchoredHash}`
+    : `evidence digest ${recomputed} does not match HCS evidenceHash ${anchoredHash ?? "(unreadable)"}`,
+);
+
+// Recover the signer and compare it with the attestation-signer record on the operator name.
+let recovered = "";
+try {
+  if (!att.signature) throw new Error("document has no signature");
+  recovered = await recoverMessageAddress({ message: { raw: att.evidenceHash as Hex }, signature: att.signature as Hex });
+} catch (err) {
+  console.log(`signer recovery failed: ${(err as Error).message}`);
+}
+const ensSigner = await readEnsText("continuum-security.eth", ENS_KEYS.attestationSigner);
+const signerMatch = !!recovered && !!ensSigner && recovered.toLowerCase() === ensSigner.toLowerCase();
+console.log(
+  signerMatch
+    ? `recovered signer ${recovered} matches ${ENS_KEYS.attestationSigner} on continuum-security.eth`
+    : `recovered signer ${recovered || "(none)"} does not match ${ENS_KEYS.attestationSigner} ${ensSigner ?? "(unset)"} on continuum-security.eth`,
+);
+
 let guardian = arg("guardian");
 let guardianSource = "--guardian";
 if (!guardian) {
-  // Prefer the name the operator publishes, then the protected agent's own record.
-  const names = ["continuum-security.eth", arg("ens") ?? (att.agentId === "atlas" ? "atlas.continuum-security.eth" : "")].filter(
-    (n, i, all) => n && all.indexOf(n) === i,
-  );
-  for (const name of names) {
+  const fromEnv = env.opt("CONTINUUM_GUARDIAN_ADDRESS")?.trim();
+  if (fromEnv) {
+    guardian = fromEnv;
+    guardianSource = "env";
+  }
+}
+if (!guardian) {
+  const name = arg("ens") ?? (att.agentId === "atlas" ? "atlas.continuum-security.eth" : "");
+  if (name) {
     const record = await readEnsText(name, ENS_KEYS.guardian);
     console.log(`ENS ${name} ${ENS_KEYS.guardian} = ${record ?? "(empty)"}`);
-    if (!guardian && record) {
+    if (record) {
       guardian = record;
       guardianSource = `ENS text ${ENS_KEYS.guardian} on ${name} (Sepolia)`;
     }
@@ -99,11 +135,18 @@ console.log(guardian ? `guardian ${guardian} from ${guardianSource}` : "no guard
 
 const attack = withId(att.attackTransaction, arg("attack"), "reverted");
 const ensName = arg("ens") ?? (att.agentId === "atlas" ? "atlas.continuum-security.eth" : "");
+let vault = att.vault;
+if (!vault) {
+  const rotation = att.replacementTransaction ?? att.revocationTransaction;
+  vault = await vaultFromRotationTx(rotation.evmHash ?? rotation.id);
+  if (!vault) throw new Error("rotation transaction names no vault");
+  console.log(`vault ${vault} from the rotation transaction`);
+}
 
 const result = await recoveryVerifier.verify({
   agentId: att.agentId,
   ensName,
-  vault: att.vault,
+  vault,
   previousExecutor: att.previousExecutionAccount,
   replacementExecutor: att.replacementExecutionAccount,
   revocationTx: att.revocationTransaction,
@@ -120,5 +163,10 @@ const result = await recoveryVerifier.verify({
 const checks = result.checks as { name: string; passed: boolean; status?: "pass" | "fail" | "skip"; detail: string }[];
 for (const c of checks) console.log(`${checkLabel(c)} ${c.name}: ${c.detail}`);
 const skipped = checks.filter((c) => c.status === "skip").map((c) => c.name);
-console.log(`\noverall: ${result.passed ? "PASSED" : "FAILED"}${skipped.length ? ` (skipped: ${skipped.join(", ")})` : ""}`);
-if (!result.passed) process.exit(1);
+if (predatesRefusedCallField(att)) {
+  console.log(`\noverall: ${legacyOutcome(checks)}`);
+  if (checks.some((c) => c.status === "fail") || !digestMatch || !signerMatch) process.exit(1);
+} else {
+  console.log(`\noverall: ${result.passed ? "PASSED" : "FAILED"}${skipped.length ? ` (skipped: ${skipped.join(", ")})` : ""}`);
+  if (!result.passed || !digestMatch || !signerMatch) process.exit(1);
+}

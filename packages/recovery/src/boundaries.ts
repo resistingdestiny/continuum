@@ -157,16 +157,63 @@ export function compareAnchoredTxs(
   const expected = anchoredTxIds(att);
   const got = decodedTxs as Record<string, unknown>;
   const mismatches: string[] = [];
+  const unanchored: string[] = [];
   for (const [key, id] of Object.entries(expected)) {
     // Messages published before the refused-call field omit `atk`. A present key must match.
-    if (key === "atk" && got[key] === undefined) continue;
+    if (key === "atk" && got[key] === undefined) {
+      unanchored.push(key);
+      continue;
+    }
     if (got[key] !== id) mismatches.push(`${key}: anchored ${String(got[key])} != attestation ${id}`);
   }
   for (const key of Object.keys(got)) {
     if (!(key in expected)) mismatches.push(`${key}: anchored but not in the attestation`);
   }
   if (mismatches.length) return { passed: false, detail: mismatches.join("; ") };
-  return { passed: true, detail: `anchored txs match (${Object.keys(expected).join(", ")})` };
+  const matched = Object.keys(expected).filter((key) => !unanchored.includes(key));
+  const note = unanchored.includes("atk") ? "; atk not anchored (message predates the field)" : "";
+  return { passed: true, detail: `anchored txs match (${matched.join(", ")})${note}` };
+}
+
+/** Documents issued before the refused-call field omit that transaction. */
+export function predatesRefusedCallField(att: { attackTransaction?: unknown }): boolean {
+  return !att.attackTransaction;
+}
+
+/** Shared skip text so both verifiers describe the missing field the same way. */
+export const REFUSED_CALL_SKIP_DETAIL = "document issued before the refused-call field, so that check was not run";
+
+export interface VerifierCheck {
+  name: string;
+  passed: boolean;
+  status: CheckStatus;
+  detail: string;
+}
+
+/**
+ * Documents that predate the refused-call field get one outcome in both verifiers.
+ * The missing check is a skip: not passed, and not a plain failure. Every other
+ * failed check still fails the run.
+ */
+export function withLegacyOutcome(checks: VerifierCheck[], predates: boolean): {
+  passed: boolean;
+  outcome?: string;
+  checks: VerifierCheck[];
+} {
+  const failed = checks.some((c) => c.status === "fail");
+  if (!predates) return { passed: !failed, checks };
+  return { passed: !failed, outcome: legacyOutcome(checks), checks };
+}
+
+export const LEGACY_OUTCOME_PREFIX = "legacy: issued before the refused-call field";
+
+/**
+ * One outcome for a document that predates the refused-call field.
+ * Skipped checks stay skipped: they are not counted as re-verified and not as failures.
+ */
+export function legacyOutcome(checks: { status?: CheckStatus }[]): string {
+  const reverified = checks.filter((c) => c.status !== "skip").length;
+  return `${LEGACY_OUTCOME_PREFIX}; ${reverified} of ${checks.length} checks re-verified`;
 }
 
 export function txIdOf(ref: Pick<TxRef, "id" | "evmHash">): string {
