@@ -47,6 +47,69 @@ cover the boundary list from the brief.
 | F-017 | low | docs | README.md (main) | Live demo URL contains a personal domain name; AGENTS.md forbids personal names in tracked files | Move demo to a neutral domain or reference it via env/docs only | open |
 | F-001 | medium | apps/api | apps/api/src/server.ts:115-119 | Still present on origin/main@65a9342; same pattern now also in demo.ts catch (F-014) | Generic 500 body + sanitised server-side log | open |
 
-## Round 3+ (pending)
+## Round 3 (2026-12-05 ~10:55 UTC, review of origin/main@d61c79f + ws/defi, ws/security-agent heads)
 
-Rounds poll `origin/main` and `origin/ws/*` for new code and append here.
+Scope: first full code review after the big merges (payments, recovery, security-agent,
+customer-agent landed on main). Reviewed payment gate, policy/decide/exercise, attestation
+issue/verify, verifier, keystore, DeFi vault extension, API route changes, scripts. Secret
+scan across all 9 branches: no private keys, no .env, no keystore files tracked. One committed
+SQLite DB found (F-045) with no secret values inside (checked all .env secrets by containment).
+
+Status updates on earlier findings (verified against origin/main@d61c79f):
+- F-001 fixed: generic 500 body (server.ts) + sanitized demo error.
+- F-002 fixed: replacement funding uses ATLAS_FUNDER_ACCOUNT_ID/KEY, not the recovery authority.
+- F-003 acknowledged/wontfix: contract now documents the fixed UTC-day window as deliberate.
+- F-005 largely fixed: exercisePrecheck (per-agent active-job 409 + 3 min cooldown) runs before
+  the payment gate; demo route has persisted cooldown + daily cap. Residual package-level race is F-027.
+- F-009 fixed: verify route 404s unknown attestation before charging.
+- F-010 fixed: job errors sanitized (env values + local paths stripped) before storing.
+- F-013 fixed: spentToday() is now day-aware.
+- F-014 downgraded: cooldown/daily cap persisted; route still public by default (demo intent).
+- F-015 fixed: InvalidLimits in constructor and setLimits.
+- F-016/F-017 still open. F-006 partially addressed (helpers in contracts ts client; other
+  packages should import tinybarsToWeibars/weibarsToTinybars from @continuum/contracts).
+
+New findings:
+
+| id | severity | component | file:line | issue | concrete fix | status |
+|---|---|---|---|---|---|---|
+| F-018 | critical | recovery | packages/recovery/src/attest.ts:152,164 | Attestation verify() is self-referential: signer is compared to `issuer.signer` inside the untrusted document and `hcsReference.topicId` is never pinned to CONTINUUM_HCS_TOPIC_ID, so a fully attacker-fabricated attestation verifies as valid (PoC: `docs/review/poc/forge-attestation.ts`, all offline checks pass on a forged doc) | Pin expected attester (from CONTINUUM_ATTESTER_PK-derived address or the `continuum.attestation-signer` ENS record) and pin topicId in verify() | confirmed |
+| F-019 | high | payments | packages/payments/src/gate-core.ts:242-249 | If on-chain settle succeeds but mirror confirmation times out (`settlement_unconfirmed`), the customer has paid, gets no fulfilment, the txId is already burned by insertOnce (retry = payment_replay), and reconcile() skips non-settled records | Keep record pending on unconfirmed settle; background re-confirm or reconcile pending/failed too | open |
+| F-020 | medium | payments | packages/payments/src/gate-core.ts:145-154 | Payment requirement match pins scheme/network/asset/amount/payTo but not the resource/route, so a header is replayable across any route with the same price and is not bound to the request | Include payload.resource url in the match | open |
+| F-021 | low | payments | packages/payments/src/gate-core.ts:193 | insertOnce runs before facilitator verify: garbage payloads permanently burn attacker-chosen txIds (store spam) and a transient facilitator 502 burns a legit payer's txId | GC failed records, or lock in-process and insertOnce after verify | open |
+| F-022 | low | payments | packages/payments/src/mirror.ts:53 | getTransaction takes transactions[0]; mirror returns one entry per nonce duplicate, so reconcile can check a failed duplicate and false-mismatch | Pick entry with result SUCCESS, fall back to [0] | open |
+| F-023 | low | payments | packages/payments/src/payer.ts:126-133 | Expense recorded settled based on seller's PAYMENT-RESPONSE header alone; violates the confirm-every-tx rule until reconcile runs | Record pending, upgrade on mirror confirm | open |
+| F-024 | low | payments/api | apps/api/src/manifest.ts:6-12 | Manifest advertises X402_ASSET/DECIMALS from env while the gate hardcodes HBAR 0.0.0; setting an HTS asset makes the manifest promise payments the gate rejects. Float display math | Derive manifest asset from gate config; format with bigint | open |
+| F-025 | low | payments | packages/payments/src/payer.ts:39,89,126 | chooseRequirement falls back to candidates[0] (possibly non-HBAR decimals) while maxPerRequest is tinybar-denominated; settle echo amount trusted over signed requirement | Refuse non-HBAR or cap per asset; use requirement.amount | open |
+| F-026 | low | payments | packages/payments/src/gate-core.ts:211,225,194 | Facilitator error text echoed in 502 bodies; payment_replay returns bare 402 without a fresh PAYMENT-REQUIRED challenge | Static client messages; return challenge on replay | open |
+| F-027 | high | security-agent | packages/security-agent/src/exercise.ts:45 | No per-agent lock inside runRecoveryExercise: two concurrent calls race rotations (same rotationsToday snapshot, second rotates with stale previousExecutor, last upsertAgent wins). API precheck mitigates HTTP path only | Per-agent lock via store.insertOnce("kv", `exercise-lock:${agentId}`) with release in finally | open |
+| F-028 | medium | security-agent | packages/security-agent/src/decide.ts:82 | restrict_execution decisions record vault.freeze permission but no code ever calls freeze: the response to a critical non-compromise signal is a recorded no-op | Execute freeze for allowed restrict_execution decisions, or stop claiming it | open |
+| F-029 | medium | security-agent | packages/security-agent/src/monitor.ts:60-77 | Unauthenticated leak_report signals always become critical incidents and the deterministic fallback rotates: any caller can force policy-bounded key churn (maxRotationsPerDay) of a healthy key | Require corroborating on-chain signal or trusted-reporter allowlist before rotation-eligible severity | open |
+| F-030 | low | security-agent | packages/security-agent/src/policy.ts:108-117 | Decision-time validation skips the rotation rate limit when replacement is deferred; a stored "allowed" decision can exceed maxRotationsPerDay | Run rotation_rate_limit in the deferred branch too | open |
+| F-031 | low | security-agent | packages/security-agent/src/assess.ts:256,298 | Paid assessment findings silently pass when the data source errors (mirror failure -> "no recent failed transactions", ENS error swallowed): customers get clean results for checks that never ran | Emit non-passing/unknown finding on data-source failure | open |
+| F-032 | low | security-agent | packages/security-agent/src/assess.ts:384 | large_outflows_24h computed from only the last 25 account transactions; undercounts busy accounts | Page by timestamp window or relabel the finding | open |
+| F-033 | low | security-agent | packages/security-agent/src/mirror.ts:59-85 | User-supplied account ids/addresses interpolated into mirror URLs without encoding (server.ts validates for the API route; the package entry point does not) | Validate /^0\.0\.\d+$/ and /^0x[0-9a-fA-F]{40}$/ in the package | open |
+| F-034 | low | security-agent | packages/security-agent/src/registry.ts:65-74 | registerAtlasFromEnv falls back to env ATLAS_EXECUTOR_ADDRESS when the vault read fails: registry can name a stale executor | Fail registration or set exerciseEligible:false when vault unreadable | open |
+| F-035 | info | security-agent | packages/security-agent/src/vault-read.ts:20 | isRevokedOnChain never asserts chainId 296; misconfigured RPC answers against the wrong chain | Assert getChainId()===296 once per process | open |
+| F-036 | info | security-agent | packages/security-agent/src/monitor.ts:36 | recipientAllowlisted trusted from the signal caller; severity downgradable by the reporter | Re-check against a fresh vault read | open |
+| F-037 | info | security-agent | packages/security-agent/test/ | Policy tests cover many bypass cases but not: network mismatch, address case-sensitivity, exerciseEligible:false, LLM parse-failure fallback, concurrent exercise race | Add these five tests | open |
+| F-038 | high | recovery | packages/recovery/src/verify.ts:62,114 | Verifier parses ALL logs of the supplied tx with no log.address == vault filter and no tx.to == vault check, so rotation_event/permitted_payment can be satisfied by an identical event from any contract in that tx | Filter mirrorLogs to the vault address; assert tx.to == vault | open |
+| F-039 | medium | recovery | packages/recovery/src/verify.ts:96-98 | old_authority_rejected accepts any failed tx from the old key (out-of-gas, unrelated contract) | Require rejTx.to == vault and decode error_message to NotExecutor/RecipientNotAllowed | open |
+| F-040 | medium | recovery | packages/recovery/src/verify.ts:146 | treasuryBalanceBefore and permittedOutflows trusted from caller input; inflating outflows can mask an unpermitted one | Cross-check outflows against Payment event sums; read balanceBefore from mirror at pre-tx timestamp | open |
+| F-041 | medium | recovery | packages/recovery/src/attest.ts:164-166 | HCS read-back compares id/hash/signature but never the anchored txs map against the attestation's TxRefs (currently bound only transitively via evidenceHash) | Compare decoded.txs.* to the attestation tx ids | open |
+| F-042 | low | customer-agent | packages/customer-agent/src/keystore.ts:64 | has() uses `address in this.data.keys` on a JSON-parsed object: "toString"/"constructor" return true | Object.hasOwn or Object.create(null) | open |
+| F-043 | low | recovery | packages/recovery/src/verify.ts:90-98 | getTransaction only works with EVM hashes; Hedera-native ids (0.0.x@ts) throw (fails closed but brittle) | Resolve Hedera ids to EVM hash via getContractResult first | open |
+| F-044 | info | customer-agent | packages/customer-agent/src/index.ts:178-181 | atlasPayer() returns the raw executor private key to callers; safe only while strictly in-process | Return a signer object instead of hex | open |
+| F-045 | medium | repo hygiene | packages/defi/data/continuum.db | A local SQLite DB is committed on ws/payments, ws/recovery, ws/security-agent (root .gitignore pattern `data/*.db` does not match nested paths). Contains 8 defi decision docs, no secrets today, but future commits could leak runtime state | Remove from branches; change .gitignore to `**/*.db` under data dirs or `*.db`; re-scan after removal | open |
+
+Verified correct this round (selected): payment replay protection is atomic and runs before any
+facilitator call; fulfilment only after verify+settle+mirror SUCCESS; testnet-only enforced in gate
+and local facilitator; local facilitator keeps the same verification strictness; builder-controlled
+accounts default externalCounterparty=false (prize-safe direction). Policy: case-insensitive address
+compares, fail-closed on unreadable vault, fresh vault read before signer, persisted rotation counting.
+LLM path: delimiters, untrusted labelling, 500-char truncation, zod-strict output, 20s timeout,
+deterministic fallback that never picks monitor for critical signals, no keys in prompts. Keystore
+mode 600 and gitignored; Continuum paths never read Atlas keys; forceSend produces real reverted txs.
+Verifier re-reads vault/ENS/mirror itself. HCS message under 1024 bytes, ids/hashes only.
+
+## Round 4+ (pending)
