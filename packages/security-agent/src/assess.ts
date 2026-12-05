@@ -73,6 +73,23 @@ const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 // ---------- registered-agent assessment ----------
 
+/** One readable line for a bought market snapshot; raw JSON only if the shape is unknown. */
+function describeIntel(output: unknown, amount: string, payment: { transactionId: string; txUrl?: string }, ensName: string): string {
+  const o = (output ?? {}) as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const price = num(o.price);
+  const change = num(o.change1hPct);
+  const vol = num(o.volatility1hAnnualised);
+  const seller = typeof o.seller === "string" ? o.seller : "an outside seller";
+  const pair = typeof o.pair === "string" ? o.pair : "market";
+  const where = payment.txUrl ?? payment.transactionId;
+  if (price === undefined) return `Bought market data for ${ensName} from ${seller} over x402 (${amount}): ${where}`;
+  const parts = [`${pair} ${price}`];
+  if (change !== undefined) parts.push(`1h ${change >= 0 ? "+" : ""}${change.toFixed(2)}%`);
+  if (vol !== undefined) parts.push(`1h volatility ${(vol * 100).toFixed(0)}% annualised`);
+  return `Bought from ${seller} over x402 for ${amount}: ${parts.join(", ")}. Payment: ${where}`;
+}
+
 export async function assessAgent(agentId: string, emit?: EmitFn): Promise<SecurityPosture> {
   const agent = requireAgent(agentId);
   emit?.({ step: "assess.start", title: `Assessing ${agent.ensName}`, status: "running" });
@@ -274,7 +291,7 @@ async function buyExternalIntel(ensName: string): Promise<PostureFinding | undef
       "external_intel",
       "low",
       "External threat intel purchased",
-      `Bought threat intel for ${ensName} via x402 (${amount}, tx ${payment.transactionId}${payment.txUrl ? `, ${payment.txUrl}` : ""}). Output: ${JSON.stringify(output).slice(0, 300)}`,
+      describeIntel(output, amount, payment, ensName),
       true,
     );
   } catch (e) {
