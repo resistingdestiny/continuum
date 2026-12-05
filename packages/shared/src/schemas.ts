@@ -290,7 +290,21 @@ export type PaymentRecord = z.infer<typeof PaymentRecord>;
 
 export const LedgerSummary = z.object({
   asOf: IsoTime,
-  revenue: z.object({ external: BaseUnits, demo: BaseUnits }),
+  revenue: z.object({
+    /** Recorded entries only. The chain view, when present, is separate. */
+    external: BaseUnits,
+    demo: BaseUnits,
+    chain: z
+      .object({
+        external: BaseUnits,
+        demo: BaseUnits,
+        unrecordedCount: z.number().int().nonnegative(),
+        unrecordedAmount: BaseUnits,
+        truncated: z.boolean(),
+        accountUrl: z.string().url().optional(),
+      })
+      .optional(),
+  }),
   expenses: z.object({
     paidInputs: BaseUnits,
     networkFees: BaseUnits,
