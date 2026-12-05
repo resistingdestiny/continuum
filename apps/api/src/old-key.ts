@@ -33,7 +33,18 @@ export const MIN_KEY_BALANCE_TINYBARS = HEDERA_TESTNET.tinybarsPerHbar / 2n;
 
 export const COOLDOWN_MS = 15_000;
 export const PER_VISITOR_CAP = 3;
+/** Tries allowed across all visitors in one UTC day. */
 export const GLOBAL_CAP = 30;
+/** Measured fee of one try. Used when the gas price cannot be read. */
+export const FEE_PER_TRY_TINYBARS = (7n * HEDERA_TESTNET.tinybarsPerHbar) / 100n;
+/** Left on the key so the last allowed try can still pay its fee. */
+export const KEY_RESERVE_TINYBARS = HEDERA_TESTNET.tinybarsPerHbar / 2n;
+/** How often one visitor bucket may reach the chain reads. */
+export const READ_INTERVAL_MS = 15_000;
+/** How many chain-read requests the route accepts per minute, all visitors. */
+export const READS_PER_MINUTE = 10;
+/** How long a refusal that did not send may be reused. */
+export const ELIGIBILITY_TTL_MS = 60_000;
 
 /**
  * Vaults this endpoint may call. The live Atlas vault is used only when it is
@@ -94,6 +105,15 @@ export interface OldKeyDeps {
   knownVaults?: Address[];
   /** Mirror-node charged fee of an attempt, in tinybars. */
   chargedFeeTinybars?(hash: Hex): Promise<bigint>;
+  /**
+   * Optional override of the hard daily ceiling (30). The key's balance is a
+   * separate check: one more try must still be payable.
+   */
+  dailyCap?: number;
+  /** Tinybars one more try costs right now. Tests pass this; the live route reads gas price. */
+  nextTryCostTinybars?: bigint;
+  /** Test hook around the fee write. The live route uses recordFee. */
+  writeFee?(tinybars: bigint, now: number): void;
   keyBalanceTinybars(address: string): Promise<bigint>;
   vaultBalanceTinybars(): Promise<bigint>;
   /**
@@ -170,9 +190,35 @@ export function clientIp(req: Request): string {
   return ip.replace(/^::ffff:/, "");
 }
 
-/** Salted hash of the client IP. The raw address is never stored. */
+/**
+ * What the visitor cap counts. IPv4 stays one address. IPv6 is the /64, so
+ * addresses in one network prefix share one bucket. An IPv4-mapped address
+ * is unwrapped first.
+ */
+export function visitorBucket(ip: string): string {
+  const bare = ip.trim().toLowerCase().replace(/^::ffff:/, "");
+  if (bare.includes(".")) return bare;
+  const groups = expandIpv6(bare);
+  if (!groups) return bare;
+  return groups.slice(0, 4).join(":");
+}
+
+function expandIpv6(ip: string): string[] | undefined {
+  const halves = ip.split("::");
+  if (halves.length > 2) return undefined;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if ([...head, ...tail].some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return undefined;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0) return undefined;
+  const groups = [...head, ...Array(missing).fill("0"), ...tail];
+  if (groups.length !== 8) return undefined;
+  return groups.map((g) => g.padStart(4, "0"));
+}
+
+/** Salted hash of the visitor bucket. The raw address is never stored. */
 export function visitorKey(ip: string, salt: string): string {
-  return createHash("sha256").update(`${salt}:${ip}`).digest("hex");
+  return createHash("sha256").update(`${salt}:${visitorBucket(ip)}`).digest("hex");
 }
 
 export function utcDay(now: number): string {
@@ -445,7 +491,7 @@ export interface LimitDecision {
  * Counts live in the store, so a restart does not reset them. A refused attempt
  * does not consume a try.
  */
-export function checkLimits(ip: string, salt: string, now = Date.now()): LimitDecision {
+export function checkLimits(ip: string, salt: string, now = Date.now(), globalCap = GLOBAL_CAP): LimitDecision {
   const state = readOldKeyState();
   const today = utcDay(now);
   const countToday = state.day === today ? state.count : 0;
@@ -454,7 +500,7 @@ export function checkLimits(ip: string, salt: string, now = Date.now()): LimitDe
   const mineToday = mine && mine.day === today ? mine.count : 0;
   const remainingToday = Math.max(0, PER_VISITOR_CAP - mineToday);
 
-  if (countToday >= GLOBAL_CAP) {
+  if (countToday >= globalCap) {
     return {
       ok: false,
       status: 429,
@@ -516,10 +562,77 @@ export function releaseTry(ip: string, salt: string, now = Date.now()): void {
 }
 
 let running = false;
+const readTimes: number[] = [];
+const bucketReadAt = new Map<string, number>();
+
+export interface CachedEligibility {
+  at: number;
+  status: number;
+  error: string;
+}
+
+const eligibilityCache = new Map<string, CachedEligibility>();
+
+/** Test hook: drop the in-memory read throttle and eligibility cache. */
+export function resetReadThrottle(): void {
+  readTimes.length = 0;
+  bucketReadAt.clear();
+  eligibilityCache.clear();
+}
+
+/**
+ * A request that is about to read the chain. One per 15s per visitor bucket,
+ * and ten per minute overall. A refusal does not consume a try, so this is
+ * what stops a burst of reads.
+ */
+export function noteChainRead(ip: string, salt: string, now = Date.now()): LimitDecision {
+  const cutoff = now - 60_000;
+  while (readTimes.length > 0 && readTimes[0] < cutoff) readTimes.shift();
+  const bucket = visitorKey(ip, salt);
+  const last = bucketReadAt.get(bucket) ?? 0;
+  if (now - last < READ_INTERVAL_MS) {
+    const retryAfterSeconds = Math.ceil((last + READ_INTERVAL_MS - now) / 1000);
+    return {
+      ok: false,
+      status: 429,
+      error: `Wait ${retryAfterSeconds}s before trying again.`,
+      retryAfterSeconds,
+      remainingToday: 0,
+    };
+  }
+  if (readTimes.length >= READS_PER_MINUTE) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((readTimes[0] + 60_000 - now) / 1000));
+    return {
+      ok: false,
+      status: 429,
+      error: `Too many tries at once. Wait ${retryAfterSeconds}s.`,
+      retryAfterSeconds,
+      remainingToday: 0,
+    };
+  }
+  readTimes.push(now);
+  bucketReadAt.set(bucket, now);
+  return { ok: true, remainingToday: 0 };
+}
+
+export function rememberEligibility(key: string, status: number, error: string, now = Date.now()): void {
+  eligibilityCache.set(key.toLowerCase(), { at: now, status, error });
+}
+
+export function cachedEligibility(key: string, now = Date.now()): CachedEligibility | undefined {
+  const hit = eligibilityCache.get(key.toLowerCase());
+  if (!hit) return undefined;
+  if (now - hit.at > ELIGIBILITY_TTL_MS) {
+    eligibilityCache.delete(key.toLowerCase());
+    return undefined;
+  }
+  return hit;
+}
 
 /** Test hook: the in-process lock does not survive a crashed handler. */
 export function resetOldKeyLock(): void {
   running = false;
+  resetReadThrottle();
 }
 
 /** Test hook: drop persisted counts so one test does not spend another's budget. */
@@ -529,6 +642,24 @@ export function clearOldKeyState(): void {
 }
 
 /** Count a sent attempt's fee, or the fallback when it cannot be read. Never throws. */
+/**
+ * Tinybars one more try costs: the gas limit times the current gas price,
+ * converted from weibars. A read failure uses the measured fee so the check
+ * still refuses a nearly empty key.
+ */
+async function nextTryCost(): Promise<bigint> {
+  try {
+    const { hederaClient } = await import("./chain.ts");
+    const client = await hederaClient();
+    const price = await client.getGasPrice();
+    const weibars = TRY_GAS_LIMIT * price;
+    return weibars / 10_000_000_000n;
+  } catch (e) {
+    console.error("[old-key] gas price unread, using the measured fee", sanitize(e instanceof Error ? e.message : String(e)));
+    return FEE_PER_TRY_TINYBARS;
+  }
+}
+
 async function countFee(deps: OldKeyDeps, hash: Hex, now: number): Promise<void> {
   let fee = FEE_FALLBACK_TINYBARS;
   try {
@@ -536,8 +667,13 @@ async function countFee(deps: OldKeyDeps, hash: Hex, now: number): Promise<void>
   } catch (e) {
     console.error(`[old-key] fee read failed for ${hash}; counted ${FEE_FALLBACK_TINYBARS} tinybars`, e instanceof Error ? e.message : e);
   }
-  recordFee(fee, now);
-  if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) console.error(`[old-key] daily fee cap reached after ${hash}`);
+  try {
+    if (deps.writeFee) deps.writeFee(fee, now);
+    else recordFee(fee, now);
+    if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) console.error(`[old-key] daily fee cap reached after ${hash}`);
+  } catch (e) {
+    console.error("[old-key] fee total was not stored", sanitize(e instanceof Error ? e.message : String(e)));
+  }
 }
 
 /** Revert data from a viem error. viem nests it: CallExecutionError > ExecutionRevertedError > RpcRequestError.data. */
@@ -587,7 +723,7 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     res.status(429).json({ error: "A try is already in progress. Wait for it to finish.", remainingToday: checkLimits(ip, salt, now).remainingToday });
     return;
   }
-  const limits = checkLimits(ip, salt, now);
+  const limits = checkLimits(ip, salt, now, deps.dailyCap ?? GLOBAL_CAP);
   if (!limits.ok) {
     res.status(429).json({
       error: limits.error,
@@ -597,14 +733,26 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     return;
   }
 
+  const reads = noteChainRead(ip, salt, now);
+  if (!reads.ok) {
+    res.status(429).json({ error: reads.error, retryAfterSeconds: reads.retryAfterSeconds, remainingToday: limits.remainingToday });
+    return;
+  }
+
   running = true;
   let reserved = false;
+  let sentHash: Hex | undefined;
   try {
     const keys = deps.listKeys();
     const liveExecutor = await deps.readExecutor();
     const chosen = chooseRetiredKey(keys, liveExecutor, loadAttestations());
     if (!chosen) {
       res.status(503).json({ error: "No replaced key is available right now." });
+      return;
+    }
+    const cached = cachedEligibility(chosen.address, now);
+    if (cached) {
+      res.status(cached.status).json({ error: cached.error });
       return;
     }
     if (sameAddress(chosen.address, liveExecutor)) {
@@ -618,7 +766,9 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     if (!check.ok) {
       const why = check.executorOf ? `it is executor of ${check.executorOf}` : "a vault read failed";
       console.error(`[old-key] refused ${chosen.address}: ${why}`);
-      res.status(503).json({ error: "This key is not eligible. Nothing was sent." });
+      const error = "This key is not eligible. Nothing was sent.";
+      rememberEligibility(chosen.address, 503, error, now);
+      res.status(503).json({ error });
       return;
     }
 
@@ -632,12 +782,23 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     }
     if (!revoked) {
       console.error(`[old-key] refused ${chosen.address}: isRevoked is false on the pinned vault`);
-      res.status(503).json({ error: "This key is not eligible. Nothing was sent." });
+      const error = "This key is not eligible. Nothing was sent.";
+      rememberEligibility(chosen.address, 503, error, now);
+      res.status(503).json({ error });
       return;
     }
 
     const balance = await deps.keyBalanceTinybars(chosen.address);
     if (balance < MIN_KEY_BALANCE_TINYBARS) {
+      const error = "no funded old key right now";
+      rememberEligibility(chosen.address, 503, error, now);
+      res.status(503).json({ error });
+      return;
+    }
+    // One more try must be payable from the live balance. The 30/day ceiling
+    // is its own check above and does not shrink as the balance falls.
+    const nextCost = deps.nextTryCostTinybars ?? (await nextTryCost());
+    if (balance < nextCost + KEY_RESERVE_TINYBARS) {
       res.status(503).json({ error: "no funded old key right now" });
       return;
     }
@@ -657,7 +818,9 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     const simulated = simulationReverted ? decodeVaultRevert(simulationHex)?.errorName : undefined;
     if (simulationReverted && simulated !== "NotExecutor") {
       console.error(`[old-key] not sending: simulation did not revert with NotExecutor (${simulated ?? "no vault error decoded"})`);
-      res.status(503).json({ error: "Could not confirm in advance that the vault refuses this key, so nothing was sent. Try again later." });
+      const error = "Could not confirm in advance that the vault refuses this key, so nothing was sent. Try again later.";
+      rememberEligibility(chosen.address, 503, error, now);
+      res.status(503).json({ error });
       return;
     }
     if (!simulationReverted) {
@@ -678,6 +841,7 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     try {
       // Returns once the transaction is submitted; confirmRevert below waits for it.
       hash = await deps.sendPay(chosen.address as Address, to, TRY_AMOUNT_TINYBARS);
+      sentHash = hash;
     } catch (e) {
       // The visitor gets the try back, but the fee budget counts the fallback: a lost
       // response can hide a transaction that did reach the network.
@@ -686,17 +850,12 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
       recordFee(FEE_FALLBACK_TINYBARS, now);
       throw e;
     }
-    // Sent: the try is spent whatever happens next, and its fee counts toward the daily cap.
+    // Sent: the try is spent whatever happens next. The fee is counted in finally.
     reserved = false;
-    let mirror: Awaited<ReturnType<OldKeyDeps["confirmRevert"]>>;
-    try {
-      mirror = await deps.confirmRevert(hash);
-    } finally {
-      await countFee(deps, hash, now);
-    }
+    const mirror = await deps.confirmRevert(hash);
     if (mirror.result !== "CONTRACT_REVERT_EXECUTED") {
       console.error(`[old-key] mirror result for ${hash} is ${mirror.result}, not CONTRACT_REVERT_EXECUTED`);
-      res.status(502).json({
+      res.status(503).json({
         error: `The mirror node has not confirmed a revert (result ${mirror.result || "unknown"}).`,
         tx: { hash, hashscanUrl: hashscanTxUrl(hash) },
         remainingToday,
@@ -732,9 +891,18 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     if (reserved) releaseTry(ip, salt, now);
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[old-key] failed:", sanitize(msg));
-    if (!res.headersSent) res.status(502).json({ error: "The try could not be completed. Nothing was confirmed." });
+    if (!res.headersSent) {
+      res.status(503).json({
+        error: "The try could not be completed. Nothing was confirmed.",
+        ...(sentHash ? { tx: { hash: sentHash, hashscanUrl: hashscanTxUrl(sentHash) } } : {}),
+      });
+    }
   } finally {
-    running = false;
+    try {
+      if (sentHash) await countFee(deps, sentHash, now);
+    } finally {
+      running = false;
+    }
   }
 }
 
@@ -831,11 +999,64 @@ function liveAtlas(): { keyInventory: () => PublicKeyEntry[]; executorKeyOf: (a:
 
 let atlasHolder: { keyInventory: () => PublicKeyEntry[]; executorKeyOf: (a: `0x${string}`) => Hex } | undefined;
 
-/** The HTTP handler. Loads Atlas only when a request arrives. */
-export async function tryOldKey(req: Request, res: Response): Promise<void> {
+/** Test hook: replace the Atlas import so a throw can be checked without the process exiting. */
+export function setAtlasLoader(loader: () => Promise<{ keyInventory: () => PublicKeyEntry[]; executorKeyOf: (a: Hex) => Hex }>): void {
+  atlasLoader = loader;
+}
+
+let atlasLoader: () => Promise<{ keyInventory: () => PublicKeyEntry[]; executorKeyOf: (a: Hex) => Hex }> = async () => {
   const mod = (await import("@continuum/customer-agent")) as {
-    atlas: { keyInventory: () => PublicKeyEntry[]; executorKeyOf: (a: `0x${string}`) => Hex };
+    atlas: { keyInventory: () => PublicKeyEntry[]; executorKeyOf: (a: Hex) => Hex };
   };
-  atlasHolder = mod.atlas;
-  await runOldKeyTry(req, res, liveOldKeyDeps());
+  return mod.atlas;
+};
+
+/** The HTTP handler. Loads Atlas only when a request arrives. A throw answers 503. */
+export async function tryOldKey(req: Request, res: Response): Promise<void> {
+  try {
+    atlasHolder = await atlasLoader();
+    await runOldKeyTry(req, res, liveOldKeyDeps());
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("[old-key] handler failed:", sanitize(msg));
+    if (!res.headersSent) res.status(503).json({ error: "The try is not available right now." });
+  }
+}
+
+const OLD_KEY_PATH = "/api/demo/try-old-key";
+
+/** Lowercase, no trailing slash. Express itself is loose about both. */
+export function normalisePath(path: string): string {
+  const noQuery = path.split("?")[0] ?? path;
+  return noQuery.toLowerCase().replace(/\/+$/, "") || "/";
+}
+
+export function isOldKeyPath(path: string): boolean {
+  return normalisePath(path) === OLD_KEY_PATH;
+}
+
+/** Origins allowed to call the old-key route from a browser. */
+export function oldKeyOrigins(devOrigins = process.env.CONTINUUM_DEV_ORIGINS): string[] {
+  const origins = new Set<string>();
+  const pub = env.opt("PUBLIC_WEB_ORIGIN");
+  if (pub) origins.add(pub.replace(/\/$/, ""));
+  const api = env.publicApiBase();
+  if (api) origins.add(api.replace(/\/$/, ""));
+  if (devOrigins === "1") {
+    origins.add("http://127.0.0.1:3790");
+    origins.add("http://localhost:3790");
+  }
+  return [...origins];
+}
+
+/**
+ * One CORS decision for the whole app. The old-key route allows only its own
+ * origins. Every other route reflects the request origin. The path is
+ * normalised first, so a trailing slash or different case still takes the
+ * tight list.
+ */
+export function corsFor(path: string, origin: string | undefined, devOrigins = process.env.CONTINUUM_DEV_ORIGINS): boolean {
+  if (!isOldKeyPath(path)) return true;
+  if (!origin) return true;
+  return oldKeyOrigins(devOrigins).includes(origin.replace(/\/$/, ""));
 }

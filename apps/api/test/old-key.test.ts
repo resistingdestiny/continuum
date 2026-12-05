@@ -28,6 +28,14 @@ import {
   resetOldKeyLock,
   runOldKeyTry,
   TRY_AMOUNT_TINYBARS,
+  noteChainRead,
+  corsFor,
+  isOldKeyPath,
+  oldKeyOrigins,
+  resetReadThrottle,
+  setAtlasLoader,
+  tryOldKey,
+  visitorBucket,
   visitorKey,
   type OldKeyDeps,
   type PublicKeyEntry,
@@ -42,6 +50,7 @@ const LIVE = "0xdddddddddddddddddddddddddddddddddddddddd";
 const RECIPIENT = "0x1111111111111111111111111111111111111111";
 const SALT = "test-salt";
 const HASH = "0xabc123abc123abc123abc123abc123abc123abc123abc123abc123abc123ab12";
+let clock = 0;
 
 process.env.CONTINUUM_DB = join(mkdtempSync(join(tmpdir(), "old-key-")), "test.db");
 
@@ -82,6 +91,7 @@ interface Script {
   simulation?: "revert" | "ok" | "transport" | "nested";
   executorOf?: string;
   knownVaults?: `0x${string}`[];
+  nextCost?: bigint;
   readExecutorOf?: (vault: string) => Promise<string>;
   send?: () => Promise<`0x${string}`>;
   mirror?: { result: string; errorMessage?: string | null };
@@ -103,6 +113,7 @@ function deps(script: Script = {}): OldKeyDeps & { sent: number } {
     readExecutorOf: script.readExecutorOf ?? (async () => script.executorOf ?? "0x0000000000000000000000000000000000000001"),
     readRevoked: async () => script.revoked ?? true,
     knownVaults: script.knownVaults ?? ["0xaa371836a5af0f049e32be72ddeb81a865610b4a"],
+    nextTryCostTinybars: script.nextCost ?? 0n,
     vault: "0xaa371836a5af0f049e32be72ddeb81a865610b4a",
     keyBalanceTinybars: async () => script.balance ?? MIN_KEY_BALANCE_TINYBARS,
     vaultBalanceTinybars: async () => {
@@ -128,7 +139,12 @@ function deps(script: Script = {}): OldKeyDeps & { sent: number } {
       return HASH;
     },
     confirmRevert: async () => script.mirror ?? { result: "CONTRACT_REVERT_EXECUTED", errorMessage: NOT_EXECUTOR, timestamp: "1.0" },
-    now: () => Date.now() + Math.floor(Math.random() * 1000),
+    // Unique per call so the 15s read throttle does not collide, and under a
+    // minute so a run near midnight UTC stays on one day.
+    now: () => {
+      clock += 20_000;
+      return Date.parse("2026-12-05T12:00:00.000Z") + clock;
+    },
     salt: SALT,
   };
 }
@@ -137,6 +153,7 @@ const calls = { vaultReads: 0 };
 
 function freshDeps(script: Script = {}): OldKeyDeps & { sent: number } {
   clearOldKeyState();
+  resetReadThrottle();
   let reads = 0;
   const d = deps(script);
   d.vaultBalanceTinybars = async () => {
@@ -416,6 +433,163 @@ test("the response address is checksummed, not the raw input", async () => {
   assert.match(body.to, /[A-F]/);
 });
 
+test("IPv6 addresses in one /64 share a bucket, IPv4 does not", () => {
+  const a = "2001:db8:1:2:aaaa::1";
+  const b = "2001:db8:1:2:bbbb::9";
+  const other = "2001:db8:1:3::1";
+  assert.equal(visitorBucket(a), visitorBucket(b));
+  assert.notEqual(visitorBucket(a), visitorBucket(other));
+  assert.equal(visitorKey(a, SALT), visitorKey(b, SALT));
+  assert.notEqual(visitorKey(a, SALT), visitorKey(other, SALT));
+  assert.notEqual(visitorBucket("203.0.113.1"), visitorBucket("203.0.113.2"));
+  assert.equal(visitorBucket("::ffff:203.0.113.8"), "203.0.113.8");
+});
+
+test("chain reads are throttled per bucket and globally", () => {
+  resetReadThrottle();
+  const t0 = Date.parse("2026-12-05T12:00:00.000Z");
+  assert.equal(noteChainRead("203.0.113.1", SALT, t0).ok, true);
+  const again = noteChainRead("203.0.113.1", SALT, t0 + 1000);
+  assert.equal(again.ok, false);
+  assert.equal(again.status, 429);
+  assert.equal(noteChainRead("2001:db8:9:9::1", SALT, t0 + 1000).ok, true);
+  assert.equal(noteChainRead("2001:db8:9:9::2", SALT, t0 + 2000).ok, false);
+  resetReadThrottle();
+  for (let i = 0; i < 10; i++) assert.equal(noteChainRead(`203.0.113.${i}`, SALT, t0 + i).ok, true);
+  assert.equal(noteChainRead("198.51.100.1", SALT, t0 + 20).ok, false);
+  resetReadThrottle();
+});
+
+test("a refusal is cached and the next request does not read the chain again", async () => {
+  const t0 = Date.parse("2026-12-05T15:00:00.000Z");
+  const d = freshDeps({ revoked: false });
+  d.now = () => t0;
+  let reads = 0;
+  const orig = d.readRevoked;
+  d.readRevoked = async (key) => {
+    reads += 1;
+    return orig(key);
+  };
+  const first = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), first as never, d);
+  assert.equal(first.statusCode, 503);
+  assert.equal(reads, 1);
+  const second = fakeRes();
+  d.now = () => t0 + 20_000;
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), second as never, d);
+  assert.equal(second.statusCode, 503);
+  assert.equal(reads, 1);
+  assert.equal(d.sent, 0);
+});
+
+test("the handler answers 503 when Atlas cannot be loaded", async () => {
+  setAtlasLoader(async () => {
+    throw new Error("Missing required env var ATLAS_VAULT_ADDRESS");
+  });
+  const res = fakeRes();
+  await tryOldKey(fakeReq({ to: RECIPIENT }), res as never);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.headersSent, true);
+  assert.match((res.body as { error: string }).error, /not available/);
+  setAtlasLoader(async () => {
+    throw new Error("test loader left in place");
+  });
+});
+
+test("local origins are allowed only when CONTINUUM_DEV_ORIGINS is 1", () => {
+  const saved = process.env.CONTINUUM_DEV_ORIGINS;
+  const nodeEnv = process.env.NODE_ENV;
+  delete process.env.CONTINUUM_DEV_ORIGINS;
+  delete process.env.NODE_ENV;
+  try {
+    const off = oldKeyOrigins();
+    assert.equal(off.includes("*"), false);
+    assert.equal(off.includes("http://localhost:3790"), false);
+    assert.equal(off.includes("http://127.0.0.1:3790"), false);
+    process.env.NODE_ENV = "development";
+    const unsetFlag = oldKeyOrigins();
+    assert.equal(unsetFlag.includes("http://localhost:3790"), false);
+    assert.equal(unsetFlag.includes("http://127.0.0.1:3790"), false);
+    process.env.CONTINUUM_DEV_ORIGINS = "1";
+    const on = oldKeyOrigins();
+    assert.equal(on.includes("http://localhost:3790"), true);
+    assert.equal(on.includes("http://127.0.0.1:3790"), true);
+    assert.equal(corsFor("/api/demo/try-old-key", "http://localhost:3790"), true);
+    process.env.CONTINUUM_DEV_ORIGINS = "0";
+    assert.equal(oldKeyOrigins().includes("http://localhost:3790"), false);
+    assert.equal(corsFor("/api/demo/try-old-key", "http://127.0.0.1:3790", "1"), true);
+    assert.equal(corsFor("/api/demo/try-old-key", "http://localhost:3790", undefined), false);
+  } finally {
+    if (saved === undefined) delete process.env.CONTINUUM_DEV_ORIGINS;
+    else process.env.CONTINUUM_DEV_ORIGINS = saved;
+    if (nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = nodeEnv;
+  }
+});
+
+test("path variants of the old-key route take the tight origin list", () => {
+  assert.equal(isOldKeyPath("/api/demo/try-old-key"), true);
+  assert.equal(isOldKeyPath("/api/demo/try-old-key/"), true);
+  assert.equal(isOldKeyPath("/API/demo/try-old-key"), true);
+  assert.equal(isOldKeyPath("/api/demo/try-old-key/?x=1"), true);
+  assert.equal(corsFor("/api/demo/try-old-key/", "https://stranger.example"), false);
+  assert.equal(corsFor("/API/demo/try-old-key", "http://localhost:3790"), false);
+  assert.equal(corsFor("/api/health", "https://stranger.example"), true);
+  assert.equal(corsFor("/api/demo/try-old-key", "http://localhost:3790", "1"), true);
+});
+
+test("a fee count that throws does not leave the route busy", async () => {
+  const d = freshDeps();
+  d.writeFee = () => {
+    throw new Error("fee store down");
+  };
+  const first = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), first as never, d);
+  assert.equal(first.statusCode, 200);
+  const second = fakeRes();
+  const again = freshDeps();
+  again.now = () => Date.now() + 20_000;
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }, "203.0.113.40"), second as never, again);
+  assert.notEqual(second.statusCode, 429);
+  assert.equal((second.body as { error?: string }).error?.includes("already in progress") ?? false, false);
+});
+
+test("a chain read that throws answers 503 and keeps the HashScan link", async () => {
+  const d = freshDeps();
+  d.confirmRevert = async () => {
+    throw new Error("mirror down");
+  };
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  const body = res.body as { tx?: { hashscanUrl: string } };
+  assert.match(body.tx?.hashscanUrl ?? "", /hashscan\.io\/testnet\/transaction\//);
+
+  const unconfirmed = freshDeps();
+  unconfirmed.confirmRevert = async () => ({ result: "SUCCESS", errorMessage: null });
+  unconfirmed.now = () => Date.now() + 20_000;
+  const res2 = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }, "198.51.100.40"), res2 as never, unconfirmed);
+  assert.equal(res2.statusCode, 503);
+  assert.match((res2.body as { tx: { hashscanUrl: string } }).tx.hashscanUrl, /hashscan/);
+});
+
+test("a balance that cannot pay one more try is refused, the daily ceiling is separate", async () => {
+  const d = freshDeps({ balance: MIN_KEY_BALANCE_TINYBARS });
+  d.nextTryCostTinybars = MIN_KEY_BALANCE_TINYBARS;
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal(d.sent, 0);
+
+  const funded = freshDeps({ balance: 2n * 100_000_000n });
+  funded.nextTryCostTinybars = 7_000_000n;
+  funded.now = () => Date.now() + 20_000;
+  const ok = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }, "203.0.113.70"), ok as never, funded);
+  assert.equal(ok.statusCode, 200);
+});
+
 test("a bad recipient is 400 and sends nothing", async () => {
   resetOldKeyLock();
   const d = freshDeps();
@@ -453,7 +627,8 @@ test("a sent attempt's fee counts and its try is spent even when the mirror show
   d.chargedFeeTinybars = async () => 5_000_000n;
   const res = fakeRes();
   await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
-  assert.equal(res.statusCode, 502);
+  assert.equal(res.statusCode, 503);
+  assert.match((res.body as { tx: { hashscanUrl: string } }).tx.hashscanUrl, /hashscan/);
   assert.equal(d.sent, 1);
   assert.equal(feesToday(now), 5_000_000n);
   assert.equal(readOldKeyState().count, 1);
