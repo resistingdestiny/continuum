@@ -114,7 +114,8 @@ export async function sendPay(opts: {
   const v = await viem();
   const { hederaTestnet } = await viemChains();
   const { VAULT_ABI } = await import("@continuum/recovery");
-  const account = v.privateKeyToAccount(opts.privateKey);
+  const { privateKeyToAccount } = (await import(viemFile("accounts/index.js"))) as Pick<Viem, "privateKeyToAccount">;
+  const account = privateKeyToAccount(opts.privateKey);
   const wallet = v.createWalletClient({ account, chain: hederaTestnet, transport: v.http(rpcUrl()) });
   const hash = await wallet.sendTransaction({
     account,
