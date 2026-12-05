@@ -29,3 +29,10 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 - [ ] Attestation published to HCS and independently verifiable
 - [ ] Revenue and costs reconcile with real transactions
 - [ ] Public URL live
+
+## Go-live plan (lead)
+
+- Public URL: https://continuum.benedictaltier.com (tunnel up; web 127.0.0.1:3795, API 127.0.0.1:8795 on the host).
+- Test vault on the box: 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 (smoke tests rotate its executor; keys live only in the box keystore).
+- At go-live the host deploys a FRESH vault (ContinuumVaultDefi if ready) with its own Atlas keystore, and the
+  identity scripts repoint Atlas's ENS records to it. Never share one vault between two keystores.
