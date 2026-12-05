@@ -50,8 +50,9 @@ chain data and lists every contract, transaction and attestation.
 5. Continuum's monitor turns the failed transaction and the leak report into an incident. An LLM classifies it
    and proposes a response. A deterministic policy engine decides whether that response is allowed.
 6. Continuum's guardian key rotates the vault's executor to a new key that Atlas generated itself.
-   Continuum's security logic never asks for or uses Atlas's private keys. In this demo the harness that
-   plays Atlas runs inside the same API process, so that process does hold Atlas's executor, funder and
+   Continuum's policy, guardian and verifier code never use Atlas's keys. Two post-rotation demo steps, the
+   treasury swap and the post-quantum statement, are signed with Atlas's keys by the harness that plays
+   Atlas. That harness runs inside the same API process, so the process holds Atlas's executor, funder and
    demo-customer keys next to Continuum's own (see Limitations).
 7. The old key tries again and is rejected. The new key makes a permitted payment and succeeds.
 8. A treasury step reads the market and an oracle, the model proposes a small swap, a deterministic guard
@@ -66,8 +67,8 @@ chain data and lists every contract, transaction and attestation.
     (`packages/recovery/scripts/reverify.ts`) against the chain.
 11. Continuum signs an attestation that names the vault, with configuration hashes before and after, and
     publishes its hash and evidence references to an HCS topic. A job only succeeds with a passed
-    attestation. As an experiment it also issues Atlas a post-quantum (ML-DSA-65) signed statement of its new
-    credential: the statement is served at `/api/pq/statements/:hash` with its hash on HCS, and its
+    attestation. As an experiment the harness also signs, with Atlas's post-quantum (ML-DSA-65) key, a
+    statement of Atlas's new credential: the statement is served at `/api/pq/statements/:hash` with its hash on HCS, and its
     signature and fields are checked, but its key is not anchored yet, so it is not part of the result.
 12. The dashboard shows the timeline, every transaction link, and Continuum's revenue and costs.
 
@@ -98,7 +99,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for components, key separation 
 
 | Key | Can | Cannot |
 |---|---|---|
-| Recovery authority (agent owner, offline) | set limits, allowlist, guardian; sweep HBAR and tokens; rotate | |
+| Recovery authority (agent owner, offline) | set limits and allowlist; nominate the guardian; sweep HBAR and tokens; rotate | |
 | Executor (agent, hot, replaceable) | pay allowlisted recipients within per-tx and daily limits; swap along allowlisted paths within the same limits, output to the vault | change anything, pay anyone else |
 | Guardian (Continuum) | freeze, revoke, rotate executor | move funds directly, change limits or allowlist, lift a freeze the owner set |
 | ENS operator (Continuum) | update the agent's execution records | transfer or change ownership of the name |
@@ -110,8 +111,8 @@ or `require_approval`, and deterministic policy code checks the proposal before 
 
 The guardian cannot move funds itself, but it can install an executor that can: a compromised guardian
 means capped payments to pre-approved recipients, and swaps within the same caps, until the owner freezes
-the vault (see Limitations). Continuum's API process holds only Continuum's service keys; deploy and ENS
-setup keys are loaded only by scripts, and the owner's recovery key never touches our machines. Live service
+the vault (see Limitations). Continuum's API process holds Continuum's service keys plus the demo harness's
+Atlas keys (executor, funder, demo customer, post-quantum identity); deploy, owner and ENS controller keys are loaded only by scripts, and the owner's recovery key never touches our machines. Live service
 keys are held only by the service host; the coding agents that built Continuum get none, and its unit tests
 never sign or pay.
 
@@ -148,8 +149,9 @@ pnpm --filter @continuum/web dev        # dashboard on 127.0.0.1:3790
 pnpm exec tsx scripts/e2e.ts http://127.0.0.1:8790   # full exercise against your own deployment
 ```
 
-Keys are split by who needs them. The API process gets only Continuum's own service keys
-from `.env`. Deploy and ENS setup keys live in `.env.owner` and are loaded only when a script
+Keys are split by who needs them. The API process gets Continuum's service keys, plus the demo
+harness's Atlas keys (executor, funder, demo customer, post-quantum identity), from `.env`, and no deploy, owner or ENS
+controller key. Deploy and ENS setup keys live in `.env.owner` and are loaded only when a script
 runs with `CONTINUUM_OWNER_ENV=1`; the API refuses to start if any of them is in its
 environment. The vault's recovery authority belongs to the agent's owner and its key is in
 neither file: deploys take only its address.
@@ -176,12 +178,14 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
   step. Recovering tokens with it costs about 1.6 HBAR of gas, so the owner account needs a little HBAR.
 - In this demo a harness plays Atlas inside Continuum's API process: Atlas's executor keystore, post-quantum
   identity key, funder and demo-customer keys sit in the same process and environment as Continuum's own
-  keys, and the harness signs Atlas's transactions. A real customer agent signs on its own infrastructure;
-  Continuum's security logic never asks for its keys.
+  keys, and the harness signs Atlas's transactions, including the treasury swap and the post-quantum
+  statement after a rotation. A real customer agent signs on its own infrastructure; Continuum's policy,
+  guardian and verifier code never use its keys.
 - An exercise covers the vault it names. Other vaults the same key controls are not checked.
 - `atlas.continuum-security.eth` is a subname of Continuum's own name. Continuum's ENS controller, as the
-  parent, has given up on chain the power to reassign, remove or re-point it: it dropped every root role on
-  the subregistry except registering new names ([tx](https://sepolia.etherscan.io/tx/0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d)), and its right to replace
+  parent, has given up on chain the power to reassign, remove or re-point it, for as long as both names are
+  renewed: it dropped every root role on the subregistry except registering new names ([tx](https://sepolia.etherscan.io/tx/0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d)), then the right
+  to grant that role to anyone ([tx](https://sepolia.etherscan.io/tx/0x38fcb009ff9144d45c905f1b31a058d58037026c18043a5ceefe3c40b33ac61d)), and its right to replace
   `continuum-security.eth`'s subregistry ([tx](https://sepolia.etherscan.io/tx/0x76fffc82a423e957b4d1908faf8337718e46765717151bb07626110d11a0bdad)). Only the ENS registry's own administrators sit above
   it. The trade-off: Continuum's name keeps this subregistry until it expires in December 2027. The parent
   kept only the right to register new names, so it could take `atlas` if Atlas ever let it expire; Atlas's
@@ -195,7 +199,8 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
 - For token-to-HBAR swaps the on-chain limit counts token units; the agent-side guard enforces HBAR value.
 - "External revenue" only counts payers whose funding history on the mirror node has no link to our own
   accounts; anything unverifiable is counted as demo. Payments between our own accounts are always demo.
-- The post-quantum statement is an experiment. It covers Continuum's claims about a credential, it does not
+- The post-quantum statement is an experiment. It is Atlas's statement about its new credential, signed for
+  Atlas by the demo harness. It does not
   make Hedera or Ethereum accounts quantum-safe, it has no domain or context string yet, and its public key
   is not anchored on chain or in ENS.
 
