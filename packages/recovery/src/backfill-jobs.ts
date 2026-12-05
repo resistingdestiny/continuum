@@ -1,7 +1,8 @@
 /**
  * Compare stored recovery-job statuses with the attestation each job names.
- * A job recorded as succeeded whose attestation did not pass is a disagreement.
- * Dry run lists them. Apply sets those jobs to failed and records a note.
+ * Only a job recorded as succeeded is considered: one whose attestation did not
+ * pass, or one that names no passing attestation. Queued and running jobs are left
+ * alone. Dry run lists them. Apply sets those jobs to failed and records a note.
  */
 import { store, type Job, type RecoveryAttestation } from "@continuum/shared";
 
@@ -21,15 +22,20 @@ export function findStatusDisagreements(
   const out: StatusDisagreement[] = [];
   for (const job of jobs) {
     if (job.kind !== "recovery_exercise") continue;
+    if (job.status !== "succeeded") continue;
     const attestationId = job.result?.attestationId;
-    if (!attestationId) continue;
+    if (!attestationId) {
+      out.push({ jobId: job.jobId, status: job.status, attestationId: "", testResult: "none" });
+      continue;
+    }
     const att = attestationOf(attestationId);
-    if (!att) continue;
-    const agrees =
-      (job.status === "succeeded" && att.testResult === "passed") ||
-      (job.status === "failed" && att.testResult !== "passed");
-    if (!agrees) {
-      out.push({ jobId: job.jobId, status: job.status, attestationId, testResult: att.testResult });
+    if (!att || att.testResult !== "passed") {
+      out.push({
+        jobId: job.jobId,
+        status: job.status,
+        attestationId,
+        testResult: att?.testResult ?? "none",
+      });
     }
   }
   return out;
