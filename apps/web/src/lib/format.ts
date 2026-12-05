@@ -30,6 +30,13 @@ export function formatBaseUnits(amount: string, decimals: number, asset: string)
   return `${neg ? "-" : ""}${whole}${frac ? "." + frac : ""} ${asset}`;
 }
 
+/** Clock time only, for "read live at HH:MM:SS". */
+export function formatClock(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString("en-GB", { hour12: false });
+}
+
 export function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;

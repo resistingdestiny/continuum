@@ -8,7 +8,7 @@ import { erc8004IdOf, ENS_KEYS } from "@/lib/ens";
 import { EnsCompact } from "@/components/ens-panel";
 import { HashValue, StatusBadge, TxLink } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
-import { formatHbar, formatTime } from "@/lib/format";
+import { formatClock, formatHbar, formatTime } from "@/lib/format";
 import { collapseTimeline, posturesFromJob } from "@/lib/timeline";
 import type { AgentIdentity, Job, SecurityPosture } from "@continuum/shared";
 
@@ -104,7 +104,9 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
         ) : (
           <StatusBadge value="unknown" label={posture.state === "error" ? "no assessment yet" : "loading"} />
         )}
-        <span className="mono text-xs text-ink-3">credential v{agent.credentialVersion}</span>
+        <span className="mono text-xs text-ink-3">
+          credential v{p?.vault?.credentialVersion ?? agent.credentialVersion}
+        </span>
       </div>
 
       <dl className="mt-4 grid grid-cols-1 gap-x-6 gap-y-3 text-sm md:grid-cols-2">
@@ -113,18 +115,24 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
           <dd className="tabular-nums text-lg font-medium text-ink">
             {p?.vault ? `${formatHbar(p.vault.balance)} HBAR` : "not available yet"}
           </dd>
+          {p?.vaultReadAt && (
+            <dd className="mt-0.5 text-xs text-ink-3">read live at {formatClock(p.vaultReadAt)}</dd>
+          )}
         </div>
         <div>
           <dt className="text-ink-3">Vault contract</dt>
           <dd>
-            <HashValue value={agent.treasuryAddress} />
+            <HashValue value={p?.vault?.address ?? agent.treasuryAddress} />
           </dd>
         </div>
         <div>
           <dt className="text-ink-3">Active executor</dt>
           <dd>
-            <HashValue value={agent.executionAccount} />
+            {p?.vault ? <HashValue value={p.vault.executor} /> : <span className="text-ink-3">not available yet</span>}
           </dd>
+          {p?.vaultReadAt && (
+            <dd className="mt-0.5 text-xs text-ink-3">read live at {formatClock(p.vaultReadAt)}</dd>
+          )}
         </div>
         <div>
           <dt className="text-ink-3">Guardian</dt>
@@ -188,7 +196,7 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
         <EnsCompact
           ensName={agent.ensName}
           agentIds={erc8004IdOf(agent) ? [erc8004IdOf(agent)!] : []}
-          expectedExecutor={agent.executionAccount}
+          expectedExecutor={p?.vault?.executor ?? agent.executionAccount}
           keys={[ENS_KEYS.executionAccount, ENS_KEYS.credentialVersion, ENS_KEYS.securityStatus]}
         />
       </div>
@@ -313,11 +321,16 @@ export default function DashboardPage() {
   const [now, setNow] = useState(() => Date.now());
   const [starting, setStarting] = useState(false);
 
-  const latestJob = useMemo<Job | undefined>(() => {
+  const latestExercise = useMemo<Job | undefined>(() => {
     if (jobs.state !== "ready") return undefined;
     if (exerciseJobId) return jobs.data.find((j) => j.jobId === exerciseJobId);
-    return jobs.data[0];
+    return jobs.data.find((j) => j.kind === "recovery_exercise");
   }, [jobs, exerciseJobId]);
+
+  const paidAssessments = useMemo<Job[]>(() => {
+    if (jobs.state !== "ready") return [];
+    return jobs.data.filter((j) => j.kind === "security_assessment" && j.agentId.startsWith("account:"));
+  }, [jobs]);
 
   const cooldownLeft = cooldownUntil ? Math.max(0, Math.ceil((cooldownUntil - now) / 1000)) : 0;
 
@@ -403,15 +416,88 @@ export default function DashboardPage() {
         </StateBox>
       </Panel>
 
-      <Panel title="Recovery timeline" subtitle={exerciseJobId ? "following the exercise you started" : "latest job from the API"}>
+      <Panel
+        title="Recovery timeline"
+        subtitle={exerciseJobId ? "following the exercise you started" : "latest recovery exercise"}
+      >
         <StateBox
           result={jobs}
-          isEmpty={jobs.state === "ready" && jobs.data.length === 0}
-          emptyLabel="No jobs yet. Start a recovery exercise to see the live timeline."
+          isEmpty={jobs.state === "ready" && !latestExercise}
+          emptyLabel="No recovery exercise yet. Start one to see the live timeline."
         >
-          {latestJob ? <JobStepper job={latestJob} /> : <p className="text-sm text-ink-3">Loading job…</p>}
+          {latestExercise ? <JobStepper job={latestExercise} /> : <p className="text-sm text-ink-3">Loading job…</p>}
+        </StateBox>
+      </Panel>
+
+      <Panel
+        title="Recent paid assessments"
+        subtitle="other agents buying a posture assessment from Continuum"
+      >
+        <StateBox
+          result={jobs}
+          isEmpty={jobs.state === "ready" && paidAssessments.length === 0}
+          emptyLabel="No outside assessments yet. Any Hedera agent can buy one through the 402 flow."
+        >
+          <PaidAssessments jobs={paidAssessments} />
         </StateBox>
       </Panel>
     </div>
+  );
+}
+
+function accountLabel(job: Job): string {
+  const target = (job as Job & { target?: { hederaAccountId?: string; evmAddress?: string; ensName?: string } }).target;
+  if (target?.hederaAccountId) return target.hederaAccountId;
+  if (target?.evmAddress) return target.evmAddress;
+  const rest = job.agentId.startsWith("account:") ? job.agentId.slice("account:".length) : job.agentId;
+  return rest || "unknown account";
+}
+
+function paymentTxUrl(paymentId: string | undefined): string | undefined {
+  if (!paymentId) return undefined;
+  if (paymentId.startsWith("http")) return paymentId;
+  return `https://hashscan.io/testnet/transaction/${paymentId}`;
+}
+
+function PaidAssessments({ jobs }: { jobs: Job[] }) {
+  if (jobs.length === 0) return null;
+  return (
+    <ul className="divide-y divide-line">
+      {jobs.map((job) => {
+        const posture = job.result?.posture;
+        const account = accountLabel(job);
+        const ens = (job as Job & { target?: { ensName?: string } }).target?.ensName;
+        const payUrl = paymentTxUrl(job.paymentId);
+        return (
+          <li key={job.jobId} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="mono text-ink">{account}</span>
+                {ens && <span className="text-ink-3">{ens}</span>}
+                <StatusBadge value={job.status} />
+              </div>
+              <div className="mt-1 text-xs text-ink-3">{formatTime(job.createdAt)}</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {posture ? (
+                <span className="flex items-center gap-2">
+                  <StatusBadge value={posture.status} />
+                  <span className="tabular-nums text-ink-2">score {posture.score}/100</span>
+                </span>
+              ) : (
+                <span className="text-ink-3">{job.status === "failed" ? "no score" : "score pending"}</span>
+              )}
+              {payUrl ? (
+                <a href={payUrl} target="_blank" rel="noopener noreferrer" className="mono text-xs text-accent hover:underline">
+                  payment ↗
+                </a>
+              ) : (
+                <span className="text-xs text-ink-3">payment not recorded</span>
+              )}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
