@@ -9,7 +9,7 @@ import {
   PUBLIC_API_ORIGIN,
   PUBLIC_HOSTS,
   createHostLog,
-  ensNameAfterTouch,
+  applySuggestion,
   ensNameOnDocument,
   fetchEnsSuggestion,
   parseAttestation,
@@ -64,6 +64,7 @@ function CheckPageInner() {
   const [paste, setPaste] = useState("");
   const [ensName, setEnsName] = useState("");
   const [ensSource, setEnsSource] = useState<"document" | "api" | "typed" | "empty">("empty");
+  const [suggestionNote, setSuggestionNote] = useState<string | null>(null);
   const ensTouched = useRef(false);
   const hostLog = useRef(createHostLog());
   const [hosts, setHosts] = useState<string[]>([]);
@@ -106,12 +107,14 @@ function CheckPageInner() {
       hostLog.current,
     );
     rememberHosts();
-    const next = ensNameAfterTouch(ensName, ensTouched.current, suggestion.ensName);
-    if (!ensTouched.current && suggestion.ensName) {
-      setEnsName(suggestion.ensName);
+    const applied = applySuggestion(ensName, suggestion);
+    setSuggestionNote(applied.note);
+    if (applied.filled) {
+      setEnsName(applied.name);
       setEnsSource("api");
+      ensTouched.current = false;
     }
-    return next;
+    return applied.name;
   }
 
   async function runFrom(raw: unknown, source: { kind: "api"; url: string } | { kind: "paste" }, name: string) {
@@ -181,11 +184,7 @@ function CheckPageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  const summary = result
-    ? result.ran === 0
-      ? "No check could run in your browser."
-      : `${result.passed} of ${result.ran} checks passed in your browser.`
-    : null;
+  const summary = result ? `${result.banner.label}: ${result.banner.text}` : null;
 
   return (
     <div className="space-y-6">
@@ -285,6 +284,7 @@ function CheckPageInner() {
             >
               Suggest from Continuum's API
             </button>
+            {suggestionNote && <p className="mt-1 text-xs text-ink-3">{suggestionNote}</p>}
             {ensSource === "api" && (
               <p className="mt-1 text-xs text-ink-3">filled in from Continuum's API; change it to check another name</p>
             )}
@@ -293,7 +293,7 @@ function CheckPageInner() {
             )}
             {ensSource === "empty" && (
               <p className="mt-1 text-xs text-ink-3">
-                Leave this empty and the identity check is skipped. The guardian record is read from this name only.
+Leave this empty and the identity and guardian checks are skipped, so the verdict is incomplete. This name must publish this vault as continuum.treasury.
               </p>
             )}
           </div>
@@ -337,18 +337,18 @@ function CheckPageInner() {
         <>
           <Panel
             title={summary ?? "Result"}
-            subtitle={
-              result.skipped > 0
-                ? `${result.skipped} skipped. A skipped step is not a pass.`
-                : "Every step that could run is counted above."
-            }
+            subtitle={`${result.passed} passed, ${result.failed} failed, ${result.skipped} skipped. The document step is not counted. A skipped check is not a pass.`}
           >
             <p className="text-sm text-ink-2">
-              {result.verdictNote
-                ? `Verdict: ${result.verdictNote}. ${result.failed} failed, ${result.skipped} skipped. A skipped step is not a pass.`
-                : result.failed > 0
-                  ? `${result.failed} failed. A failed attestation is shown as failed. Missing fields are skipped, not passed.`
-                  : "No step failed. Skipped steps are listed below with the reason."}
+              {result.banner.kind === "legacy"
+                ? result.banner.text
+                : result.verdictNote
+                  ? `Verdict: ${result.verdictNote}. ${result.failed} failed, ${result.skipped} skipped. A skipped step is not a pass.`
+                  : result.banner.kind === "fail"
+                    ? `${result.failed} failed. A failed check fails the verdict. A skipped check is not a pass.`
+                    : result.banner.kind === "incomplete"
+                      ? result.banner.text
+                      : "Every required check passed. Skipped steps, if any, are listed below with the reason."}
             </p>
             {result.vaultNote && <p className="mt-2 text-xs text-ink-3">{result.vaultNote}</p>}
             {result.attestationId && (
