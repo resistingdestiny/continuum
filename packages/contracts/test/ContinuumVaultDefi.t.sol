@@ -290,6 +290,12 @@ contract ContinuumVaultDefiTest is Test {
         vm.prank(executor);
         vm.expectRevert(IContinuumVault.NotExecutor.selector);
         vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
+        // a guardian rotation waits out the activation delay before the new key can swap
+        vm.prank(replacement);
+        vm.expectRevert(IContinuumVault.NotExecutor.selector);
+        vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
+        vm.warp(vault.activationTime());
+        vault.activatePendingExecutor();
         vm.prank(replacement);
         vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
         assertEq(sauce.balanceOf(address(vault)), 100e8);

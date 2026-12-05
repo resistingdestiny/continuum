@@ -39,6 +39,12 @@ contract ContinuumVaultTest is Test {
         vault.pay(payable(to), amount, "memo");
     }
 
+    /// @dev Guardian rotation is delayed; warp to activationTime and activate.
+    function _activatePending() internal {
+        vm.warp(vault.activationTime());
+        vault.activatePendingExecutor();
+    }
+
     // ---------- permitted paths ----------
 
     function test_PermittedPayWorks() public {
@@ -154,7 +160,6 @@ contract ContinuumVaultTest is Test {
         emit ExecutorRotated(executor, replacement, 1, guardian, "rotate");
         vm.prank(guardian);
         vault.rotateExecutor(replacement, "rotate");
-        assertEq(vault.executor(), replacement);
         assertEq(vault.credentialVersion(), 1);
         assertFalse(vault.frozen(), "rotation unfreezes");
         assertTrue(vault.isRevoked(executor));
@@ -163,6 +168,9 @@ contract ContinuumVaultTest is Test {
         vm.prank(executor);
         vm.expectRevert(IContinuumVault.NotExecutor.selector);
         vault.pay(payable(payee), 1, "x");
+
+        _activatePending();
+        assertEq(vault.executor(), replacement);
 
         // replacement can pay
         _payAs(replacement, payee, 1 ether);
@@ -333,6 +341,8 @@ contract ContinuumVaultTest is Test {
         vault.setGuardian(nominee);
         vm.prank(guardian);
         vault.rotateExecutor(nominee, "rotated onto the nominee");
+        _activatePending();
+        assertEq(vault.executor(), nominee);
         vm.prank(nominee);
         vm.expectRevert(IContinuumVault.InvalidRole.selector);
         vault.acceptGuardian();
@@ -440,7 +450,9 @@ contract ContinuumVaultTest is Test {
         vault.rotateExecutor(replacement, "rotate during recovery freeze");
         assertTrue(vault.frozen(), "guardian rotation must not lift a recovery freeze");
         assertTrue(vault.frozenByRecovery());
+        _activatePending();
         assertEq(vault.executor(), replacement, "rotation itself still happens");
+        assertTrue(vault.frozen(), "activation must not lift a recovery freeze");
 
         // replacement cannot pay while still frozen
         vm.prank(replacement);

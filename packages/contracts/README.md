@@ -7,8 +7,9 @@ plus a typed viem client and deploy/fund/smoke/state scripts.
 
 | Role | Can do | Can never do |
 |---|---|---|
-| recovery authority (cold owner key) | everything: freeze, revoke, rotate, unfreeze, set guardian / recovery / limits / allowlist, sweep | nothing |
-| guardian (Continuum security key) | freeze, revokeExecutor, rotateExecutor | move funds, change limits, change allowlist, change roles, unfreeze |
+| recovery authority (cold owner key) | everything: freeze, revoke, rotate (immediate), cancel a pending executor, set the activation delay, unfreeze, set guardian / recovery / limits / allowlist, sweep | nothing |
+| guardian (Continuum security key) | freeze, revokeExecutor, rotateExecutor (unless the delay is zero, the new key can spend only after it is activated) | move funds directly, change limits, change allowlist, change roles, lift a freeze the owner set |
+| anyone | activatePendingExecutor once its activation time has come | anything else |
 | executor (agent hot key) | pay allowlisted recipients within per-tx and daily limits, while not frozen | anything else |
 
 ## Security properties
@@ -19,6 +20,15 @@ plus a typed viem client and deploy/fund/smoke/state scripts.
   recovery authority (cold key) can freeze, rotate back to a fresh executor, and sweep the
   treasury at any time, bounding the damage of a guardian compromise to `dailyLimit`
   of allowlisted payments per 24 hours.
+- Guardian rotations wait: a guardian `rotateExecutor` revokes the old key and bumps
+  `credentialVersion` at once, but the new key only becomes `pendingExecutor`. The vault
+  has no executor (nobody can pay or swap) until `activatePendingExecutor` is called at or
+  after `activationTime` (`executorActivationDelay`, default 10 minutes, at most 1 day, set
+  by the recovery authority; zero makes guardian rotations instant). Until activation the
+  recovery authority can `cancelPendingExecutor` (the key is revoked for good). The guardian
+  cannot rotate again while a key is pending; its `revokeExecutor` revokes the pending key,
+  and so does a new guardian accepting its nomination. A recovery-authority rotation is never delayed and
+  overrides a pending key. A freeze set during the window still holds after activation.
 - Freeze attribution: a freeze set by the recovery authority (`frozenByRecovery`) can only
   be lifted by the recovery authority. A guardian cannot lift it, including via
   `rotateExecutor`. A guardian freeze set on top of a recovery freeze does not downgrade

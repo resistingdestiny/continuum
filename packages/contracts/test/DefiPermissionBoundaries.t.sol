@@ -197,6 +197,12 @@ contract DefiPermissionBoundariesTest is Test {
         return block.timestamp + 300;
     }
 
+    /// @dev Guardian rotation is delayed; warp to activationTime and activate.
+    function _activatePending() internal {
+        vm.warp(vault.activationTime());
+        vault.activatePendingExecutor();
+    }
+
     // ====================================================================
     // callers
     // ====================================================================
@@ -353,6 +359,7 @@ contract DefiPermissionBoundariesTest is Test {
         vm.stopPrank();
         vm.prank(guardian);
         vault.rotateExecutor(otherKey, "r");
+        _activatePending();
         vm.prank(otherKey);
         vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.TokenDailyLimitExceeded.selector, 6e7 + 5e7, 1e8));
         vault.swapExactTokensForHbar(address(router), 5e7, 1, _sellPath(), _dl());
@@ -369,6 +376,7 @@ contract DefiPermissionBoundariesTest is Test {
         vault.setTokenLimit(address(sauce), type(uint256).max);
         vm.prank(guardian);
         vault.rotateExecutor(otherKey, "r");
+        _activatePending();
         vm.startPrank(otherKey);
         vault.swapExactHbarForTokens(address(router), 2e8, 1, _buyPath(), _dl());
         assertEq(router.lastTo(), address(vault));
@@ -399,6 +407,7 @@ contract DefiPermissionBoundariesTest is Test {
         vault.setRecipientAllowed(address(sauce), true);
         vm.prank(guardian);
         vault.rotateExecutor(address(sauce), "token as executor");
+        _activatePending();
         sauce.mint(address(vault), 1e8);
 
         sauce.setReenter(address(vault), abi.encodeCall(vault.pay, (payable(address(sauce)), 1e8, "re")));
