@@ -3,7 +3,7 @@
 Narrated by a person (no text-to-speech). Screen: the live site at 1920x1080. Every hash shown is a real
 testnet transaction; click through to HashScan or Etherscan at least twice so viewers see that.
 
-Timings are targets. Read at a normal pace; the exercise itself takes about 70 seconds, so the middle
+Timings are targets. Read at a normal pace; the exercise itself takes about 90 seconds, so the middle
 section is narrated over the live timeline as it fills in.
 
 ---

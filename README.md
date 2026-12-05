@@ -36,7 +36,7 @@ counterparty can check before it transacts with them.
 
 Every step of an exercise is a real transaction; the dashboard links each one. A full run (discovery,
 payment, compromise, decision, rotation, rejection of the old key, permitted payment, treasury step, ENS
-update, attestation) takes about 70 seconds. [docs/EVIDENCE.md](docs/EVIDENCE.md) is generated from live
+update, attestation) takes about 90 seconds. [docs/EVIDENCE.md](docs/EVIDENCE.md) is generated from live
 chain data and lists every contract, transaction and attestation.
 
 ## What the demo shows
