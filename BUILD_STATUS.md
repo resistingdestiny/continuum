@@ -4,7 +4,6 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 
 | Component | Owner | Status | Blocker | Branch |
 |---|---|---|---|---|
-<<<<<<< HEAD
 | Shared interfaces, root config, API wiring | lead (Claude) | done; API wiring continues at integration | | main |
 | Hedera accounts + funding + HCS topic | lead | done 09:50Z: 7 ECDSA accounts (0.0.11743329-35), topic 0.0.11743343 | | main |
 | Vault contract + deploy + TS client | Kimi 1 | done: vault 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 funded 40 HBAR, smoke passed, 20 forge tests green | none | ws/contracts |
@@ -12,21 +11,9 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | ENS identity | Kimi 3 | running since 09:43Z | none: Sepolia ETH received 09:48Z, ENS keys funded 0.1 each | ws/identity |
 | x402 payments + ledger + purchase | Kimi 4 | running since 09:43Z | | ws/payments |
 | Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
-| Frontend + deploy | Kimi 6 | running since 09:43Z | | ws/web |
+| Frontend + deploy | Kimi 6 | in progress: all pages live, build passes | waiting on API integration (ledger, demo endpoint) | ws/web |
 | DeFi execution | Kimi 7 | running since 09:43Z | | ws/defi |
 | Independent security review | Kimi 8 | running since 09:43Z | | ws/review |
-=======
-| Shared interfaces, root config, API wiring | lead (Claude) | in progress | | main |
-| Hedera accounts + funding | lead | in progress | | main |
-| Vault contract + deploy + TS client | Kimi 1 | not started | | ws/contracts |
-| Security agent (LLM + policy + orchestration) | Kimi 2 | not started | | ws/security-agent |
-| ENS identity | Kimi 3 | not started | Sepolia ETH requested from Ben 09:40Z | ws/identity |
-| x402 payments + ledger + purchase | Kimi 4 | not started | | ws/payments |
-| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | not started | | ws/recovery |
-| Frontend + deploy | Kimi 6 | in progress: all pages live, build passes | waiting on API integration (ledger, demo endpoint) | ws/web |
-| DeFi execution | Kimi 7 | not started | | ws/defi |
-| Independent security review | reviewer | not started | | ws/review |
->>>>>>> origin/ws/web
 
 ## Integration checklist (definition of done)
 
