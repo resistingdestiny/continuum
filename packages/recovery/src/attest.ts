@@ -41,6 +41,34 @@ function attesterAccount() {
 }
 
 /** Canonical payload that is hashed and signed: everything except the hash itself, the signature and the HCS reference. */
+/**
+ * The attester address verify() trusts. Pinned from configuration (CONTINUUM_ATTESTER_ADDRESS, or
+ * the address of CONTINUUM_ATTESTER_PK), never from the attestation document itself. The same
+ * address is published on ENS as continuum.attestation-signer for outside verifiers.
+ */
+export function pinnedAttester(): string {
+  const fixed = env.opt("CONTINUUM_ATTESTER_ADDRESS");
+  return (fixed && /^0x[0-9a-fA-F]{40}$/.test(fixed) ? fixed : attesterAccount().address).toLowerCase();
+}
+
+/** Signature check: the recovered key must be the pinned attester, and the document must name it. */
+export function signerCheck(recovered: string, claimed: string, pinned: string): { passed: boolean; detail: string } {
+  const r = recovered.toLowerCase();
+  const passed = r === pinned.toLowerCase() && claimed.toLowerCase() === pinned.toLowerCase();
+  return {
+    passed,
+    detail: passed
+      ? `recovered signer ${recovered} is the pinned attester`
+      : `recovered signer ${recovered}, document names ${claimed}, pinned attester is ${pinned}`,
+  };
+}
+
+/** Topic check: the HCS reference must point at Continuum's own attestation topic. */
+export function topicCheck(topicId: string | undefined, pinned: string): { passed: boolean; detail: string } {
+  const passed = !!topicId && topicId === pinned;
+  return { passed, detail: passed ? `topic ${topicId} is the pinned attestation topic` : `topic ${topicId ?? "(none)"} is not the pinned topic ${pinned}` };
+}
+
 function hashablePayload(att: Partial<RecoveryAttestation>): string {
   const clone: Record<string, unknown> = { ...att };
   delete clone.evidenceHash;
@@ -157,18 +185,18 @@ export const attestationService: AttestationService = {
         message: { raw: attestation.evidenceHash as Hex },
         signature: attestation.signature as Hex,
       });
-      push(
-        "signature",
-        recovered.toLowerCase() === attestation.issuer.signer.toLowerCase(),
-        `recovered signer ${recovered} (expected ${attestation.issuer.signer})`,
-      );
+      const sc = signerCheck(recovered, attestation.issuer.signer, pinnedAttester());
+      push("signature", sc.passed, sc.detail);
     } catch (err) {
       push("signature", false, `signature recovery failed: ${(err as Error).message}`);
     }
 
-    // 3. HCS message read-back and comparison
+    // 3. HCS message read-back and comparison, only from the pinned topic
+    const tc = topicCheck(attestation.hcsReference?.topicId, env.req("CONTINUUM_HCS_TOPIC_ID"));
+    push("hcs_topic", tc.passed, tc.detail);
     try {
       if (!attestation.hcsReference) throw new Error("attestation has no hcsReference");
+      if (!tc.passed) throw new Error("not read: topic is not the pinned attestation topic");
       const msg = await getTopicMessage(attestation.hcsReference.topicId, attestation.hcsReference.sequenceNumber);
       const decoded = JSON.parse(Buffer.from(msg.message, "base64").toString("utf8")) as Record<string, unknown>;
       const hashOk = decoded.evidenceHash === attestation.evidenceHash;
