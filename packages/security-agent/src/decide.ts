@@ -13,6 +13,7 @@ import {
   nowIso,
   sha256Hex,
   store,
+  type EvmAddress,
   type EmitFn,
   type Permission,
   type PolicyValidationResult,
@@ -144,12 +145,14 @@ export const proposeWithLlm: ProposeFn = async (incident, posture) => {
 export interface DecideOptions {
   /** Override the proposer (tests). */
   propose?: ProposeFn;
+  /** Replacement executor address when re-validating a rotation at action time. */
+  replacementAddress?: EvmAddress;
   /** Override policy context construction (tests). */
-  buildPolicyContext?: (agentId: string, action: RecommendedAction) => Promise<PolicyContext | PolicyValidationResult>;
+  buildPolicyContext?: (agentId: string, replacementAddress?: EvmAddress) => Promise<PolicyContext | PolicyValidationResult>;
   emit?: EmitFn;
 }
 
-async function defaultPolicyContext(agentId: string): Promise<PolicyContext | PolicyValidationResult> {
+export async function buildDefaultPolicyContext(agentId: string, replacementAddress?: EvmAddress): Promise<PolicyContext | PolicyValidationResult> {
   const agent = getAgent(agentId);
   if (!agent) {
     return {
@@ -167,6 +170,7 @@ async function defaultPolicyContext(agentId: string): Promise<PolicyContext | Po
       ourGuardian: ourGuardianAddress(),
       isRevoked: (addr) => isRevokedOnChain(agent.treasuryAddress, addr),
       rotationsToday: countRotationsToday(decisions),
+      replacementAddress,
     };
   } catch (e) {
     return {
@@ -186,8 +190,8 @@ export async function decide(
   const propose = opts.propose ?? proposeWithLlm;
   const { proposal, model, inputHash } = await propose(incident, posture);
 
-  const buildCtx = opts.buildPolicyContext ?? defaultPolicyContext;
-  const ctxOrRejection = await buildCtx(incident.agentId, proposal.recommendedAction);
+  const buildCtx = opts.buildPolicyContext ?? buildDefaultPolicyContext;
+  const ctxOrRejection = await buildCtx(incident.agentId, opts.replacementAddress);
   const policyValidationResult: PolicyValidationResult =
     "allowed" in ctxOrRejection && Array.isArray((ctxOrRejection as PolicyValidationResult).checks) && !("agent" in ctxOrRejection)
       ? (ctxOrRejection as PolicyValidationResult)

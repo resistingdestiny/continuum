@@ -286,6 +286,7 @@ export const vaultAbi = [
     ],
   },
   { type: "error", name: "InvalidExecutor", inputs: [] },
+  { type: "error", name: "InvalidLimits", inputs: [] },
   { type: "error", name: "TransferFailed", inputs: [] },
 ] as const;
 

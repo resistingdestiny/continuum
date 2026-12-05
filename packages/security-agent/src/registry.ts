@@ -57,9 +57,10 @@ export function upsertAgent(agent: RegisteredAgent): RegisteredAgent {
  * ATLAS_EXECUTOR_ADDRESS is only a fallback while the contracts client is stubbed.
  */
 export async function registerAtlasFromEnv(): Promise<RegisteredAgent | null> {
-  const ensName = env.opt("ATLAS_ENS_NAME");
   const vault = env.opt("ATLAS_VAULT_ADDRESS") as EvmAddress | undefined;
-  if (!ensName || !vault) return null;
+  if (!vault) return null;
+  // ENS may still be pending; register anyway so vault-side assessment works.
+  const ensName = env.opt("ATLAS_ENS_NAME") ?? "atlas (ens pending)";
 
   let executionAccount = env.opt("ATLAS_EXECUTOR_ADDRESS") as EvmAddress | undefined;
   let credentialVersion = 0;

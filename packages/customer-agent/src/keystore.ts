@@ -26,6 +26,7 @@ export class Keystore {
   private data: KeystoreFile;
 
   constructor(path = PATH) {
+    this.path = path;
     if (existsSync(path)) {
       this.data = JSON.parse(readFileSync(path, "utf8")) as KeystoreFile;
     } else {
@@ -37,7 +38,6 @@ export class Keystore {
       }
       this.persist(path);
     }
-    this.path = path;
   }
 
   private path: string;

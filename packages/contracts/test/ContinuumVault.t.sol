@@ -214,6 +214,22 @@ contract ContinuumVaultTest is Test {
 
     // ---------- recovery authority admin ----------
 
+    function test_RevertWhen_ConstructorPerTxAboveDaily() public {
+        address[] memory allowed = new address[](1);
+        allowed[0] = payee;
+        vm.expectRevert(IContinuumVault.InvalidLimits.selector);
+        new ContinuumVault(recovery, guardian, executor, 11 ether, 10 ether, allowed);
+    }
+
+    function test_RevertWhen_SetLimitsPerTxAboveDaily() public {
+        vm.prank(recovery);
+        vm.expectRevert(IContinuumVault.InvalidLimits.selector);
+        vault.setLimits(DAILY + 1, DAILY);
+        // unchanged
+        assertEq(vault.perTxLimit(), PER_TX);
+        assertEq(vault.dailyLimit(), DAILY);
+    }
+
     function test_RecoverySetsLimitsAndAllowlist() public {
         vm.prank(recovery);
         vault.setLimits(3 ether, 30 ether);
@@ -313,7 +329,7 @@ contract ContinuumVaultTest is Test {
 
     function testFuzz_LimitEnforcement(uint256 amount, uint256 perTx, uint256 daily) public {
         perTx = bound(perTx, 1, 100 ether);
-        daily = bound(daily, 1, 100 ether);
+        daily = bound(daily, perTx, 100 ether); // constructor requires perTx <= daily
         amount = bound(amount, 0, 200 ether);
 
         address[] memory allowed = new address[](1);
