@@ -9,6 +9,7 @@ import {
   store,
   type CustomerAgent,
   type EvmAddress,
+  type ExecutionRecordUpdate,
   type RecoveryAttestation,
   type SecurityDecision,
   type SecurityIncident,
@@ -33,21 +34,23 @@ const tx = (id: string, status: TxRef["status"]): TxRef => ({
   status,
 });
 
-const vaultState: VaultState = {
-  address: VAULT,
-  network: "hedera-testnet",
-  balance: "1000000000",
-  executor: EXECUTOR,
-  guardian: GUARDIAN,
-  recoveryAuthority: RECOVERY,
-  credentialVersion: 1,
-  frozen: false,
-  perTxLimit: "10000000",
-  dailyLimit: "100000000",
-  spentToday: "0",
-  allowlistedRecipients: ["0x6666666666666666666666666666666666666666" as EvmAddress],
-  readAt: new Date().toISOString(),
-};
+function baseVaultState(): VaultState {
+  return {
+    address: VAULT,
+    network: "hedera-testnet",
+    balance: "1000000000",
+    executor: EXECUTOR,
+    guardian: GUARDIAN,
+    recoveryAuthority: RECOVERY,
+    credentialVersion: 1,
+    frozen: false,
+    perTxLimit: "10000000",
+    dailyLimit: "100000000",
+    spentToday: "0",
+    allowlistedRecipients: ["0x6666666666666666666666666666666666666666" as EvmAddress],
+    readAt: new Date().toISOString(),
+  };
+}
 
 const agent: RegisteredAgent = {
   agentId: "atlas",
@@ -76,34 +79,64 @@ function fakeAtlas(overrides: Partial<CustomerAgent> = {}): CustomerAgent {
   };
 }
 
-function setupDeps(atlas: CustomerAgent) {
+interface FakeWorld {
+  vaultState: VaultState;
+  ensRecords: Record<string, string>;
+  ensUpdates: ExecutionRecordUpdate[];
+  failAttestationPointer?: boolean;
+  verifyResult: {
+    passed: boolean;
+    checks: { name: string; passed: boolean; detail: string }[];
+    treasuryBalanceAfter: bigint;
+    identityContinuityVerified: boolean;
+  };
+}
+
+function setupDeps(atlas: CustomerAgent, world?: Partial<FakeWorld>): FakeWorld {
+  const w: FakeWorld = {
+    vaultState: baseVaultState(),
+    ensRecords: { "continuum.execution": EXECUTOR, "continuum.credential-version": "1" },
+    ensUpdates: [],
+    verifyResult: {
+      passed: true,
+      checks: [{ name: "old_rejected", passed: true, detail: "ok" }],
+      treasuryBalanceAfter: 990_000_000n,
+      identityContinuityVerified: true,
+    },
+    ...world,
+  };
   setDepsForTests({
-    readVaultState: async () => vaultState,
+    readVaultState: async () => w.vaultState,
     guardianVault: {
-      readState: async () => vaultState,
+      readState: async () => w.vaultState,
       freeze: async () => tx("0xfreeze", "success"),
       revokeExecutor: async () => tx("0xrevoke", "success"),
-      rotateExecutor: async () => tx("0xrotate", "success"),
+      rotateExecutor: async () => {
+        // the chain moves on: executor and version change after rotation
+        w.vaultState = { ...w.vaultState, executor: REPLACEMENT, credentialVersion: 2, balance: "990000000" };
+        return tx("0xrotate", "success");
+      },
     },
     identity: {
       resolve: async () => ({
         ensName: agent.ensName,
         resolvedAt: new Date().toISOString(),
-        records: { "continuum.execution": EXECUTOR, "continuum.credential-version": "1" },
+        records: { ...w.ensRecords },
         identity: { ensName: agent.ensName },
       }),
       discoverService: async () => { throw new Error("not needed"); },
-      setExecutionRecords: async () => tx("0xens", "success"),
+      setExecutionRecords: async (_name: string, update: ExecutionRecordUpdate) => {
+        if (update.attestationRef && w.failAttestationPointer) throw new Error("resolver reverted");
+        w.ensUpdates.push(update);
+        w.ensRecords["continuum.execution"] = update.executionAccount;
+        w.ensRecords["continuum.credential-version"] = String(update.credentialVersion);
+        if (update.attestationRef) w.ensRecords["continuum.attestation"] = update.attestationRef;
+        if (update.status) w.ensRecords["continuum.status"] = update.status;
+        return tx(`0xens${w.ensUpdates.length}`, "success");
+      },
       verifyContinuity: async () => ({ verified: true, checks: [], resolved: { ensName: agent.ensName, resolvedAt: new Date().toISOString(), records: {}, identity: { ensName: agent.ensName } } }),
     },
-    recoveryVerifier: {
-      verify: async () => ({
-        passed: true,
-        checks: [{ name: "old_rejected", passed: true, detail: "ok" }],
-        treasuryBalanceAfter: 990_000_000n,
-        identityContinuityVerified: true,
-      }),
-    },
+    recoveryVerifier: { verify: async () => w.verifyResult },
     attestationService: {
       issue: async (draft) =>
         ({
@@ -117,6 +150,7 @@ function setupDeps(atlas: CustomerAgent) {
     },
     customerAgent: () => atlas,
   });
+  return w;
 }
 
 const rotateProposal = async () => ({
@@ -127,7 +161,7 @@ const rotateProposal = async () => ({
 
 const policyCtx = async (_agentId: string, replacementAddress?: string) => ({
   agent,
-  vaultState,
+  vaultState: baseVaultState(),
   ourGuardian: GUARDIAN,
   isRevoked: async () => false,
   rotationsToday: 0,
@@ -139,35 +173,86 @@ function collect(): { events: TimelineEvent[]; emit: (e: Omit<TimelineEvent, "at
   return { events, emit: (e) => events.push({ ...e, at: new Date().toISOString() }) };
 }
 
-test("happy path: full rotation exercise with attestation", async () => {
+test("happy path: full rotation exercise with attestation, ENS pointer and post-assessment", async () => {
   upsertAgent(agent);
-  setupDeps(fakeAtlas());
+  const w = setupDeps(fakeAtlas());
   const { events, emit } = collect();
   const r = await runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx });
 
   assert.ok(r.incidentId && r.decisionId && r.attestationId, "all ids returned");
   const steps = events.map((e) => e.step);
-  for (const s of ["assess.start", "exercise.attack", "monitor.incident", "decide.done", "exercise.provision", "policy.revalidate", "guardian.rotate", "exercise.retired_key", "exercise.permitted_payment", "ens.update", "verify", "attest"]) {
+  for (const s of ["assess.start", "exercise.attack", "monitor.incident", "decide.done", "exercise.provision", "policy.revalidate", "guardian.rotate", "exercise.retired_key", "exercise.permitted_payment", "ens.update", "verify", "attest", "ens.attestation", "assess.after"]) {
     assert.ok(steps.includes(s), `missing step ${s}`);
   }
   // every on-chain step carries a real TxRef (on its terminal event)
-  for (const s of ["exercise.attack", "guardian.rotate", "exercise.retired_key", "exercise.permitted_payment", "ens.update"]) {
+  for (const s of ["exercise.attack", "guardian.rotate", "exercise.retired_key", "exercise.permitted_payment", "ens.update", "ens.attestation"]) {
     assert.ok(events.some((e) => e.step === s && e.txRef), `${s} should carry a txRef`);
   }
+  // ENS attestation pointer references the issued attestation
+  const pointer = w.ensUpdates.find((u) => u.attestationRef);
+  assert.ok(pointer, "setExecutionRecords called with attestationRef");
+  assert.match(pointer!.attestationRef!, new RegExp(r.attestationId!));
+  assert.equal(pointer!.executionAccount, REPLACEMENT);
+  assert.equal(pointer!.credentialVersion, 2);
+  // post-recovery assessment ran after the registry was synced from the vault
+  const after = events.find((e) => e.step === "assess.after");
+  assert.match(after?.title ?? "", /^Posture after recovery: score \d+\/100 \(/);
+  const postures = store.list<{ assessedAt: string }>("posture", { agentId: "atlas" });
+  assert.ok(postures.length >= 2, "post-recovery posture stored");
+  // registry now tracks the post-rotation vault state
+  const reg = store.get<RegisteredAgent>("agent", "atlas");
+  assert.equal(reg?.executionAccount, REPLACEMENT);
+  assert.equal(reg?.credentialVersion, 2);
+
   const incident = store.get<SecurityIncident>("incident", r.incidentId);
   assert.equal(incident?.status, "resolved");
   assert.equal(incident?.exercise, true);
   // optional post-rotation steps are gated off here and must report as skipped
   assert.ok(events.some((e) => e.step === "defi.treasury" && /skipped/i.test(e.title)), "treasury step skipped");
   assert.ok(events.some((e) => e.step === "pq.statement" && /skipped/i.test(e.title)), "pq step skipped");
-  assert.ok(store.get<SecurityDecision>("decision", r.decisionId));
   const att = store.get<RecoveryAttestation>("attestation", r.attestationId);
   assert.equal(att?.testResult, "passed");
   assert.equal(att?.treasuryBalanceBefore, "1000000000");
   assert.equal(att?.treasuryBalanceAfter, "990000000");
   assert.ok(att && att.recoveryDurationMs >= 0);
-  // registry advanced to the replacement
-  assert.equal(store.get<RegisteredAgent>("agent", "atlas")?.executionAccount, REPLACEMENT);
+});
+
+test("verification failure names the failed checks and escalates", async () => {
+  upsertAgent(agent);
+  setupDeps(fakeAtlas(), {
+    verifyResult: {
+      passed: false,
+      checks: [
+        { name: "old_rejected", passed: true, detail: "ok" },
+        { name: "treasury_reconciliation", passed: false, detail: "balance mismatch" },
+      ],
+      treasuryBalanceAfter: 900_000_000n,
+      identityContinuityVerified: true,
+    },
+  });
+  const { events, emit } = collect();
+  const r = await runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx });
+  const verifyEvent = events.find((e) => e.step === "verify" && e.status === "error");
+  assert.match(verifyEvent?.title ?? "", /Verification failed: treasury_reconciliation/);
+  assert.ok(Array.isArray((verifyEvent?.data as { checks?: unknown[] })?.checks), "checks carried in event data");
+  assert.ok(r.attestationId, "attestation still issued with testResult failed");
+  const incident = store.get<SecurityIncident>("incident", r.incidentId);
+  assert.equal(incident?.status, "escalated");
+  // post-recovery assessment still runs on the failure path
+  assert.ok(events.some((e) => e.step === "assess.after"));
+});
+
+test("ENS attestation pointer failure is non-fatal", async () => {
+  upsertAgent(agent);
+  setupDeps(fakeAtlas(), { failAttestationPointer: true });
+  const { events, emit } = collect();
+  const r = await runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx });
+  assert.ok(r.attestationId, "attestation still issued");
+  const pointerEvent = events.find((e) => e.step === "ens.attestation");
+  assert.equal(pointerEvent?.status, "warning");
+  assert.match(pointerEvent?.title ?? "", /skipped/);
+  const incident = store.get<SecurityIncident>("incident", r.incidentId);
+  assert.equal(incident?.status, "resolved");
 });
 
 test("retired key still accepted -> exercise fails and incident marked failed", async () => {
@@ -196,20 +281,16 @@ test("non-rotation decision stops the exercise cleanly", async () => {
 
 test("policy rejection at action time stops before any rotation", async () => {
   upsertAgent(agent);
-  let rotated = false;
   setupDeps(fakeAtlas());
   const { emit } = collect();
   const rejectingCtx = async () => ({
     agent,
-    vaultState,
+    vaultState: baseVaultState(),
     ourGuardian: GUARDIAN,
     isRevoked: async () => true, // replacement already revoked: must stop
     rotationsToday: 0,
     replacementAddress: REPLACEMENT,
   });
-  const deps = fakeAtlas();
-  void deps;
   const r = await runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: rejectingCtx });
   assert.equal(r.attestationId, undefined);
-  assert.equal(rotated, false);
 });

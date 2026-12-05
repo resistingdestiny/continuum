@@ -332,6 +332,8 @@ export async function ensureSubname(opts: {
 export interface TextRecord {
   key: string;
   value: string;
+  /** Write only when the record is empty: live values are maintained by the recovery flow. */
+  initOnly?: boolean;
 }
 
 /**
@@ -351,6 +353,9 @@ export async function ensureRecords(opts: {
   const changed: TextRecord[] = [];
   for (const t of texts) {
     const current = await readText(client, name, t.key).catch(() => null);
+    // initOnly records (execution, version, status, treasury) are set once; after that the recovery
+    // flow owns them, so a setup re-run from another environment can never roll them back.
+    if (t.initOnly && current && process.env.ENS_SETUP_FORCE !== "1") continue;
     if (current !== t.value) changed.push(t);
   }
   const calls: Hex[] = [
