@@ -196,6 +196,33 @@ export async function getAccountId(idOrEvm: string, opts: { mirror?: MirrorClien
   return res.account;
 }
 
+export interface BalanceSnapshot {
+  /** Balance in tinybars. */
+  balance: bigint;
+  /** Consensus time of the snapshot the mirror returned. */
+  timestamp: string;
+}
+
+/**
+ * HBAR balance of an account at a consensus-time bound, from the mirror node's balance
+ * snapshots. The response's own timestamp says which snapshot was actually used; it can
+ * be older than the bound when the mirror has no later one.
+ */
+export async function getBalanceSnapshot(
+  idOrEvm: string,
+  timestampLte: string,
+  opts: { mirror?: MirrorClient } = {},
+): Promise<BalanceSnapshot> {
+  const accountId = await getAccountId(idOrEvm, opts);
+  const res = await mirrorGet<{ timestamp: string; balances: { account: string; balance: number | string }[] }>(
+    `/api/v1/balances?account.id=${encodeURIComponent(accountId)}&timestamp=${encodeURIComponent(`lte:${timestampLte}`)}`,
+    opts,
+  );
+  const row = res.balances.find((b) => b.account === accountId);
+  if (!row) throw new Error(`mirror returned no balance row for ${accountId} at ${res.timestamp}`);
+  return { balance: BigInt(row.balance), timestamp: res.timestamp };
+}
+
 /**
  * HBAR transfers that touched an account, newest last. `timestampLt` is exclusive
  * (consensus timestamp strictly before the bound). Amounts are tinybars.
