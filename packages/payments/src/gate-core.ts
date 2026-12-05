@@ -204,8 +204,17 @@ export class X402PaymentGate {
     return rec;
   }
 
-  private paidOutcome(rec: StoredPayment): GateOutcome {
-    const fulfilled: StoredPayment = { ...rec, fulfilled: true };
+  /**
+   * Hand out a paid outcome at most once per payment. The check and the write happen in one
+   * synchronous step on the stored record, so two requests that both awaited a confirmation
+   * cannot both fulfil.
+   */
+  private async paidOutcome(rec: StoredPayment, service: GatedService, resourceUrl: string): Promise<GateOutcome> {
+    const current = store.get<StoredPayment>("payment", rec.paymentId);
+    if (current?.fulfilled) {
+      return this.challenge(service, resourceUrl, "payment already used; sign a fresh payment");
+    }
+    const fulfilled: StoredPayment = { ...(current ?? rec), ...rec, fulfilled: true };
     store.put("payment", rec.paymentId, fulfilled);
     return {
       kind: "paid",
@@ -260,20 +269,48 @@ export class X402PaymentGate {
       });
     }
 
+    // One request per payment at a time, for stored records as well as fresh ones.
+    if (inFlight.has(txId)) {
+      return this.reject(409, { error: "payment_in_progress", message: "this payment is being processed; retry shortly" });
+    }
+    inFlight.add(txId);
+    try {
+      return await this.settleLocked(service, resourceUrl, payload, requirement, txId, inspectedPayer);
+    } finally {
+      inFlight.delete(txId);
+    }
+  }
+
+  private async settleLocked(
+    service: GatedService,
+    resourceUrl: string,
+    payload: PaymentPayload,
+    requirement: PaymentRequirements,
+    txId: string,
+    inspectedPayer: string | undefined,
+  ): Promise<GateOutcome> {
     // A payment this process has seen before: replay, retryable failure, or a
     // retry of a payment whose confirmation timed out.
     const existing = store.get<StoredPayment>("payment", txId);
     if (existing) {
+      // A stored payment only ever pays for the service, amount and payee it was made for.
+      if (
+        existing.serviceType !== service ||
+        existing.amount !== requirement.amount ||
+        existing.serviceProviderAccount !== requirement.payTo
+      ) {
+        return this.challenge(service, resourceUrl, "this payment was made for a different service; sign a fresh payment");
+      }
       if (existing.settlementStatus === "settled") {
         if (existing.fulfilled) {
           // Already bought something with this payment: fresh challenge, never a second fulfilment.
           return this.challenge(service, resourceUrl, "payment already used; sign a fresh payment");
         }
-        return this.paidOutcome(existing);
+        return this.paidOutcome(existing, service, resourceUrl);
       }
       if (existing.settlementStatus === "pending") {
         const updated = await this.confirmPending(existing);
-        if (updated.settlementStatus === "settled") return this.paidOutcome(updated);
+        if (updated.settlementStatus === "settled") return this.paidOutcome(updated, service, resourceUrl);
         if (updated.settlementStatus === "pending") {
           this.reconfirmInBackground(txId);
           return this.reject(503, {
@@ -291,16 +328,7 @@ export class X402PaymentGate {
       }
       // retryable transport failure: fall through and process again.
     }
-
-    if (inFlight.has(txId)) {
-      return this.reject(409, { error: "payment_in_progress", message: "this payment is being processed; retry shortly" });
-    }
-    inFlight.add(txId);
-    try {
-      return await this.settleFresh(service, resourceUrl, payload, requirement, txId, inspectedPayer);
-    } finally {
-      inFlight.delete(txId);
-    }
+    return this.settleFresh(service, resourceUrl, payload, requirement, txId, inspectedPayer);
   }
 
   private async settleFresh(
@@ -436,7 +464,7 @@ export class X402PaymentGate {
     store.put("payment", txId, payment);
     if (settledTxId !== txId) store.put("payment", settledTxId, payment);
 
-    return this.paidOutcome(payment);
+    return this.paidOutcome(payment, service, resourceUrl);
   }
 }
 

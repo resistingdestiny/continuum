@@ -181,6 +181,46 @@ test("unconfirmed settle stays pending and the same header fulfils once confirme
   assert.match(challenge.error ?? "", /fresh payment/);
 });
 
+test("a pending payment for one service never pays for a different, pricier service", async () => {
+  const txId = freshTxId();
+  const fac = scriptedFacilitator();
+  fac.settleImpl = async () => ({ success: true, transaction: txId, network: "hedera:testnet", payer: PAYER });
+  let visible = false;
+  const gate = gateWith(fac, async () => (visible ? mirrorTx("SUCCESS") : undefined));
+  const VERIFY = "http://127.0.0.1:8790/api/attestations/att_x/verify";
+  const first = await gate.settle("attestation_verification", headerFor(txId, VERIFY, { amount: "10000000" }), VERIFY);
+  assert.equal(first.kind, "reject");
+  visible = true;
+  // Same signed tx id, envelope edited to the exercise requirements and route.
+  const swapped = await gate.settle("recovery_exercise", headerFor(txId, OTHER_RESOURCE, { amount: "500000000" }), OTHER_RESOURCE);
+  assert.equal(swapped.kind, "reject");
+  if (swapped.kind !== "reject") return;
+  assert.equal(swapped.status, 402);
+  assert.notEqual(store.get<{ fulfilled?: boolean }>("payment", txId)?.fulfilled, true, "the cheap payment stays unused");
+  const own = await gate.settle("attestation_verification", headerFor(txId, VERIFY, { amount: "10000000" }), VERIFY);
+  assert.equal(own.kind, "paid", "it still pays for the service it was made for");
+});
+
+test("two concurrent retries of one pending payment fulfil once", async () => {
+  const txId = freshTxId();
+  const fac = scriptedFacilitator();
+  fac.settleImpl = async () => ({ success: true, transaction: txId, network: "hedera:testnet", payer: PAYER });
+  let visible = false;
+  const gate = gateWith(fac, async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    return visible ? mirrorTx("SUCCESS") : undefined;
+  });
+  const first = await gate.settle("security_assessment", headerFor(txId), RESOURCE);
+  assert.equal(first.kind, "reject");
+  visible = true;
+  const [a, b] = await Promise.all([
+    gate.settle("security_assessment", headerFor(txId), RESOURCE),
+    gate.settle("security_assessment", headerFor(txId), RESOURCE),
+  ]);
+  const paid = [a, b].filter((o) => o.kind === "paid").length;
+  assert.equal(paid, 1, "exactly one request is fulfilled");
+});
+
 test("a header for one route does not pay for another route at the same price", async () => {
   const txId = freshTxId();
   const fac = scriptedFacilitator();
