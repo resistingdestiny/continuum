@@ -482,7 +482,11 @@ async function main() {
   } else {
     push("| Vault | Action | Target | Amount in | Amount out | Transaction |", "|---|---|---|---|---|---|");
     for (const a of defiActions) {
-      push(`| \`${a.vault}\` | \`${a.action}\` | ${a.targetLabel} | ${formatHbar(a.amountIn)} | ${a.amountOut.toString()} (token base units) | ${link("tx", a.url)} |`);
+      // HBAR is the input of HBAR->token swaps and the output of token->HBAR swaps.
+      const toHbar = a.action === "SWAP_TOKENS_FOR_HBAR";
+      const inCell = toHbar ? `${a.amountIn.toString()} (token base units)` : formatHbar(a.amountIn);
+      const outCell = toHbar ? formatHbar(a.amountOut) : `${a.amountOut.toString()} (token base units)`;
+      push(`| \`${a.vault}\` | \`${a.action}\` | ${a.targetLabel} | ${inCell} | ${outCell} | ${link("tx", a.url)} |`);
     }
     push("");
   }

@@ -1,6 +1,6 @@
 # Evidence manifest
 
-Generated: 2026-12-05T10:52:57.377Z by `scripts/evidence.ts` (all inputs read live).
+Generated: 2026-12-05T10:53:17.436Z by `scripts/evidence.ts` (all inputs read live).
 
 Networks: **Hedera testnet** (chainId 296) and **Sepolia** (chainId 11155111). Testnets only; no mainnet value is involved anywhere below.
 
@@ -127,7 +127,7 @@ Executor rotation and revocation events (mirror node contract logs, Hedera testn
 
 ## Revenue and costs
 
-As of 2026-12-05T10:52:56.921Z. Revenue: external **0 HBAR**, demo **17 HBAR**. Expenses: paid inputs **0.02 HBAR**, network fees **0.78922148 HBAR**.
+As of 2026-12-05T10:53:16.963Z. Revenue: external **0 HBAR**, demo **17 HBAR**. Expenses: paid inputs **0.02 HBAR**, network fees **0.78922148 HBAR**.
 
 | Direction | Service | Amount | Counterparty | Settlement | Transaction |
 |---|---|---|---|---|---|
@@ -144,9 +144,9 @@ As of 2026-12-05T10:52:56.921Z. Revenue: external **0 HBAR**, demo **17 HBAR**. 
 | Vault | Action | Target | Amount in | Amount out | Transaction |
 |---|---|---|---|---|---|
 | `0x8eea840badea6049e5161079515c22669c5356a9` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6307 (token base units) | [tx](https://hashscan.io/testnet/transaction/0x6726f3a9c64c1585ec5ea7a389eda3fd2d94eae91b0eb12b0e16bc492922b6fa) |
-| `0x8eea840badea6049e5161079515c22669c5356a9` | `SWAP_TOKENS_FOR_HBAR` | USDC (`0x0000000000000000000000000000000000068cda`) | 0.00003 HBAR | 94680301 (token base units) | [tx](https://hashscan.io/testnet/transaction/0xaa03d98abab8c763969a7c3a139f866cbef685576772cf3a8d5e9fd9c0b39d10) |
+| `0x8eea840badea6049e5161079515c22669c5356a9` | `SWAP_TOKENS_FOR_HBAR` | USDC (`0x0000000000000000000000000000000000068cda`) | 3000 (token base units) | 0.94680301 HBAR | [tx](https://hashscan.io/testnet/transaction/0xaa03d98abab8c763969a7c3a139f866cbef685576772cf3a8d5e9fd9c0b39d10) |
 | `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6291 (token base units) | [tx](https://hashscan.io/testnet/transaction/0x9e1674f634184b656e8685fc00862bd2fc556f742e56aff8fae166ac94c04f82) |
 | `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6260 (token base units) | [tx](https://hashscan.io/testnet/transaction/0xb304ec9acedf2c9e99d41bb36e73bedac4df48e189d8c245f3ad4caa6300eeee) |
 | `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6354 (token base units) | [tx](https://hashscan.io/testnet/transaction/0x85ca3bc79c3ce501ea6d344baa7d46deaee411f6f17a1a029ddb06196be77c9f) |
-| `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439` | `SWAP_TOKENS_FOR_HBAR` | USDC (`0x0000000000000000000000000000000000068cda`) | 0.00003 HBAR | 93981792 (token base units) | [tx](https://hashscan.io/testnet/transaction/0xec819c7f0a850f0dc33867bc9ba380f47ed4fe71d37c8fec30f5b72ecf222882) |
+| `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439` | `SWAP_TOKENS_FOR_HBAR` | USDC (`0x0000000000000000000000000000000000068cda`) | 3000 (token base units) | 0.93981792 HBAR | [tx](https://hashscan.io/testnet/transaction/0xec819c7f0a850f0dc33867bc9ba380f47ed4fe71d37c8fec30f5b72ecf222882) |
 | `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6337 (token base units) | [tx](https://hashscan.io/testnet/transaction/0x0f3aeed7713496559aface39ec39a8584359919d6c6855368f1895cf8386e517) |
