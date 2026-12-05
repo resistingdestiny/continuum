@@ -18,10 +18,36 @@ import {
   type TxRef,
 } from "@continuum/shared";
 import type { AttestationService } from "@continuum/shared";
-import { addressesEqual, compareAnchoredTxs, hederaEvidenceRefs, txIdOf } from "./boundaries.ts";
+import {
+  addressesEqual,
+  compareAnchoredTxs,
+  hederaEvidenceRefs,
+  predatesRefusedCallField,
+  REFUSED_CALL_SKIP_DETAIL,
+  skippedCheck,
+  withLegacyOutcome,
+  txIdOf,
+  type NamedCheck,
+} from "./boundaries.ts";
 import { evidenceDigest } from "./digest.ts";
 import { publishTopicMessage } from "./hcs.ts";
-import { getContractResult, getHederaTransaction, getTopicMessage } from "./mirror.ts";
+import { getContractResult, getHederaTransaction, getTopicMessage, vaultFromRotationTx, type MirrorContractResult } from "./mirror.ts";
+
+/** Mirror reads the paid verifier uses. Tests pass fakes; the service uses the public mirror. */
+export interface AttestReads {
+  contractResult(txHashOrId: string): Promise<MirrorContractResult>;
+  hederaTransaction(txId: string): Promise<{ result: string }>;
+  topicMessage(topicId: string, sequence: number): Promise<{ message: string; sequence_number: number; consensus_timestamp: string }>;
+  vaultFromRotation(txHashOrId: string): Promise<string | undefined>;
+  sepoliaReceipt?(hash: string): Promise<{ status: string }>;
+}
+
+const liveReads: AttestReads = {
+  contractResult: (id) => getContractResult(id),
+  hederaTransaction: (id) => getHederaTransaction(id),
+  topicMessage: (topicId, sequence) => getTopicMessage(topicId, sequence),
+  vaultFromRotation: (id) => vaultFromRotationTx(id),
+};
 
 const REQUIRED_LIMITATIONS = [
   "Controlled testnet exercise of a single compromise scenario, not a general security certification.",
@@ -94,20 +120,21 @@ function compactHcsMessage(att: RecoveryAttestation, signature: string, evidence
   return json;
 }
 
-async function checkTxRef(ref: TxRef): Promise<{ passed: boolean; detail: string }> {
+async function checkTxRef(ref: TxRef, reads: AttestReads): Promise<{ passed: boolean; detail: string }> {
   try {
     const idOrHash = ref.evmHash ?? ref.id;
     if (ref.network === "sepolia") {
       if (!idOrHash.startsWith("0x")) return { passed: false, detail: `sepolia tx ${ref.id} has no evm hash` };
-      const client = createPublicClient({ chain: sepolia, transport: http(env.sepoliaRpcUrl()) });
-      const receipt = await client.getTransactionReceipt({ hash: idOrHash as Hex });
+      const receipt = reads.sepoliaReceipt
+        ? await reads.sepoliaReceipt(idOrHash)
+        : await createPublicClient({ chain: sepolia, transport: http(env.sepoliaRpcUrl()) }).getTransactionReceipt({ hash: idOrHash as Hex });
       const result = receipt.status === "success" ? "SUCCESS" : "reverted";
       const ok = ref.status === "success" ? result === "SUCCESS" : ref.status === "reverted" ? result !== "SUCCESS" : true;
       return { passed: ok, detail: `sepolia receipt status=${receipt.status} for ${idOrHash} (claimed ${ref.status})` };
     }
     const result = idOrHash.startsWith("0x")
-      ? (await getContractResult(idOrHash)).result
-      : (await getHederaTransaction(idOrHash)).result;
+      ? (await reads.contractResult(idOrHash)).result
+      : (await reads.hederaTransaction(idOrHash)).result;
     const expected = ref.status === "success" ? "SUCCESS" : ref.status === "reverted" ? "failure" : "any";
     const ok = expected === "SUCCESS" ? result === "SUCCESS" : expected === "failure" ? result !== "SUCCESS" : true;
     return {
@@ -117,6 +144,13 @@ async function checkTxRef(ref: TxRef): Promise<{ passed: boolean; detail: string
   } catch (err) {
     return { passed: false, detail: `could not confirm ${ref.id} on its network: ${(err as Error).message}` };
   }
+}
+
+let attestReads: AttestReads = liveReads;
+
+/** Tests pass fakes here. The service method itself keeps the shared one-argument signature. */
+export function useAttestReads(reads: AttestReads | undefined): void {
+  attestReads = reads ?? liveReads;
 }
 
 export const attestationService: AttestationService = {
@@ -161,9 +195,11 @@ export const attestationService: AttestationService = {
     return attestation;
   },
 
-  async verify(attestation: RecoveryAttestation): Promise<AttestationVerification> {
-    const checks: { name: string; passed: boolean; detail: string }[] = [];
-    const push = (name: string, passed: boolean, detail: string) => checks.push({ name, passed, detail });
+  async verify(attestation: RecoveryAttestation): Promise<AttestationVerification & { outcome?: string }> {
+    const reads = attestReads;
+    const checks: NamedCheck[] = [];
+    const push = (name: string, passed: boolean, detail: string) => checks.push({ name, passed, status: passed ? "pass" : "fail", detail });
+    const skip = (name: string, detail: string) => checks.push(skippedCheck(name, detail));
 
     // 1. evidence hash recomputation
     const recomputed = await evidenceDigest(attestation);
@@ -190,7 +226,7 @@ export const attestationService: AttestationService = {
     try {
       if (!attestation.hcsReference) throw new Error("attestation has no hcsReference");
       if (!tc.passed) throw new Error("not read: topic is not the pinned attestation topic");
-      const msg = await getTopicMessage(attestation.hcsReference.topicId, attestation.hcsReference.sequenceNumber);
+      const msg = await reads.topicMessage(attestation.hcsReference.topicId, attestation.hcsReference.sequenceNumber);
       const decoded = JSON.parse(Buffer.from(msg.message, "base64").toString("utf8")) as Record<string, unknown>;
       const hashOk = decoded.evidenceHash === attestation.evidenceHash;
       const sigOk = decoded.signature === attestation.signature;
@@ -204,7 +240,9 @@ export const attestationService: AttestationService = {
           `signature=${sigOk ? "match" : "MISMATCH"}, txs=${txs.passed ? "match" : "MISMATCH"} (${txs.detail})`,
       );
     } catch (err) {
-      push("hcs_message", false, `HCS read-back failed: ${(err as Error).message}`);
+      const detail = `HCS read-back failed: ${(err as Error).message}`;
+      if (!attestation.hcsReference) skip("hcs_message", detail);
+      else push("hcs_message", false, detail);
     }
 
     // 4. every referenced transaction confirmed on the mirror node as claimed
@@ -219,14 +257,16 @@ export const attestationService: AttestationService = {
     const erc8004Tx = (attestation as RecoveryAttestation & { erc8004FeedbackTx?: TxRef }).erc8004FeedbackTx;
     if (erc8004Tx) refs.push(["erc8004_feedback_tx", erc8004Tx]);
     for (const [name, ref] of refs) {
-      const r = await checkTxRef(ref);
+      const r = await checkTxRef(ref, reads);
       push(name, r.passed, r.detail);
     }
 
-    // 4b. The refused call must be present and recorded as reverted. Older documents
-    // that do not name one are not failed for its absence.
-    if (attestation.attackTransaction) {
-      const atk = attestation.attackTransaction;
+    // 4b. The refused call must be present and recorded as reverted. A document issued
+    // before that field skips the check; the skip is not a pass and not a failure.
+    if (predatesRefusedCallField(attestation)) {
+      skip("attack_reverted", REFUSED_CALL_SKIP_DETAIL);
+    } else {
+      const atk = attestation.attackTransaction!;
       const reverted = atk.status === "reverted";
       const confirmed = checks.find((c) => c.name === "attack_tx");
       push(
@@ -238,42 +278,55 @@ export const attestationService: AttestationService = {
       );
     }
 
-    // 4c. Every Hedera evidence transaction must have been sent to the vault named
-    // on the attestation. A document with no vault cannot make this claim.
-    if (!attestation.vault) {
-      push("evidence_sent_to_vault", false, "attestation names no vault, so evidence targets cannot be checked");
-    } else {
-      const evidence = hederaEvidenceRefs(attestation);
+    // 4c. Every Hedera evidence transaction must have been sent to the vault. A document
+    // that does not name one takes the vault from the rotation transaction's `to`.
+    let vault = attestation.vault;
+    if (!vault) {
+      const rotation = attestation.replacementTransaction ?? attestation.revocationTransaction;
+      try {
+        vault = rotation ? await reads.vaultFromRotation(txIdOf(rotation)) : undefined;
+      } catch (err) {
+        vault = undefined;
+        push("evidence_sent_to_vault", false, `rotation transaction could not be read for its vault: ${(err as Error).message}`);
+      }
+    }
+    if (vault && !checks.some((c) => c.name === "evidence_sent_to_vault")) {
+      const evidence = hederaEvidenceRefs({ ...attestation, vault });
       const mismatches: string[] = [];
       for (const { name, ref } of evidence) {
         try {
           const id = txIdOf(ref);
-          const res = await getContractResult(id);
-          if (!addressesEqual(res.to ?? "", attestation.vault)) {
+          const res = await reads.contractResult(id);
+          if (!addressesEqual(res.to ?? "", vault)) {
             mismatches.push(`${name} to=${res.to ?? "(none)"}`);
           }
         } catch (err) {
           mismatches.push(`${name} unreadable (${(err as Error).message})`);
         }
       }
+      const fromRotation = !attestation.vault;
       push(
         "evidence_sent_to_vault",
         mismatches.length === 0 && evidence.length > 0,
         mismatches.length === 0
-          ? `${evidence.length} Hedera evidence transaction(s) were sent to vault ${attestation.vault}`
-          : `not sent to vault ${attestation.vault}: ${mismatches.join("; ")}`,
+          ? `${evidence.length} Hedera evidence transaction(s) were sent to vault ${vault}${fromRotation ? " (taken from the rotation transaction)" : ""}`
+          : `not sent to vault ${vault}: ${mismatches.join("; ")}`,
       );
+    } else if (!vault && !checks.some((c) => c.name === "evidence_sent_to_vault")) {
+      push("evidence_sent_to_vault", false, "no vault on the document and none on the rotation transaction");
     }
 
     // 5. expiry
     const expired = Date.parse(attestation.expiresAt) <= Date.now();
     push("expiry", !expired, expired ? `expired at ${attestation.expiresAt}` : `valid until ${attestation.expiresAt}`);
 
+    const settled = withLegacyOutcome(checks, predatesRefusedCallField(attestation));
     return {
       attestationId: attestation.attestationId,
       verifiedAt: nowIso(),
-      valid: checks.every((c) => c.passed),
-      checks,
+      valid: settled.passed,
+      checks: settled.checks,
+      ...(settled.outcome ? { outcome: settled.outcome } : {}),
     };
   },
 };

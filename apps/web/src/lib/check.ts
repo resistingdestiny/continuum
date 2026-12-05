@@ -10,7 +10,7 @@ import { ENS_KEYS } from "@continuum/shared/ens-records";
 import type { RecoveryAttestation, TxRef } from "@continuum/shared/schemas";
 import { compareAnchoredTxs, txIdOf } from "@continuum/recovery/boundaries";
 import { evidenceDigest } from "@continuum/recovery/digest";
-import { getTopicMessage, type MirrorClient } from "@continuum/recovery/mirror";
+import { getTopicMessage, vaultFromRotationTx, type MirrorClient } from "@continuum/recovery/mirror";
 import { verifyRecovery, type VerifierEndpoints } from "@continuum/recovery/verify";
 import { resolveEnsLive, recordOf } from "./ens";
 
@@ -224,17 +224,23 @@ const CHAIN_CHECKS = [
 /**
  * Decide which chain checks can run from this document. A missing vault, a missing
  * transaction, or a missing ENS name skips that check. Nothing here is reported as passed.
+ * When the document names no vault, pass the one already read from the rotation transaction.
  */
-export function planChainChecks(att: RecoveryAttestation, ensName: string | undefined): ChainPlan {
+export function planChainChecks(
+  att: RecoveryAttestation,
+  ensName: string | undefined,
+  vaultFromRotation?: string,
+): ChainPlan {
   const skipped: { name: string; reason: string }[] = [];
   const lack = (name: string, reason: string) => skipped.push({ name, reason });
+  const vault = att.vault ?? vaultFromRotation;
 
-  if (!att.vault) {
+  if (!vault) {
     for (const name of CHAIN_CHECKS) lack(name, "this attestation has no vault field, so the chain checks cannot run");
     return { skipped };
   }
-  if (!isAddress(att.vault)) {
-    for (const name of CHAIN_CHECKS) lack(name, `vault ${att.vault} is not an address`);
+  if (!isAddress(vault)) {
+    for (const name of CHAIN_CHECKS) lack(name, `vault ${vault} is not an address`);
     return { skipped };
   }
   if (!isAddress(att.previousExecutionAccount) || !isAddress(att.replacementExecutionAccount)) {
@@ -269,7 +275,7 @@ export function planChainChecks(att: RecoveryAttestation, ensName: string | unde
     input: {
       agentId: att.agentId,
       ensName: ensName ?? "",
-      vault: att.vault,
+      vault,
       previousExecutor: att.previousExecutionAccount,
       replacementExecutor: att.replacementExecutionAccount,
       revocationTx: att.revocationTransaction ?? rotation,
@@ -551,7 +557,18 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
 
   // 4. Chain evidence. The recovery verifier, with public URLs and the guardian from ENS.
   const agent = await lookupAgentEns(att, fetchJson, apiOrigin, log);
-  const plan = planChainChecks(att, agent.ensName);
+  let vaultFromRotation: string | undefined;
+  if (!att.vault) {
+    const rotation = att.replacementTransaction ?? att.revocationTransaction;
+    if (rotation) {
+      try {
+        vaultFromRotation = await vaultFromRotationTx(txIdOf(rotation), { mirror });
+      } catch {
+        vaultFromRotation = undefined;
+      }
+    }
+  }
+  const plan = planChainChecks(att, agent.ensName, vaultFromRotation);
   const chainHosts = [PUBLIC_HOSTS.mirror, PUBLIC_HOSTS.hederaRpc, PUBLIC_HOSTS.sepoliaRpc];
 
   if (!plan.input) {

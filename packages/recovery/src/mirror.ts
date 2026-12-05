@@ -164,6 +164,20 @@ export function getContractResult(txHashOrId: string, opts: { mirror?: MirrorCli
   return mirrorGet<MirrorContractResult>(`/api/v1/contracts/results/${encodeURIComponent(txHashOrId)}`, opts);
 }
 
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+/**
+ * Vault a document does not name, taken from the rotation transaction's `to` on the mirror.
+ * The browser check and both verifiers share this read so they do not each invent a source.
+ */
+export async function vaultFromRotationTx(
+  txHashOrId: string,
+  opts: { mirror?: MirrorClient } = {},
+): Promise<string | undefined> {
+  const to = (await getContractResult(txHashOrId, opts)).to;
+  return to && EVM_ADDRESS.test(to) ? to : undefined;
+}
+
 export async function getHederaTransaction(txId: string, opts: { mirror?: MirrorClient } = {}): Promise<MirrorTransaction> {
   const res = await mirrorGet<{ transactions: MirrorTransaction[] }>(
     `/api/v1/transactions/${encodeURIComponent(txId)}`,
