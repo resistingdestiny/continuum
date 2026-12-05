@@ -5,6 +5,7 @@
  */
 import {
   canonicalJson,
+  env,
   newId,
   nowIso,
   sha256Hex,
@@ -25,7 +26,7 @@ import { decide, buildDefaultPolicyContext, type ProposeFn } from "./decide.ts";
 import { validateAction, type PolicyContext } from "./policy.ts";
 import { signalToIncident, withEvidence } from "./monitor.ts";
 import { assessAgent } from "./assess.ts";
-import { requireAgent, upsertAgent } from "./registry.ts";
+import { requireAgent, syncAgentFromVault, upsertAgent } from "./registry.ts";
 import { maybeIssuePqStatement, maybeRunTreasuryCycle } from "./post-rotation.ts";
 
 const PERMITTED_PAYMENT_TINYBARS = 10_000_000n; // 0.1 HBAR
@@ -205,9 +206,12 @@ export async function runRecoveryExercise(
       permittedOutflows: PERMITTED_PAYMENT_TINYBARS,
       ensUpdateTx: ensTx,
     });
+    const failedChecks = verification.checks.filter((c) => !c.passed).map((c) => c.name);
     emit({
       step: "verify",
-      title: verification.passed ? "Verification passed" : "Verification failed",
+      title: verification.passed
+        ? "Verification passed"
+        : `Verification failed: ${failedChecks.join(", ") || "unknown check"}`,
       status: verification.passed ? "success" : "error",
       data: { checks: verification.checks },
     });
@@ -256,7 +260,36 @@ export async function runRecoveryExercise(
       txRef: attestation.hcsReference ? hcsRefAsTxRef(attestation.hcsReference) : undefined,
     });
 
-    setIncidentStatus(incident, verification.passed ? "resolved" : "escalated");
+    // 14. ENS attestation pointer: a customer reading ENS finds the proof. Non-fatal.
+    try {
+      const attestationRef = `${env.publicApiBase()}/api/attestations/${attestation.attestationId}`;
+      const ensAttTx = await identity.setExecutionRecords(agent.ensName, {
+        executionAccount: replacement.address,
+        credentialVersion: newCredentialVersion,
+        attestationRef,
+        status: "protected",
+      });
+      emit({ step: "ens.attestation", title: "ENS now points at the recovery attestation", status: "success", txRef: ensAttTx });
+    } catch (e) {
+      emit({ step: "ens.attestation", title: `ENS attestation pointer skipped: ${(e as Error).message}`, status: "warning" });
+    }
+
+    // 15. Post-recovery assessment. Registry syncs from the vault first so ENS,
+    // registry and chain agree before the findings are computed.
+    const finalStatus: SecurityIncident["status"] = verification.passed ? "resolved" : "escalated";
+    try {
+      await syncAgentFromVault(agentId);
+      const after = await assessAgent(agentId, emit);
+      emit({
+        step: "assess.after",
+        title: `Posture after recovery: score ${after.score}/100 (${after.status})`,
+        status: "info",
+      });
+    } catch (e) {
+      emit({ step: "assess.after", title: `Post-recovery assessment skipped: ${(e as Error).message}`, status: "warning" });
+    }
+
+    setIncidentStatus(incident, finalStatus);
     return { incidentId: incident.incidentId, decisionId: decision.decisionId, attestationId: attestation.attestationId };
   } catch (e) {
     setIncidentStatus(incident, "failed");
