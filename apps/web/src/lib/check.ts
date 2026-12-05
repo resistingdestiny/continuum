@@ -576,6 +576,17 @@ function asVerifierChecks(steps: CheckStep[]) {
   }));
 }
 
+/** Why an HCS reference cannot name an anchored message, or undefined if its shape is sound. */
+export function hcsReferenceProblem(ref: unknown): string | undefined {
+  if (typeof ref !== "object" || ref === null) return "it is not an object";
+  const { topicId, sequenceNumber } = ref as { topicId?: unknown; sequenceNumber?: unknown };
+  if (typeof topicId !== "string" || !/^0\.0\.[1-9]\d*$/.test(topicId)) return `topicId ${JSON.stringify(topicId)} is not 0.0.N`;
+  if (typeof sequenceNumber !== "number" || !Number.isSafeInteger(sequenceNumber) || sequenceNumber < 1) {
+    return `sequenceNumber ${JSON.stringify(sequenceNumber)} is not a positive integer`;
+  }
+  return undefined;
+}
+
 /** The anchor note for an older document that was issued without an HCS reference. */
 export const NO_HCS_REFERENCE_NOTE = "This attestation has no HCS reference, so there is no topic and sequence to read.";
 
@@ -984,6 +995,18 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         [],
       ),
     );
+  } else if (hcsReferenceProblem(att.hcsReference)) {
+    // The reference is not covered by the signature, so its shape is checked here: a
+    // malformed one is a failure of the document, never a read problem.
+    steps.push(
+      step(
+        "anchor",
+        "Anchor",
+        "fail",
+        `The document's HCS reference is malformed: ${hcsReferenceProblem(att.hcsReference)}, so it does not name an anchored message.`,
+        [],
+      ),
+    );
   } else if (!ensTopicId) {
     // A topic record that is present but not hedera:testnet:0.0.N is a failure; only a
     // missing record is a note, and then the anchor cannot be compared.
@@ -1043,17 +1066,18 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         );
       }
     } catch (err) {
-      // No message at that topic and sequence (404) is a failure of the document. Any other
-      // error is the mirror node not answering: the anchor is unchecked, not wrong.
+      // The mirror node not answering (network error, 429, 5xx) leaves the anchor unchecked.
+      // Any other 4xx (no message at that topic and sequence, a rejected id) is a failure.
       const message = String((err as Error)?.message ?? err).split("\n")[0];
-      const missing = /^mirror node 404\b/.test(message);
+      const status = Number(/^mirror node (\d{3})\b/.exec(message)?.[1] ?? NaN);
+      const missing = status >= 400 && status < 500 && status !== 429;
       steps.push(
         step(
           "anchor",
           "Anchor",
           missing ? "fail" : "skipped",
           missing
-            ? `Topic ${att.hcsReference.topicId} has no message at sequence ${att.hcsReference.sequenceNumber} on ${PUBLIC_HOSTS.mirror}, so the anchor the document names does not exist.`
+            ? `${PUBLIC_HOSTS.mirror} answered ${status} for topic ${att.hcsReference.topicId} sequence ${att.hcsReference.sequenceNumber}, so the anchor the document names does not exist.`
             : `Could not read topic ${att.hcsReference.topicId} sequence ${att.hcsReference.sequenceNumber} from ${PUBLIC_HOSTS.mirror} (${message.slice(0, 200)}), so the anchor was not checked.`,
           [PUBLIC_HOSTS.mirror],
         ),

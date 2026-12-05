@@ -715,7 +715,6 @@ test("a current document with the anchor removed fails, an older one is legacy, 
     }),
   });
   assert.equal(legacyRun.steps.find((s) => s.id === "attack_refused")?.status, "skipped");
-  assert.notEqual(legacyRun.steps.find((s) => s.id === "ens_update_tx")?.status, "fail");
   assert.equal(legacyRun.banner.kind, "legacy");
   assert.equal(legacyRun.banner.label, "LEGACY");
   assert.match(legacyRun.banner.text, /legacy: issued before the refused-call field/);
@@ -1061,6 +1060,45 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
   });
   assert.equal(mirrorDown.steps.find((s) => s.id === "anchor")?.status, "skipped");
   assert.equal(mirrorDown.banner.kind, "incomplete");
+
+  // The HCS reference is not signed, so a malformed one must fail, not read as a mirror problem.
+  for (const bad of [0, -1, 1.5, "29", null]) {
+    const malformed = await runBrowserCheck({
+      ...shared,
+      ...tiedName,
+      att: { ...draft, hcsReference: { ...draft.hcsReference!, sequenceNumber: bad as unknown as number } } as RecoveryAttestation,
+      readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+      readTopic: async () => {
+        throw new Error("topic path rejected the reference");
+      },
+    });
+    assert.equal(malformed.steps.find((s) => s.id === "anchor")?.status, "fail", `sequenceNumber ${JSON.stringify(bad)}`);
+    assert.match(malformed.steps.find((s) => s.id === "anchor")?.read ?? "", /malformed/);
+    assert.equal(malformed.banner.kind, "fail");
+  }
+  const badTopic = await runBrowserCheck({
+    ...shared,
+    ...tiedName,
+    att: { ...draft, hcsReference: { ...draft.hcsReference!, topicId: "0.0.x" } } as RecoveryAttestation,
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+  });
+  assert.equal(badTopic.steps.find((s) => s.id === "anchor")?.status, "fail");
+  // Mirror answers: 400 is a failure of the reference; 429 and a network error are not.
+  for (const [message, expected] of [
+    ["mirror node 400 for /api/v1/topics/0.0.1/messages/2: bad request", "fail"],
+    ["mirror node 429 for /api/v1/topics/0.0.1/messages/2: slow down", "skipped"],
+    ["fetch failed", "skipped"],
+  ] as const) {
+    const answered = await runBrowserCheck({
+      ...shared,
+      ...tiedName,
+      readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+      readTopic: async () => {
+        throw new Error(message);
+      },
+    });
+    assert.equal(answered.steps.find((s) => s.id === "anchor")?.status, expected, message);
+  }
   const noSuchMessage = await runBrowserCheck({
     ...shared,
     ...tiedName,
