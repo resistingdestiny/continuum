@@ -11,7 +11,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | ENS identity | Kimi 3 | running since 09:43Z | none: Sepolia ETH received 09:48Z, ENS keys funded 0.1 each | ws/identity |
 | x402 payments + ledger + purchase | Kimi 4 | running since 09:43Z | | ws/payments |
 | Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
-| Frontend + deploy | Kimi 6 | in progress: all pages live, build passes | waiting on API integration (ledger, demo endpoint) | ws/web |
+| Frontend + deploy | Kimi 6 | in progress: all pages live, build passes; live in-browser ENS resolution (viem) added; Playwright demo recorder works | none | ws/web |
 | DeFi execution | Kimi 7 | running since 09:43Z | | ws/defi |
 | Independent security review | Kimi 8 | running since 09:43Z | | ws/review |
 
