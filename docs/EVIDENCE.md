@@ -41,6 +41,13 @@ Sourcify status (Hedera testnet, chain 296) for every deployment file:
 | ENS name (Continuum) | `continuum-security.eth` | [app.ens.domains](https://app.ens.domains/continuum-security.eth?chain=sepolia), [Etherscan](https://sepolia.etherscan.io/enslookup-search?search=continuum-security.eth) |
 | ENS name (Atlas) | `atlas.continuum-security.eth` | [app.ens.domains](https://app.ens.domains/atlas.continuum-security.eth?chain=sepolia), [Etherscan](https://sepolia.etherscan.io/enslookup-search?search=atlas.continuum-security.eth) |
 
+Continuum's ENS controller gave up its parent powers over existing subnames such as `atlas`
+(2026-12-05): every root role on the subregistry `0xBB68d7F2041CC9bAA105ad693B0D98FC281c9fC4` except
+registering new names ([tx](https://sepolia.etherscan.io/tx/0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d)),
+and the right to replace `continuum-security.eth`'s subregistry in the `.eth` registry
+([tx](https://sepolia.etherscan.io/tx/0x76fffc82a423e957b4d1908faf8337718e46765717151bb07626110d11a0bdad)).
+Check with `roles(0, 0x7e65bE9732cb6623ebb832767c5F363486c63E9c)` on the subregistry.
+
 ### ERC-8004 agents (Hedera testnet registry)
 
 IdentityRegistry: `0x8004A818BFB912233c491871b3d84c89A494BD9e` = Hedera contract `0.0.7919997` ([HashScan](https://hashscan.io/testnet/contract/0.0.7919997))
