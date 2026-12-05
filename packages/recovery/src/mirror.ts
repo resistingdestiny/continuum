@@ -197,50 +197,66 @@ export async function getAccountId(idOrEvm: string, opts: { mirror?: MirrorClien
 }
 
 export interface BalanceSnapshot {
-  /** Balance in tinybars. */
+  /** Balance in tinybars right after the bound, with the in-window transfers applied. */
   balance: bigint;
-  /** Consensus time of the snapshot the mirror returned. */
+  /** Effective time of the returned balance: the bound itself once transfers were applied. */
   timestamp: string;
+  /** The underlying balance snapshot's own consensus time (at or before the bound). */
+  snapshotTimestamp?: string;
+  /** HBAR transfers between the snapshot and the bound that were summed into the balance. */
+  transfersApplied?: number;
 }
 
 /**
- * HBAR balance of an account at a consensus-time lower bound, from the mirror node's
- * balance snapshots. The query is windowed by the account's next balance movement after
- * the bound (or now, if none): the first snapshot at or after the bound inside that
- * window reflects the balance right at the bound, while anything later could have moved.
- * The response's own timestamp says which snapshot was actually used.
+ * HBAR balance of an account right after a consensus-time bound. The mirror's balance
+ * snapshots are periodic, so a snapshot in (bound, next movement) usually does not exist;
+ * instead take the latest snapshot AT OR BEFORE the bound (the mirror returns the latest
+ * match in the window, not the first), then replay the account's own successful HBAR
+ * transfers in (snapshot, bound] from /api/v1/transactions. The vault pays no fees, so a
+ * failed transaction never moves its balance and is not summed.
  */
 export async function getBalanceSnapshot(
   idOrEvm: string,
-  timestampGte: string,
+  timestamp: string,
   opts: { mirror?: MirrorClient } = {},
 ): Promise<BalanceSnapshot> {
   const accountId = await getAccountId(idOrEvm, opts);
-  const later = await getAccountTransfers(accountId, { timestampGt: timestampGte, mirror: opts.mirror });
-  const nextMovement = later[0]?.consensusTimestamp;
-  const upper = nextMovement ?? `${Math.floor(Date.now() / 1000)}.999999999`;
-  const res = await mirrorGet<{ timestamp: string; balances: { account: string; balance: number | string }[] }>(
+  const res = await mirrorGet<{ timestamp: string | null; balances: { account: string; balance: number | string }[] }>(
     `/api/v1/balances?account.id=${encodeURIComponent(accountId)}` +
-      `&timestamp=${encodeURIComponent(`gte:${timestampGte}`)}&timestamp=${encodeURIComponent(`lt:${upper}`)}`,
+      `&timestamp=${encodeURIComponent(`lte:${timestamp}`)}`,
     opts,
   );
   const row = res.balances.find((b) => b.account === accountId);
-  if (!row) throw new Error(`mirror returned no balance row for ${accountId} at ${res.timestamp}`);
-  return { balance: BigInt(row.balance), timestamp: res.timestamp };
+  if (!row || !res.timestamp) throw new Error(`mirror returned no balance row for ${accountId} at or before ${timestamp}`);
+  const transfers = await getAccountTransfers(accountId, {
+    timestampGt: res.timestamp,
+    timestampLte: timestamp,
+    mirror: opts.mirror,
+  });
+  let balance = BigInt(row.balance);
+  let applied = 0;
+  for (const t of transfers) {
+    if (t.result !== "SUCCESS") continue;
+    balance += t.amount;
+    applied++;
+  }
+  return { balance, timestamp, snapshotTimestamp: res.timestamp, transfersApplied: applied };
 }
 
 /**
  * HBAR transfers that touched an account, newest last. `timestampLt` is exclusive
- * (consensus timestamp strictly before the bound), `timestampGt` is exclusive in the
- * other direction (strictly after the bound). Amounts are tinybars.
+ * (consensus timestamp strictly before the bound), `timestampLte` includes it,
+ * `timestampGt` is exclusive in the other direction (strictly after the bound).
+ * Amounts are tinybars.
  */
 export async function getAccountTransfers(
   accountId: string,
-  opts: { timestampLt?: string; timestampGt?: string; mirror?: MirrorClient } = {},
+  opts: { timestampLt?: string; timestampLte?: string; timestampGt?: string; mirror?: MirrorClient } = {},
 ): Promise<{ consensusTimestamp: string; amount: bigint; result: string }[]> {
   let path =
     `/api/v1/transactions?account.id=${encodeURIComponent(accountId)}&limit=100&order=asc` +
     (opts.timestampLt ? `&timestamp=lt:${opts.timestampLt}` : "") +
+    (opts.timestampLte ? `&timestamp=lte:${opts.timestampLte}` : "") +
     (opts.timestampGt ? `&timestamp=gt:${opts.timestampGt}` : "");
   const out: { consensusTimestamp: string; amount: bigint; result: string }[] = [];
   while (path) {

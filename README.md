@@ -171,7 +171,8 @@ the vault, the transactions and ENS on Hedera testnet and Sepolia. The guardian 
 comes from the `continuum.guardian` text record on `atlas.continuum-security.eth` (Sepolia);
 the script prints where it came from. A check that cannot run is printed as `SKIP`, never
 `PASS`. Exit codes: `0` for a current document that passed, `3` for a consistent legacy
-document (a legacy document is never a pass), `1` for any failure.
+document (a legacy document is never a pass), `4` for a current document whose only
+non-pass checks are skips, `1` for any failure.
 
 ```bash
 # another published attestation
