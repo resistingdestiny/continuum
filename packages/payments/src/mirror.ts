@@ -175,6 +175,38 @@ export async function accountTransactionsAll(
   return { transactions, truncated: true, pages };
 }
 
+const HISTORY_CACHE_MS = 60_000;
+const historyCache = new Map<string, { at: number; value: AccountHistory }>();
+const historyInflight = new Map<string, Promise<AccountHistory>>();
+
+/**
+ * Cached account history. A failed read is not stored. Expenses and incoming
+ * credits share one walk per account and window.
+ */
+export async function loadAccountHistory(
+  accountId: string,
+  opts: { fromTimestamp?: string; pageSize?: number; maxPages?: number } = {},
+): Promise<AccountHistory> {
+  const key = `${accountId}|${opts.fromTimestamp ?? ""}|${opts.pageSize ?? ""}|${opts.maxPages ?? ""}`;
+  const hit = historyCache.get(key);
+  if (hit && Date.now() - hit.at < HISTORY_CACHE_MS) return hit.value;
+  const pending = historyInflight.get(key);
+  if (pending) return pending;
+  const job = accountTransactionsAll(accountId, opts).then(
+    (value) => {
+      historyCache.set(key, { at: Date.now(), value });
+      historyInflight.delete(key);
+      return value;
+    },
+    (err: unknown) => {
+      historyInflight.delete(key);
+      throw err;
+    },
+  );
+  historyInflight.set(key, job);
+  return job;
+}
+
 /** Transactions at an exact consensus timestamp (used to find an account's creation record). */
 export async function transactionsAtTimestamp(consensusTimestamp: string): Promise<MirrorTransaction[]> {
   const base = env.mirrorNodeUrl().replace(/\/+$/, "");
