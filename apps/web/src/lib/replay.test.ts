@@ -183,11 +183,37 @@ test("a failed job stops only the step nothing continued after", () => {
     }),
     "stopped: Updating ENS records on atlas.continuum-security.eth",
   );
+  assert.equal(byStep["ens.update"]?.latest.status, "info");
   assert.notEqual(
     captionForStatus("ens.update", byStep["ens.update"].latest.status, byStep["ens.update"].latest.title, {
       stopped: true,
     }),
     STEP_CAPTIONS["ens.update"],
+  );
+
+  const closed = collapseTimeline([at("ens.update", "running", "Updating ENS records", 1)], "succeeded");
+  assert.equal(closed[0]?.stopped, false);
+  assert.equal(closed[0]?.latest.status, "success");
+});
+
+test("a step after the failure does not turn the cut-off row into a success", () => {
+  const timeline = [
+    at("exercise.permitted_payment", "running", "New executor performs a permitted payment (0.1 HBAR)", 1),
+    at("exercise.error", "error", "Recovery exercise failed: payment reverted", 2),
+    at("registry.sync", "warning", "Registry synced from the vault", 3),
+    at("job.failed", "error", "Job failed: payment reverted", 4),
+  ];
+  const rows = collapseTimeline(timeline, "failed");
+  const payment = rows.find((row) => row.step === "exercise.permitted_payment");
+  assert.equal(payment?.stopped, true);
+  assert.equal(payment?.latest.status, "info");
+  assert.equal(
+    captionForStatus("exercise.permitted_payment", payment!.latest.status, payment!.latest.title, { stopped: payment?.stopped }),
+    "stopped: New executor performs a permitted payment (0.1 HBAR)",
+  );
+  assert.notEqual(
+    captionForStatus("exercise.permitted_payment", payment!.latest.status, payment!.latest.title, { stopped: payment?.stopped }),
+    STEP_CAPTIONS["exercise.permitted_payment"],
   );
 });
 
@@ -212,4 +238,5 @@ test("a skipped check stays skipped on the timeline", () => {
   assert.equal(checkRowKind(row.checks[0]), "skip");
   assert.equal(checkRowKind(row.checks[1]), "pass");
   assert.equal(checkRowKind({ name: "old", passed: false, detail: "no" }), "fail");
+  assert.equal(checkRowKind({ name: "odd", passed: false, status: "pass", detail: "boolean wins" }), "fail");
 });
