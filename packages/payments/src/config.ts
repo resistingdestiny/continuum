@@ -53,10 +53,21 @@ export function loadGateConfig(): GateConfig {
   };
 }
 
-/** All builder-controlled Hedera account ids (any *_ACCOUNT_ID in .env). */
+/**
+ * All builder-controlled Hedera account ids: every *_ACCOUNT_ID in .env, the
+ * BUILDER_ACCOUNT_IDS comma list, and KNOWN_BUILDER_ACCOUNTS (accounts that
+ * funded the builder accounts; revenue from them or their descendants is demo,
+ * never external).
+ */
+export const KNOWN_BUILDER_ACCOUNTS: readonly string[] = ["0.0.10348741"];
+
 export function builderAccountIds(): Set<string> {
   loadEnv();
-  const ids = new Set<string>();
+  const ids = new Set<string>(KNOWN_BUILDER_ACCOUNTS);
+  for (const id of (process.env.BUILDER_ACCOUNT_IDS ?? "").split(",")) {
+    const v = id.trim();
+    if (/^\d+\.\d+\.\d+$/.test(v)) ids.add(v);
+  }
   for (const [k, v] of Object.entries(process.env)) {
     if (!k.endsWith("_ACCOUNT_ID") || !v) continue;
     const id = v.trim().split(/\s+/)[0];

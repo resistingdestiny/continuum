@@ -33,7 +33,7 @@ import {
   type GateConfig,
 } from "./config.ts";
 import { createFacilitatorClient, withTimeout } from "./facilitator.ts";
-import { counterpartyLabel, isExternalCounterparty } from "./ledger.ts";
+import { classifyCounterparty } from "./classify.ts";
 import { waitForTransaction } from "./mirror.ts";
 
 export type GatedService = Exclude<ServiceType, "external_input">;
@@ -186,8 +186,9 @@ export class X402PaymentGate {
       txUrl: hashscanTxUrl(txId),
       settlementStatus: "pending",
       timestamp: nowIso(),
-      externalCounterparty: inspectedPayer ? isExternalCounterparty(inspectedPayer) : false,
-      counterpartyLabel: inspectedPayer ? counterpartyLabel(inspectedPayer) : undefined,
+      // Fail closed: unclassified is never counted as external revenue.
+      externalCounterparty: false,
+      counterpartyLabel: "unclassified",
       memo: `x402 ${service}`,
     };
     if (!store.insertOnce("payment", txId, pendingRecord)) {
@@ -255,11 +256,15 @@ export class X402PaymentGate {
       });
     }
 
+    // Classify the payer before writing the final record: builder-controlled
+    // accounts (env, marked, or builder-funded by provenance) are demo revenue.
+    const classification = payer ? await classifyCounterparty(payer) : { external: false, reason: "unverified: no payer in settlement" };
+
     const payment: PaymentRecord = {
       ...pendingRecord,
       customerAccount: payer ?? "unknown",
-      externalCounterparty: payer ? isExternalCounterparty(payer) : false,
-      counterpartyLabel: payer ? counterpartyLabel(payer) : undefined,
+      externalCounterparty: classification.external,
+      counterpartyLabel: classification.reason,
       transactionId: settledTxId,
       txUrl: hashscanTxUrl(settledTxId),
       settlementStatus: "settled",

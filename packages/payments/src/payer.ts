@@ -15,7 +15,7 @@ import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
 import { hashscanTxUrl, nowIso, type PaidFetch, type PaymentRecord } from "@continuum/shared";
 import { EXACT_SCHEME, HBAR_ASSET, HBAR_DECIMALS, HEDERA_NETWORK, X402_VERSION } from "./config.ts";
-import { counterpartyLabel, isExternalCounterparty } from "./ledger.ts";
+import { classifyCounterparty } from "./classify.ts";
 
 export interface PaidFetchOptions {
   /** Payer Hedera account id, 0.0.x form. */
@@ -117,6 +117,7 @@ export function createPaidFetch(opts: PaidFetchOptions): PaidFetch {
       return { response };
     }
 
+    const counterparty = await classifyCounterparty(requirement.payTo);
     const payment: PaymentRecord = {
       paymentId: settle.transaction,
       customerAccount: opts.accountId,
@@ -131,8 +132,8 @@ export function createPaidFetch(opts: PaidFetchOptions): PaidFetch {
       txUrl: hashscanTxUrl(settle.transaction),
       settlementStatus: "settled",
       timestamp: nowIso(),
-      externalCounterparty: isExternalCounterparty(requirement.payTo),
-      counterpartyLabel: counterpartyLabel(requirement.payTo),
+      externalCounterparty: counterparty.external,
+      counterpartyLabel: counterparty.reason,
       memo: `x402 payment for ${url}`,
     };
     return { response, payment };
