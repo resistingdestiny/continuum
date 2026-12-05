@@ -64,11 +64,24 @@ app.post("/api/assessments", paymentGate("security_assessment"), (req, res) => {
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
 
-app.post("/api/recovery-exercises", paymentGate("recovery_exercise"), (req, res) => {
+const EXERCISE_COOLDOWN_MS = Number(env.opt("EXERCISE_COOLDOWN_MS") ?? 3 * 60_000);
+/** Runs BEFORE the payment gate, so a refused request is never charged. */
+const exercisePrecheck: express.RequestHandler = (req, res, next) => {
   const agentId = String(req.body?.agentId ?? "");
   const agent = store.get<{ exerciseEligible?: boolean }>("agent", agentId);
   if (!agent) return res.status(400).json({ error: "agentId must be a registered agent" });
   if (!agent.exerciseEligible) return res.status(403).json({ error: "recovery exercises only run on agents registered as isolated test environments" });
+  const recent = store.list<Job>("job", { agentId, limit: 10 }).filter((j) => j.kind === "recovery_exercise");
+  const active = recent.find((j) => j.status === "queued" || j.status === "running");
+  if (active) return res.status(409).json({ error: "an exercise is already running for this agent", jobId: active.jobId });
+  const last = recent[0];
+  const wait = last ? Date.parse(last.createdAt) + EXERCISE_COOLDOWN_MS - Date.now() : 0;
+  if (wait > 0) return res.status(429).json({ error: `cooling down, retry in ${Math.ceil(wait / 1000)}s`, retryAfterSeconds: Math.ceil(wait / 1000) });
+  next();
+};
+
+app.post("/api/recovery-exercises", exercisePrecheck, paymentGate("recovery_exercise"), (req, res) => {
+  const agentId = String(req.body?.agentId ?? "");
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
@@ -91,7 +104,10 @@ app.get("/api/attestations/:id", (req, res) => {
   if (!a) return res.status(404).json({ error: "unknown attestation" });
   res.json(a);
 });
-app.get("/api/attestations/:id/verify", paymentGate("attestation_verification"), async (req, res, next) => {
+app.get("/api/attestations/:id/verify", (req, res, next) => {
+  if (!store.get("attestation", req.params.id)) return res.status(404).json({ error: "unknown attestation" });
+  next();
+}, paymentGate("attestation_verification"), async (req, res, next) => {
   try {
     const { verifyAttestationById } = await import("./verify.ts");
     res.json(await verifyAttestationById(req.params.id));
@@ -118,7 +134,7 @@ app.get("/api/events", (_req, res) => {
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const msg = err instanceof Error ? err.message : String(err);
   console.error("[api] error:", msg);
-  res.status(500).json({ error: msg });
+  res.status(500).json({ error: "internal error" });
 });
 
 const port = env.apiPort();
