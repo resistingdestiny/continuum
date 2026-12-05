@@ -12,6 +12,9 @@ import { SeparationMap } from "@/components/separation-map";
 import { formatHbar } from "@/lib/format";
 import { COMPARISON_ROWS } from "@/lib/comparison";
 import { formatDuration } from "@/lib/judge-links";
+import { HirePipeline } from "@/components/diagrams/hire-pipeline";
+import { PermissionMatrix } from "@/components/diagrams/permission-matrix";
+import { RecoveryAnatomy } from "@/components/diagrams/recovery-anatomy";
 
 const CONTINUUM_TEXT_KEYS = [
   ENS_KEYS.description,
@@ -164,6 +167,9 @@ export default function LandingPage() {
         </div>
       </section>
 
+      <HirePipeline />
+      <RecoveryAnatomy />
+
       <section>
         <div className="mb-3">
           <h2 className="text-xl font-semibold tracking-tight text-ink">One hot key vs. behind Continuum</h2>
@@ -188,6 +194,8 @@ export default function LandingPage() {
           </div>
         </div>
       </section>
+
+      <PermissionMatrix />
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {steps.map((s, i) => (
