@@ -8,6 +8,33 @@ importers:
 
   .:
     devDependencies:
+      '@continuum/contracts':
+        specifier: workspace:*
+        version: link:packages/contracts
+      '@continuum/customer-agent':
+        specifier: workspace:*
+        version: link:packages/customer-agent
+      '@continuum/defi':
+        specifier: workspace:*
+        version: link:packages/defi
+      '@continuum/identity':
+        specifier: workspace:*
+        version: link:packages/identity
+      '@continuum/payments':
+        specifier: workspace:*
+        version: link:packages/payments
+      '@continuum/pq-identity':
+        specifier: workspace:*
+        version: link:packages/pq-identity
+      '@continuum/recovery':
+        specifier: workspace:*
+        version: link:packages/recovery
+      '@continuum/security-agent':
+        specifier: workspace:*
+        version: link:packages/security-agent
+      '@continuum/shared':
+        specifier: workspace:*
+        version: link:packages/shared
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.7
@@ -74,7 +101,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       viem:
         specifier: ^2.35
-        version: 2.58.10(typescript@5.9.3)(zod@3.25.76)
+        version: 2.58.10(typescript@5.9.3)(zod@4.6.7)
     devDependencies:
       '@tailwindcss/postcss':
         specifier: ^4.1.13

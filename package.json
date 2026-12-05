@@ -5,7 +5,9 @@
   "description": "Continuum: the security layer for the autonomous agent economy",
   "type": "module",
   "packageManager": "pnpm@9.15.0",
-  "engines": { "node": ">=22.12" },
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "typecheck": "pnpm -r --if-present typecheck",
     "dev:api": "pnpm --filter @continuum/api dev",
@@ -15,6 +17,15 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "@continuum/shared": "workspace:*",
+    "@continuum/payments": "workspace:*",
+    "@continuum/identity": "workspace:*",
+    "@continuum/customer-agent": "workspace:*",
+    "@continuum/recovery": "workspace:*",
+    "@continuum/security-agent": "workspace:*",
+    "@continuum/contracts": "workspace:*",
+    "@continuum/defi": "workspace:*",
+    "@continuum/pq-identity": "workspace:*"
   }
 }
