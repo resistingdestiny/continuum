@@ -261,7 +261,17 @@ export const AttestationVerification = z.object({
   attestationId: z.string(),
   verifiedAt: IsoTime,
   valid: z.boolean(),
-  checks: z.array(z.object({ name: z.string(), passed: z.boolean(), detail: z.string() })),
+  /** Set for a document issued before the refused-call field: why it is not reported as passed. */
+  outcome: z.string().optional(),
+  checks: z.array(
+    z.object({
+      name: z.string(),
+      passed: z.boolean(),
+      /** "skip" means the check did not run; a skip never counts as a pass. */
+      status: z.enum(["pass", "fail", "skip"]).optional(),
+      detail: z.string(),
+    }),
+  ),
 });
 export type AttestationVerification = z.infer<typeof AttestationVerification>;
 
