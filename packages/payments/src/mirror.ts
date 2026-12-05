@@ -25,9 +25,14 @@ interface TransactionListPage {
   links?: { next?: string | null };
 }
 
-/** `0.0.x@1.2` -> `0.0.x-1-2` (mirror node URL form). */
+/** `0.0.x@s.n` -> `0.0.x-1-2` (mirror node URL form). */
 export function mirrorTxId(txId: string): string {
   return txId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+}
+
+/** The fee-payer account id out of either transaction id form (`@` or dash). */
+export function txPayerAccount(txId: string): string {
+  return txId.split("@")[0].split("-")[0];
 }
 
 async function getJson<T>(url: string): Promise<T> {
@@ -72,7 +77,7 @@ export async function networkFeesPaidBy(accountId: string, maxPages = 5): Promis
   for (let page = 0; page < maxPages && url; page++) {
     const body: TransactionListPage = await getJson<TransactionListPage>(url);
     for (const tx of body.transactions ?? []) {
-      const payer = tx.transaction_id?.split("@")[0];
+      const payer = txPayerAccount(tx.transaction_id ?? "");
       if (payer === accountId && typeof tx.charged_tx_fee === "number") {
         total += BigInt(tx.charged_tx_fee);
       }

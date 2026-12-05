@@ -15,7 +15,7 @@ import {
   type PaymentRecord,
 } from "@continuum/shared";
 import { builderAccountIds, HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
-import { getTransaction, networkFeesPaidBy, type MirrorTransaction } from "./mirror.ts";
+import { getTransaction, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
 
 export function isExternalCounterparty(accountId: string): boolean {
   return !builderAccountIds().has(accountId);
@@ -107,13 +107,25 @@ function checkTransfers(
     mismatches.push({ paymentId: p.paymentId, check, expected, actual });
   if (tx.result !== "SUCCESS") push("success", "SUCCESS", tx.result);
   if (p.asset === "HBAR" || p.asset === HBAR_ASSET) {
-    const transfers = tx.transfers ?? [];
-    const debit = transfers.find((t) => t.account === p.customerAccount && !t.is_approval);
-    const credit = transfers.find((t) => t.account === p.serviceProviderAccount && !t.is_approval);
-    if (!debit) push("payer debit", `-${p.amount} from ${p.customerAccount}`, "no transfer from payer");
-    else if (debit.amount !== -Number(p.amount)) push("payer debit", `-${p.amount}`, String(debit.amount));
-    if (!credit) push("payee credit", `+${p.amount} to ${p.serviceProviderAccount}`, "no transfer to payee");
-    else if (credit.amount !== Number(p.amount)) push("payee credit", `+${p.amount}`, String(credit.amount));
+    // The mirror node returns net per-account amounts. When an account is also
+    // the transaction's fee payer (local facilitator mode), its net includes
+    // the network fee; adjust the expectation instead of false-mismatching.
+    const feePayer = txPayerAccount(tx.transaction_id ?? "");
+    const fee = BigInt(tx.charged_tx_fee ?? 0);
+    const net = new Map<string, bigint>();
+    for (const t of tx.transfers ?? []) {
+      if (t.is_approval) continue;
+      net.set(t.account, (net.get(t.account) ?? 0n) + BigInt(t.amount));
+    }
+    const expect = (account: string, amount: bigint): bigint =>
+      amount - (account === feePayer ? fee : 0n);
+    const amount = BigInt(p.amount);
+    const payerNet = net.get(p.customerAccount);
+    const payeeNet = net.get(p.serviceProviderAccount);
+    if (payerNet === undefined) push("payer debit", `-${p.amount} from ${p.customerAccount}`, "no transfer from payer");
+    else if (payerNet !== expect(p.customerAccount, -amount)) push("payer debit", expect(p.customerAccount, -amount).toString(), payerNet.toString());
+    if (payeeNet === undefined) push("payee credit", `+${p.amount} to ${p.serviceProviderAccount}`, "no transfer to payee");
+    else if (payeeNet !== expect(p.serviceProviderAccount, amount)) push("payee credit", expect(p.serviceProviderAccount, amount).toString(), payeeNet.toString());
   } else {
     const transfers = (tx.token_transfers ?? []).filter((t) => t.token_id === p.asset && !t.is_approval);
     const debit = transfers.find((t) => t.account === p.customerAccount);

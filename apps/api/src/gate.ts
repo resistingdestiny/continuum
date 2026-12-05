@@ -4,15 +4,27 @@
  * verify, settle, confirm on the mirror node, then fulfil. The settled Hedera
  * transaction id becomes res.locals.paymentId and a revenue PaymentRecord.
  * Replay protection lives in the gate core (store.insertOnce on the tx id).
+ *
+ * `precheck` validates the request BEFORE any money moves: a request that the
+ * handler would reject (unknown agent, ineligible for exercises) is answered
+ * with a plain 4xx and never reaches a facilitator.
  */
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
 import { env, type ServiceType } from "@continuum/shared";
 import { getGate, type GatedService } from "@continuum/payments";
 
-export function paymentGate(service: ServiceType): RequestHandler {
+export function paymentGate(
+  service: ServiceType,
+  precheck?: (req: Request) => string | null,
+): RequestHandler {
   const gated = service as GatedService;
   return async (req, res, next) => {
     try {
+      const invalid = precheck?.(req);
+      if (invalid) {
+        res.status(400).json({ error: invalid });
+        return;
+      }
       const gate = getGate();
       const resourceUrl = `${env.publicApiBase()}${req.originalUrl}`;
       const signatureHeader = req.header("PAYMENT-SIGNATURE") ?? req.header("X-PAYMENT");

@@ -55,19 +55,24 @@ function createJob(kind: Job["kind"], agentId: string, paymentId?: string): Job 
   return job;
 }
 
-app.post("/api/assessments", paymentGate("security_assessment"), (req, res) => {
+app.post("/api/assessments", paymentGate("security_assessment", (req) => {
   const agentId = String(req.body?.agentId ?? "");
-  if (!agentId || !store.get("agent", agentId)) return res.status(400).json({ error: "agentId must be a registered agent" });
+  return agentId && store.get("agent", agentId) ? null : "agentId must be a registered agent";
+}), (req, res) => {
+  const agentId = String(req.body?.agentId ?? "");
   const job = createJob("security_assessment", agentId, res.locals.paymentId);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
 
-app.post("/api/recovery-exercises", paymentGate("recovery_exercise"), (req, res) => {
+app.post("/api/recovery-exercises", paymentGate("recovery_exercise", (req) => {
   const agentId = String(req.body?.agentId ?? "");
   const agent = store.get<{ exerciseEligible?: boolean }>("agent", agentId);
-  if (!agent) return res.status(400).json({ error: "agentId must be a registered agent" });
-  if (!agent.exerciseEligible) return res.status(403).json({ error: "recovery exercises only run on agents registered as isolated test environments" });
+  if (!agent) return "agentId must be a registered agent";
+  if (!agent.exerciseEligible) return "recovery exercises only run on agents registered as isolated test environments";
+  return null;
+}), (req, res) => {
+  const agentId = String(req.body?.agentId ?? "");
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
