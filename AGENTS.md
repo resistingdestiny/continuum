@@ -22,8 +22,8 @@ no simulated payment confirmations, no hard-coded results in anything the demo s
   contracts, one smoke script against testnet. No giant test suites, no `next build` loops.
 - Testnet HBAR is limited: keep each smoke run under ~5 HBAR unless your brief says otherwise.
 - Public repo: no personal names, no chat or brief references, no local machine paths in tracked files.
-- Commit early and often on your branch with clear messages. Push your branch when you finish
-  a working slice.
+- Commit messages: one short line, `area: what changed` in plain words (e.g. `contracts: limit checks`, `web: dashboard layout`, `payments: tests`). Never include review finding IDs, descriptions of weaknesses or attacks, key/account/tx details, or mentions of agents, briefs or chats. Keep committing often.
+- Push your branch when you finish a working slice.
 - Update `BUILD_STATUS.md` only in your own row (status / blocker / branch).
 
 ## Final report format (when you stop)
