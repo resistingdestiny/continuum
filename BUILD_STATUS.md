@@ -4,7 +4,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 
 | Component | Owner | Status | Blocker | Branch |
 |---|---|---|---|---|
-| Shared interfaces, root config, API wiring | lead (Claude) | done; API wiring continues at integration | | main |
+| Shared interfaces, root config, API wiring, go-live | lead (Claude) | live 10:30Z: full exercise runs end to end on the public URL (job_52fcde3eabc241fa, 69 s, all real txs); final vault 0xaa371836a5af0f049e32be72ddeb81a865610b4a; open: verifier DeFi outflows (recovery), web review fixes | none | main |
 | Hedera accounts + funding + HCS topic | lead | done 09:50Z: 7 ECDSA accounts (0.0.11743329-35), topic 0.0.11743343 | | main |
 | Vault contract + deploy + TS client | Kimi 1 | done: vault 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 funded 40 HBAR, smoke passed, 20 forge tests green | none | ws/contracts |
 | Security agent (LLM + policy + orchestration) | Kimi 2 | core done: assess/decide/policy/exercise; decide+policy verified against real vault; awaiting identity+payments deps for full e2e | ATLAS_ENS_NAME unset; @continuum/identity and @continuum/payments still stubs | ws/security-agent |
@@ -18,22 +18,22 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 
 ## Integration checklist (definition of done)
 
-- [ ] External agent discovers Continuum via ENS
-- [ ] Genuine paid x402 request succeeds (Hedera testnet)
-- [ ] Continuum autonomously buys an operating input
-- [ ] Controlled compromise of Atlas executor
-- [ ] Continuum decides (LLM + policy) how to respond
-- [ ] Old executor revoked; old key's attempt rejected on chain
-- [ ] Replacement executor performs a permitted payment
-- [ ] Treasury reconciles (independent verifier)
-- [ ] Same ENS name resolves to new executor
-- [ ] Attestation published to HCS and independently verifiable
-- [ ] Revenue and costs reconcile with real transactions
-- [ ] Public URL live
+- [x] External agent discovers Continuum via ENS (customer.discover resolves continuum-security.eth live)
+- [x] Genuine paid x402 request succeeds (Hedera testnet)
+- [x] Continuum autonomously buys an operating input (HBAR-USD snapshot from an outside x402 seller)
+- [x] Controlled compromise of Atlas executor
+- [x] Continuum decides (LLM + policy) how to respond
+- [x] Old executor revoked; old key's attempt rejected on chain
+- [x] Replacement executor performs a permitted payment
+- [ ] Treasury reconciles (independent verifier): fails by the DeFi swap amount until the verifier counts DefiAction outflows (in progress)
+- [x] Same ENS name resolves to new executor
+- [ ] Attestation published to HCS and independently verifiable: published; passes once reconciliation is fixed
+- [ ] Revenue and costs reconcile with real transactions: demo revenue and expenses recorded; external revenue needs outside teams
+- [x] Public URL live
 
 ## Go-live plan (lead)
 
 - Public URL: https://continuum.benedictaltier.com (tunnel up; web 127.0.0.1:3795, API 127.0.0.1:8795 on the host).
 - Test vault on the box: 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 (smoke tests rotate its executor; keys live only in the box keystore).
-- At go-live the host deploys a FRESH vault (ContinuumVaultDefi if ready) with its own Atlas keystore, and the
-  identity scripts repoint Atlas's ENS records to it. Never share one vault between two keystores.
+- DONE 10:22Z: the host deployed the final ContinuumVaultDefi 0xaa371836a5af0f049e32be72ddeb81a865610b4a with its own Atlas keystore,
+  and Atlas's ENS records point at it. Box agents keep the test vault. Never share one vault between two keystores.

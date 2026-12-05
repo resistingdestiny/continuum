@@ -1,8 +1,8 @@
 /**
  * Revenue/cost ledger. Payments are stored as PaymentRecord docs keyed by their
- * Hedera transaction id (insertOnce gives replay protection). Revenue from a
- * builder-controlled account (any *_ACCOUNT_ID in .env, e.g. the demo customer)
- * is labelled demo revenue; anything else is external.
+ * Hedera transaction id (insertOnce gives replay protection). Whether revenue
+ * counts as external is decided by classifyCounterparty() (see classify.ts),
+ * which fails closed: anything unverified is demo, never external.
  */
 import {
   env,
@@ -14,16 +14,9 @@ import {
   type LedgerSummary,
   type PaymentRecord,
 } from "@continuum/shared";
-import { builderAccountIds, HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
+import { HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
+import { classifyCounterparty } from "./classify.ts";
 import { getTransaction, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
-
-export function isExternalCounterparty(accountId: string): boolean {
-  return !builderAccountIds().has(accountId);
-}
-
-export function counterpartyLabel(accountId: string): string {
-  return isExternalCounterparty(accountId) ? "external" : "demo (builder-controlled account)";
-}
 
 export const ledger: Ledger = {
   async record(p: PaymentRecord): Promise<void> {
@@ -53,8 +46,37 @@ async function ownNetworkFeesTinybars(): Promise<bigint> {
   return total;
 }
 
+/**
+ * Re-classify revenue entries currently marked external, so a late
+ * markBuilderAccount (or a corrected provenance read) moves them back to demo.
+ * Classification results are cached in the store, so this is cheap after the
+ * first pass; a record that flips is updated in place.
+ */
+async function recheckExternalRevenue(entries: PaymentRecord[]): Promise<PaymentRecord[]> {
+  const out: PaymentRecord[] = [];
+  for (const p of entries) {
+    if (p.direction !== "revenue" || !p.externalCounterparty) {
+      out.push(p);
+      continue;
+    }
+    const cls = await classifyCounterparty(p.customerAccount);
+    if (cls.external) {
+      out.push(p);
+      continue;
+    }
+    const corrected: PaymentRecord = {
+      ...p,
+      externalCounterparty: false,
+      counterpartyLabel: `reclassified: ${cls.reason}`,
+    };
+    store.put("payment", p.paymentId, corrected);
+    out.push(corrected);
+  }
+  return out;
+}
+
 export async function ledgerSummary(): Promise<LedgerSummary> {
-  const entries = await ledger.list();
+  const entries = await recheckExternalRevenue(await ledger.list());
   let networkFees = 0n;
   let feesNote: string | undefined;
   try {

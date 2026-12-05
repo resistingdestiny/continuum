@@ -1,9 +1,19 @@
 /** Job runner: dispatches to @continuum/security-agent. Lead wires the real agent at integration. */
 import { store, nowIso, type Job, type TimelineEvent } from "@continuum/shared";
 
+/** Deep-sanitizes strings in event data (secrets, local paths) before they reach the public store. */
+function scrub(v: unknown): unknown {
+  if (typeof v === "string") return sanitize(v);
+  if (Array.isArray(v)) return v.map(scrub);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x)]));
+  return v;
+}
+
 export function emitter(jobId: string) {
   return (e: Omit<TimelineEvent, "at"> & { at?: string }) => {
-    const ev: TimelineEvent = { ...e, at: e.at ?? nowIso() };
+    // Public timeline: one human line per step. Library error dumps (multi-line) are cut to their first line.
+    const firstLine = sanitize(String(e.title ?? "")).split("\n")[0].trim().slice(0, 240);
+    const ev: TimelineEvent = { ...e, title: firstLine, data: e.data ? (scrub(e.data) as TimelineEvent["data"]) : e.data, at: e.at ?? nowIso() };
     store.update<Job>("job", jobId, (j) => ({ ...j, timeline: [...j.timeline, ev], updatedAt: nowIso() }));
     store.put("event", `${jobId}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`, { ...ev, jobId });
   };
@@ -36,7 +46,7 @@ export async function runJob(jobId: string): Promise<void> {
       store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: r, updatedAt: nowIso() }));
     }
   } catch (e) {
-    const msg = sanitize(e instanceof Error ? e.message : String(e));
+    const msg = sanitize(e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 240);
     emit({ step: "job.failed", title: `Job failed: ${msg}`, status: "error" });
     store.update<Job>("job", jobId, (j) => ({ ...j, status: "failed", error: msg, updatedAt: nowIso() }));
   }

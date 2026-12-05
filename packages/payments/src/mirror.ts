@@ -15,6 +15,7 @@ export interface MirrorTransaction {
   transaction_id: string; // 0.0.x@seconds.nanos
   result: string; // "SUCCESS" etc
   name?: string;
+  nonce?: number;
   consensus_timestamp?: string;
   charged_tx_fee?: number;
   transfers?: MirrorTransfer[];
@@ -43,14 +44,59 @@ async function getJson<T>(url: string): Promise<T> {
 
 /** One transaction by id, or undefined when the mirror node does not know it (yet). */
 export async function getTransaction(txId: string): Promise<MirrorTransaction | undefined> {
+  const all = await getTransactionBatch(txId);
+  return all[0];
+}
+
+/** All nonces (parent + children) of a transaction id. */
+export async function getTransactionBatch(txId: string): Promise<MirrorTransaction[]> {
   const base = env.mirrorNodeUrl().replace(/\/+$/, "");
   const res = await fetch(`${base}/api/v1/transactions/${mirrorTxId(txId)}`, {
     signal: AbortSignal.timeout(15_000),
   });
-  if (res.status === 404) return undefined;
+  if (res.status === 404) return [];
   if (!res.ok) throw new Error(`mirror node ${res.status} for transaction ${txId}`);
   const body = (await res.json()) as TransactionListPage;
-  return body.transactions?.[0];
+  return body.transactions ?? [];
+}
+
+export interface MirrorAccount {
+  account: string;
+  evm_address?: string;
+  alias?: string;
+  created_timestamp?: string;
+  balance?: { balance: number };
+}
+
+/** Account info by id, alias or EVM address; undefined when unknown. */
+export async function getAccount(idOrAddress: string): Promise<MirrorAccount | undefined> {
+  const base = env.mirrorNodeUrl().replace(/\/+$/, "");
+  const res = await fetch(`${base}/api/v1/accounts/${encodeURIComponent(idOrAddress)}`, {
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status === 404) return undefined;
+  if (!res.ok) throw new Error(`mirror node ${res.status} for account ${idOrAddress}`);
+  return (await res.json()) as MirrorAccount;
+}
+
+/** Transactions touching an account, oldest first (bounded). */
+export async function accountTransactions(
+  accountId: string,
+  opts: { order?: "asc" | "desc"; limit?: number } = {},
+): Promise<MirrorTransaction[]> {
+  const base = env.mirrorNodeUrl().replace(/\/+$/, "");
+  const url = `${base}/api/v1/transactions?account.id=${encodeURIComponent(accountId)}&order=${opts.order ?? "asc"}&limit=${opts.limit ?? 10}`;
+  const body = await getJson<TransactionListPage>(url);
+  return body.transactions ?? [];
+}
+
+/** Transactions at an exact consensus timestamp (used to find an account's creation record). */
+export async function transactionsAtTimestamp(consensusTimestamp: string): Promise<MirrorTransaction[]> {
+  const base = env.mirrorNodeUrl().replace(/\/+$/, "");
+  const body = await getJson<TransactionListPage>(
+    `${base}/api/v1/transactions?timestamp=${encodeURIComponent(consensusTimestamp)}`,
+  );
+  return body.transactions ?? [];
 }
 
 /** Poll until the transaction reaches consensus on the mirror node (or timeout). */
