@@ -10,7 +10,8 @@ import { HashValue, StatusBadge } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
 import { JobStepper } from "@/components/timeline";
 import { formatClock, formatHbar, formatTime } from "@/lib/format";
-import { latestPassingRun } from "@/lib/replay";
+import { latestPassingRun } from "@/lib/judge-links";
+import { isBudgetUsedUp } from "@/lib/replay";
 import { posturesFromJob } from "@/lib/timeline";
 import type { AgentIdentity, Job, SecurityPosture } from "@continuum/shared";
 
@@ -238,6 +239,7 @@ function formatWait(seconds: number): string {
 export default function DashboardPage() {
   const agents = usePoll(api.agents, 3000);
   const jobs = usePoll(api.jobs, 2500);
+  const attestations = usePoll(api.attestations, 5000);
   const [exerciseJobId, setExerciseJobId] = useState<string | null>(null);
   const [exerciseError, setExerciseError] = useState<string | null>(null);
   const [retryAfter, setRetryAfter] = useState<number | null>(null);
@@ -245,6 +247,7 @@ export default function DashboardPage() {
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [starting, setStarting] = useState(false);
+  const [budgetUsedUp, setBudgetUsedUp] = useState(false);
 
   const latestExercise = useMemo<Job | undefined>(() => {
     if (jobs.state !== "ready") return undefined;
@@ -256,6 +259,11 @@ export default function DashboardPage() {
     if (jobs.state !== "ready") return [];
     return jobs.data.filter((j) => j.kind === "security_assessment" && j.agentId.startsWith("account:"));
   }, [jobs]);
+
+  const replayInstead = useMemo(() => {
+    if (jobs.state !== "ready" || attestations.state !== "ready") return undefined;
+    return latestPassingRun(jobs.data, attestations.data);
+  }, [jobs, attestations]);
 
   const recentJobs = useMemo<Job[]>(() => {
     if (jobs.state !== "ready") return [];
@@ -276,6 +284,7 @@ export default function DashboardPage() {
     setStarting(true);
     setExerciseError(null);
     setRetryAfter(null);
+    setBudgetUsedUp(false);
     try {
       const firstAgent = agents.state === "ready" ? agents.data[0]?.agentId : undefined;
       const r = await runExercise(firstAgent);
@@ -288,6 +297,7 @@ export default function DashboardPage() {
         setRetryAfter(wait || null);
         if (wait > 0) setCooldownUntil(Date.now() + wait * 1000);
         if (typeof e.remainingRuns === "number") setRemaining(e.remainingRuns);
+        if (isBudgetUsedUp(e.status, e.message) || e.remainingRuns === 0) setBudgetUsedUp(true);
       }
     } finally {
       setStarting(false);
@@ -332,6 +342,16 @@ export default function DashboardPage() {
               : "The demo endpoint may not be available yet on the API, or it declined the request."}
           </p>
           <p className="mono mt-2 text-xs text-ink-3">{exerciseError}</p>
+          {budgetUsedUp && replayInstead && (
+            <p className="mt-3">
+              <Link href={`/replay/${replayInstead.jobId}`} className="font-medium text-accent hover:underline">
+                Watch a replay of the latest passing run instead
+              </Link>
+            </p>
+          )}
+          {budgetUsedUp && !replayInstead && jobs.state === "ready" && attestations.state === "ready" && (
+            <p className="mt-3 text-ink-3">No passing run is stored yet, so there is nothing to replay.</p>
+          )}
         </div>
       )}
 

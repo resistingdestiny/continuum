@@ -52,18 +52,6 @@ export function isBudgetUsedUp(status: number, message: string): boolean {
   return m.includes("budget") || m.includes("used up") || m.includes("no public runs");
 }
 
-/**
- * Latest recovery exercise that finished and passed.
- * Prefers a passed attestation result, then a succeeded job with no recorded failure.
- * Jobs are newest first, matching GET /api/jobs.
- */
-export function latestPassingRun(jobs: Job[]): Job | undefined {
-  const exercises = jobs.filter((j) => j.kind === "recovery_exercise");
-  const passed = exercises.find((j) => j.result?.attestationId && j.status === "succeeded");
-  if (passed) return passed;
-  return exercises.find((j) => j.status === "succeeded");
-}
-
 export function jobForAttestation(jobs: Job[], attestationId: string): Job | undefined {
   return jobs.find((j) => j.result?.attestationId === attestationId);
 }

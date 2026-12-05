@@ -6,7 +6,6 @@ import {
   delayUntilNext,
   isBudgetUsedUp,
   jobForAttestation,
-  latestPassingRun,
   relativeOffsets,
   visibleCount,
 } from "./replay.ts";
@@ -66,14 +65,12 @@ test("budget detection only matches a used-up daily cap, not a cooldown", () => 
   assert.equal(isBudgetUsedUp(502, "budget"), false);
 });
 
-test("latest passing run prefers a succeeded exercise with an attestation", () => {
+test("attestation lookup finds the job that recorded that id", () => {
   const jobs = [
     job({ jobId: "new-fail", status: "failed" }),
     job({ jobId: "pass", status: "succeeded", result: { attestationId: "att_1" } }),
     job({ jobId: "older", status: "succeeded", result: { attestationId: "att_0" } }),
   ];
-  assert.equal(latestPassingRun(jobs)?.jobId, "pass");
-  assert.equal(latestPassingRun([job({ jobId: "only-fail", status: "failed" })]), undefined);
   assert.equal(jobForAttestation(jobs, "att_0")?.jobId, "older");
   assert.equal(jobForAttestation(jobs, "att_missing"), undefined);
 });
