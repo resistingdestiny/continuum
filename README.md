@@ -28,7 +28,7 @@ counterparty can check before it transacts with them.
 |---|---|
 | Continuum's ENS name | [`continuum-security.eth`](https://sepolia.app.ens.domains/continuum-security.eth) (Sepolia, ENSv2) |
 | Protected demo agent | [`atlas.continuum-security.eth`](https://sepolia.app.ens.domains/atlas.continuum-security.eth) |
-| Atlas's vault (ContinuumVaultDefi) | [`0xaa371836a5af0f049e32be72ddeb81a865610b4a`](https://hashscan.io/testnet/contract/0xaa371836a5af0f049e32be72ddeb81a865610b4a) (Hedera testnet, [source verified on Sourcify](https://sourcify.dev/#/lookup/0xaa371836a5af0f049e32be72ddeb81a865610b4a)) |
+| Atlas's vault (ContinuumVaultDefi) | [`0xb0506ef4a755e37dbe77951530b8e633fb9de5f7`](https://hashscan.io/testnet/contract/0xb0506ef4a755e37dbe77951530b8e633fb9de5f7) (Hedera testnet, [source verified on Sourcify](https://sourcify.dev/#/lookup/0xb0506ef4a755e37dbe77951530b8e633fb9de5f7)). Its recovery authority is `0xCebb8CdDbBcc40298857DCf5f4dd24619eDc09b0`, a key held by an independent reviewer outside the team: Continuum and the team never hold it |
 | Attestation topic (HCS) | [`0.0.11743343`](https://hashscan.io/testnet/topic/0.0.11743343), published on ENS as `continuum.attestation-topic`; the signer is `continuum.attestation-signer` |
 | Continuum's business account | [`0.0.11743330`](https://hashscan.io/testnet/account/0.0.11743330) |
 | ERC-8004 identities | Sepolia (canonical registry `0x8004A818BFB912233c491871b3d84c89A494BD9e`): Continuum agent 11728, Atlas agent 11730, each linked from its ENS name with an ENSIP-25 `agent-registration` record. Hedera testnet registry: Continuum 330, Atlas 331 |
@@ -36,7 +36,9 @@ counterparty can check before it transacts with them.
 
 Every step of an exercise is a real transaction; the dashboard links each one. A full run (discovery,
 payment, compromise, decision, rotation, rejection of the old key, permitted payment, treasury step, ENS
-update, attestation) takes about 90 seconds. [docs/EVIDENCE.md](docs/EVIDENCE.md) is generated from live
+update, attestation) takes about 90 seconds. Attestations issued before 2026-12-05 19:30 UTC name the earlier vault
+`0xaa371836a5af0f049e32be72ddeb81a865610b4a`, whose funds moved to the current one; checked with Atlas's
+name, they show INCOMPLETE with "the name has since moved", because the name now points at the current vault. [docs/EVIDENCE.md](docs/EVIDENCE.md) is generated from live
 chain data and lists every contract, transaction and attestation.
 
 ## What the demo shows

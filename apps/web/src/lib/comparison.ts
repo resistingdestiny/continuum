@@ -46,7 +46,7 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
   {
     label: "Final control",
     hotKey: "whoever holds the key",
-    behind: "the owner's recovery key. Continuum's guardian can't move funds itself; any key it installs stays inside the allowlist and limits.",
+    behind: "the owner's recovery key, held off Continuum's machines. Continuum's guardian can't move funds itself; any key it installs stays inside the allowlist and limits.",
   },
 ];
 
