@@ -16,3 +16,4 @@ coverage/
 *.log
 .kimi/
 keystore/
+packages/defi/data/
