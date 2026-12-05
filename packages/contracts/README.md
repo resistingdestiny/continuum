@@ -25,6 +25,10 @@ plus a typed viem client and deploy/fund/smoke/state scripts.
   the attribution.
 - Revoked executors can never return: `rotateExecutor` rejects the zero address, the
   current executor, the guardian, the recovery authority, and any previously revoked key.
+- Guardian and recovery-authority changes are two-step. `setGuardian` and
+  `setRecoveryAuthority` only nominate; the nominee must call `acceptGuardian` or
+  `acceptRecoveryAuthority`. Passing the zero address cancels a pending nomination
+  and does not change the active role.
 
 ## Known limitation: fixed UTC day window
 

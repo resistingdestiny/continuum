@@ -230,6 +230,123 @@ contract ContinuumVaultTest is Test {
         assertEq(vault.dailyLimit(), DAILY);
     }
 
+    function test_SetGuardianIsTwoStep() public {
+        address nominee = makeAddr("newGuardian");
+        vm.prank(recovery);
+        vault.setGuardian(nominee);
+        // nomination does not hand over the role
+        assertEq(vault.guardian(), guardian);
+        assertEq(vault.pendingGuardian(), nominee);
+
+        // a stranger, the current guardian, and the recovery authority cannot accept
+        vm.prank(rando);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptGuardian();
+        vm.prank(guardian);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptGuardian();
+        vm.prank(recovery);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptGuardian();
+        assertEq(vault.guardian(), guardian);
+
+        vm.prank(nominee);
+        vault.acceptGuardian();
+        assertEq(vault.guardian(), nominee);
+        assertEq(vault.pendingGuardian(), address(0));
+
+        // the new guardian can freeze; the previous one cannot
+        vm.prank(nominee);
+        vault.freeze("new guardian");
+        assertTrue(vault.frozen());
+        vm.prank(guardian);
+        vm.expectRevert(IContinuumVault.NotGuardianOrRecovery.selector);
+        vault.freeze("old guardian");
+    }
+
+    function test_SetRecoveryAuthorityIsTwoStep() public {
+        address nominee = makeAddr("newRecovery");
+        vm.prank(recovery);
+        vault.setRecoveryAuthority(nominee);
+        assertEq(vault.recoveryAuthority(), recovery);
+        assertEq(vault.pendingRecoveryAuthority(), nominee);
+
+        vm.prank(rando);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptRecoveryAuthority();
+        // still the old authority until accept
+        vm.prank(recovery);
+        vault.unfreeze();
+
+        vm.prank(nominee);
+        vault.acceptRecoveryAuthority();
+        assertEq(vault.recoveryAuthority(), nominee);
+        assertEq(vault.pendingRecoveryAuthority(), address(0));
+
+        // only the new authority can sweep
+        vm.prank(recovery);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.sweep(payable(recovery), 1 ether);
+        vm.prank(nominee);
+        vault.sweep(payable(nominee), 1 ether);
+        assertEq(nominee.balance, 1 ether);
+    }
+
+    function test_RevertWhen_NominateZeroOrCollidingRole() public {
+        vm.startPrank(recovery);
+        // zero cancels rather than nominating an un-acceptable address
+        vault.setGuardian(rando);
+        assertEq(vault.pendingGuardian(), rando);
+        vault.setGuardian(address(0));
+        assertEq(vault.pendingGuardian(), address(0));
+        vault.setRecoveryAuthority(address(0));
+        assertEq(vault.pendingRecoveryAuthority(), address(0));
+
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.setGuardian(executor);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.setGuardian(recovery);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.setGuardian(guardian);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.setRecoveryAuthority(executor);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.setRecoveryAuthority(guardian);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.setRecoveryAuthority(recovery);
+        vm.stopPrank();
+
+        // nobody can accept when nothing is pending, including address(0)
+        vm.prank(address(0));
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptGuardian();
+        vm.prank(address(0));
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptRecoveryAuthority();
+        assertEq(vault.guardian(), guardian);
+        assertEq(vault.recoveryAuthority(), recovery);
+    }
+
+    function test_RenominationReplacesPendingRole() public {
+        address first = makeAddr("firstNominee");
+        address second = makeAddr("secondNominee");
+        vm.startPrank(recovery);
+        vault.setGuardian(first);
+        vault.setGuardian(second);
+        vault.setRecoveryAuthority(first);
+        vault.setRecoveryAuthority(second);
+        vm.stopPrank();
+        assertEq(vault.pendingGuardian(), second);
+        assertEq(vault.pendingRecoveryAuthority(), second);
+
+        vm.prank(first);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptGuardian();
+        vm.prank(second);
+        vault.acceptGuardian();
+        assertEq(vault.guardian(), second);
+    }
+
     function test_RecoverySetsLimitsAndAllowlist() public {
         vm.prank(recovery);
         vault.setLimits(3 ether, 30 ether);

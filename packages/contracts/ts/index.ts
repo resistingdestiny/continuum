@@ -49,6 +49,14 @@ export const vaultAbi = [
   { type: "function", name: "executor", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
   { type: "function", name: "guardian", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
   { type: "function", name: "recoveryAuthority", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  { type: "function", name: "pendingGuardian", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  {
+    type: "function",
+    name: "pendingRecoveryAuthority",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "address" }],
+  },
   { type: "function", name: "credentialVersion", stateMutability: "view", inputs: [], outputs: [{ type: "uint64" }] },
   { type: "function", name: "frozen", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
   { type: "function", name: "frozenByRecovery", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
@@ -116,6 +124,7 @@ export const vaultAbi = [
     inputs: [{ name: "guardian", type: "address" }],
     outputs: [],
   },
+  { type: "function", name: "acceptGuardian", stateMutability: "nonpayable", inputs: [], outputs: [] },
   {
     type: "function",
     name: "setRecoveryAuthority",
@@ -123,6 +132,7 @@ export const vaultAbi = [
     inputs: [{ name: "recoveryAuthority", type: "address" }],
     outputs: [],
   },
+  { type: "function", name: "acceptRecoveryAuthority", stateMutability: "nonpayable", inputs: [], outputs: [] },
   {
     type: "function",
     name: "setLimits",
@@ -211,6 +221,22 @@ export const vaultAbi = [
   },
   {
     type: "event",
+    name: "GuardianNominated",
+    inputs: [
+      { name: "previous", type: "address", indexed: true },
+      { name: "nominee", type: "address", indexed: true },
+    ],
+  },
+  {
+    type: "event",
+    name: "RecoveryAuthorityNominated",
+    inputs: [
+      { name: "previous", type: "address", indexed: true },
+      { name: "nominee", type: "address", indexed: true },
+    ],
+  },
+  {
+    type: "event",
     name: "LimitsChanged",
     inputs: [
       { name: "perTxLimit", type: "uint256", indexed: false },
@@ -287,6 +313,7 @@ export const vaultAbi = [
   },
   { type: "error", name: "InvalidExecutor", inputs: [] },
   { type: "error", name: "InvalidLimits", inputs: [] },
+  { type: "error", name: "InvalidRole", inputs: [] },
   { type: "error", name: "TransferFailed", inputs: [] },
 ] as const;
 
