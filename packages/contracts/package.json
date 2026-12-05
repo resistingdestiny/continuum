@@ -1,0 +1,9 @@
+{
+  "name": "@continuum/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./ts/index.ts" },
+  "scripts": { "typecheck": "tsc -p tsconfig.json", "build:sol": "forge build", "test:sol": "forge test" },
+  "dependencies": { "@continuum/shared": "workspace:*", "viem": "^2.21.0", "@hashgraph/sdk": "^2.56.0" }
+}

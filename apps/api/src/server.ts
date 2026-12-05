@@ -1,0 +1,122 @@
+/**
+ * Continuum API. Integration owner: lead. Payment gate (gate.ts) owner: Kimi 4.
+ * Job orchestration lives in @continuum/security-agent; this file only wires HTTP to it.
+ */
+import express from "express";
+import cors from "cors";
+import { env, store, newId, nowIso, type Job, type TimelineEvent, type ServiceManifest } from "@continuum/shared";
+import { paymentGate } from "./gate.ts";
+import { buildManifest } from "./manifest.ts";
+import { runJob } from "./jobs.ts";
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: "256kb" }));
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, service: "continuum", time: nowIso() });
+});
+
+app.get("/api/services", async (_req, res, next) => {
+  try {
+    const m: ServiceManifest = await buildManifest();
+    res.json(m);
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.get("/api/agents", (_req, res) => {
+  res.json(store.list("agent"));
+});
+app.get("/api/agents/:id", (req, res) => {
+  const a = store.get("agent", req.params.id);
+  if (!a) return res.status(404).json({ error: "unknown agent" });
+  res.json(a);
+});
+app.get("/api/security/:id", (req, res) => {
+  const p = store.list("posture", { agentId: req.params.id, limit: 1 })[0];
+  if (!p) return res.status(404).json({ error: "no assessment yet" });
+  res.json(p);
+});
+
+function createJob(kind: Job["kind"], agentId: string, paymentId?: string): Job {
+  const job: Job = {
+    jobId: newId("job"),
+    kind,
+    agentId,
+    status: "queued",
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    paymentId,
+    timeline: [],
+  };
+  store.put("job", job.jobId, job, agentId);
+  return job;
+}
+
+app.post("/api/assessments", paymentGate("security_assessment"), (req, res) => {
+  const agentId = String(req.body?.agentId ?? "");
+  if (!agentId || !store.get("agent", agentId)) return res.status(400).json({ error: "agentId must be a registered agent" });
+  const job = createJob("security_assessment", agentId, res.locals.paymentId);
+  void runJob(job.jobId);
+  res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
+});
+
+app.post("/api/recovery-exercises", paymentGate("recovery_exercise"), (req, res) => {
+  const agentId = String(req.body?.agentId ?? "");
+  const agent = store.get<{ exerciseEligible?: boolean }>("agent", agentId);
+  if (!agent) return res.status(400).json({ error: "agentId must be a registered agent" });
+  if (!agent.exerciseEligible) return res.status(403).json({ error: "recovery exercises only run on agents registered as isolated test environments" });
+  const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
+  void runJob(job.jobId);
+  res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
+});
+
+app.get("/api/jobs/:id", (req, res) => {
+  const j = store.get<Job>("job", req.params.id);
+  if (!j) return res.status(404).json({ error: "unknown job" });
+  res.json(j);
+});
+app.get("/api/jobs", (_req, res) => {
+  res.json(store.list<Job>("job", { limit: 50 }));
+});
+
+app.get("/api/attestations", (_req, res) => {
+  res.json(store.list("attestation", { limit: 100 }));
+});
+app.get("/api/attestations/:id", (req, res) => {
+  const a = store.get("attestation", req.params.id);
+  if (!a) return res.status(404).json({ error: "unknown attestation" });
+  res.json(a);
+});
+app.get("/api/attestations/:id/verify", paymentGate("attestation_verification"), async (req, res, next) => {
+  try {
+    const { verifyAttestationById } = await import("./verify.ts");
+    res.json(await verifyAttestationById(req.params.id));
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.get("/api/ledger", async (_req, res, next) => {
+  try {
+    const { ledgerSummary } = await import("./ledger.ts");
+    res.json(await ledgerSummary());
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.get("/api/events", (_req, res) => {
+  res.json(store.list<TimelineEvent>("event", { limit: 200 }));
+});
+
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error("[api] error:", msg);
+  res.status(500).json({ error: msg });
+});
+
+const port = env.apiPort();
+app.listen(port, "127.0.0.1", () => console.log(`[api] continuum listening on 127.0.0.1:${port}`));

@@ -1,0 +1,9 @@
+{
+  "name": "@continuum/payments",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc -p tsconfig.json" },
+  "dependencies": { "@continuum/shared": "workspace:*", "@hashgraph/sdk": "^2.56.0" }
+}

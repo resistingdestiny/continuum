@@ -1,0 +1,34 @@
+/** Job runner: dispatches to @continuum/security-agent. Lead wires the real agent at integration. */
+import { store, nowIso, type Job, type TimelineEvent } from "@continuum/shared";
+
+export function emitter(jobId: string) {
+  return (e: Omit<TimelineEvent, "at"> & { at?: string }) => {
+    const ev: TimelineEvent = { ...e, at: e.at ?? nowIso() };
+    store.update<Job>("job", jobId, (j) => ({ ...j, timeline: [...j.timeline, ev], updatedAt: nowIso() }));
+    store.put("event", `${jobId}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`, { ...ev, jobId });
+  };
+}
+
+export async function runJob(jobId: string): Promise<void> {
+  const emit = emitter(jobId);
+  store.update<Job>("job", jobId, (j) => ({ ...j, status: "running", updatedAt: nowIso() }));
+  try {
+    const job = store.get<Job>("job", jobId)!;
+    const agent = await import("@continuum/security-agent");
+    const sa = (agent as Record<string, unknown>).securityAgent as
+      | { assess: Function; runRecoveryExercise: Function }
+      | undefined;
+    if (!sa) throw new Error("security agent not wired yet");
+    if (job.kind === "security_assessment") {
+      const posture = await sa.assess(job.agentId, emit);
+      store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: { posture }, updatedAt: nowIso() }));
+    } else {
+      const r = await sa.runRecoveryExercise(job.agentId, emit);
+      store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: r, updatedAt: nowIso() }));
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    emit({ step: "job.failed", title: `Job failed: ${msg}`, status: "error" });
+    store.update<Job>("job", jobId, (j) => ({ ...j, status: "failed", error: msg, updatedAt: nowIso() }));
+  }
+}
