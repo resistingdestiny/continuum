@@ -9,6 +9,8 @@ export interface CheckRow {
   name: string;
   passed: boolean;
   detail: string;
+  /** A verifier skip. Absent on older events that only recorded passed. */
+  status?: "pass" | "fail" | "skip";
 }
 
 export interface CollapsedStep {
@@ -19,6 +21,12 @@ export interface CollapsedStep {
   /** Transaction from any event of this step (the final event often omits it). */
   txRef: TimelineEvent["txRef"];
   checks: CheckRow[];
+  /**
+   * The job finished while this step was still running, and nothing after it
+   * continued the run. A later non-error event means the step was left as running
+   * only because that is all it emits.
+   */
+  stopped?: boolean;
 }
 
 function checksOf(data: TimelineEvent["data"]): CheckRow[] {
@@ -29,7 +37,8 @@ function checksOf(data: TimelineEvent["data"]): CheckRow[] {
     if (!item || typeof item !== "object") continue;
     const c = item as Record<string, unknown>;
     if (typeof c.name !== "string" || typeof c.passed !== "boolean") continue;
-    out.push({ name: c.name, passed: c.passed, detail: typeof c.detail === "string" ? c.detail : "" });
+    const status = c.status === "pass" || c.status === "fail" || c.status === "skip" ? c.status : undefined;
+    out.push({ name: c.name, passed: c.passed, detail: typeof c.detail === "string" ? c.detail : "", status });
   }
   return out;
 }
@@ -67,8 +76,30 @@ export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["sta
   }
   const finished = jobStatus !== undefined && jobStatus !== "queued" && jobStatus !== "running";
   if (!finished) return steps;
-  const settled: TimelineEvent["status"] = jobStatus === "succeeded" ? "success" : "info";
-  return steps.map((s) => (s.latest.status === "running" ? { ...s, latest: { ...s.latest, status: settled } } : s));
+  const succeeded = jobStatus === "succeeded";
+  return steps.map((s, i) => {
+    if (s.latest.status !== "running") return s;
+    // Only rows before the next error count as the run continuing. A sync or
+    // cleanup step after the failure must not turn the cut-off step into a success.
+    const rest = steps.slice(i + 1);
+    const cut = rest.findIndex((next) => next.latest.status === "error");
+    const beforeError = cut < 0 ? rest : rest.slice(0, cut);
+    const continued = succeeded || beforeError.length > 0;
+    return {
+      ...s,
+      stopped: !continued,
+      latest: { ...s.latest, status: continued ? "success" : "info" },
+    };
+  });
+}
+
+/**
+ * How a check is shown. "skip" is the only status that wins over `passed`.
+ * Any other status, including "pass" with passed false, follows `passed`.
+ */
+export function checkRowKind(check: { passed: boolean; status?: string; name?: string; detail?: string }): "pass" | "fail" | "skip" {
+  if (check.status === "skip") return "skip";
+  return check.passed ? "pass" : "fail";
 }
 
 export function isPosture(v: unknown): v is SecurityPosture {

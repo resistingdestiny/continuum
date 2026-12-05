@@ -1,10 +1,12 @@
 /**
- * One plain sentence under a timeline step title. Keys are the step ids the
+ * One plain sentence under a completed step. Keys are the step ids the
  * exercise, DeFi cycle and demo payment actually emit. A step with no entry
  * shows nothing.
  *
- * The sentence describes what a completed step did. Warning, error and running
- * rows do not use it: those rows say skipped or failed from their own title.
+ * The sentence is for a success or info row, and for two warnings that are
+ * part of every exercise: exercise.attack and monitor.incident. Any other
+ * warning uses the row's own title. A title that says the step was skipped
+ * uses "skipped". Every caption keeps only the first line.
  *
  * Wording is checked against the code that emits the step. Where a draft said
  * something the code does not do, the sentence here follows the code.
@@ -67,28 +69,43 @@ export function captionFor(step: string): string | undefined {
 }
 
 function reasonFromTitle(title: string, prefix: string): string {
-  const text = title.trim();
+  const text = firstLine(title);
   if (!text) return prefix;
   return `${prefix}: ${text}`;
 }
 
 function rowWasSkipped(title: string): boolean {
-  return /\bskipped\b/i.test(title);
+  return /\bskipped\b/i.test(firstLine(title));
 }
 
+/** Warnings that are the step itself, not a rejection or a miss. */
+const WARNING_SENTENCE = new Set(["exercise.attack", "monitor.incident"]);
+
 /**
- * Caption under a row. A completed success or info row uses the fixed sentence.
- * A row whose own title says it was skipped, or a warning, uses that title.
- * An error row uses its title as the failure. A running row shows nothing.
+ * Caption under a row. Success and info use the fixed sentence. A warning uses
+ * that sentence only for exercise.attack and monitor.incident. Any other warning
+ * uses its title, or "skipped" when the title says so. An error uses "failed".
+ * A running row shows nothing. A step the job cut off uses "stopped".
+ * Every caption is the first line only.
  */
 export function captionForStatus(
   step: string,
   status: TimelineEvent["status"],
   title: string,
+  opts?: { stopped?: boolean },
 ): string | undefined {
   if (status === "running") return undefined;
+  if (opts?.stopped) return reasonFromTitle(title, "stopped");
   if (status === "error") return reasonFromTitle(title, "failed");
-  if (status === "warning" || rowWasSkipped(title)) return reasonFromTitle(title, "skipped");
+  if (rowWasSkipped(title)) return reasonFromTitle(title, "skipped");
+  if (status === "warning" && WARNING_SENTENCE.has(step)) return captionFor(step);
+  if (status === "warning") return reasonFromTitle(title, "warning");
   if (status === "success" || status === "info") return captionFor(step);
   return undefined;
+}
+
+/** Drop a stack or a client dump after the first line. */
+export function firstLine(title: string): string {
+  const line = title.split(/\r?\n/)[0]?.trim() ?? "";
+  return line;
 }
