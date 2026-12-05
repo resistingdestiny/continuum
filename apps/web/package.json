@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start -p 3790",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/lib/replay.test.ts src/lib/judge-links.test.ts src/lib/check.test.ts src/lib/recovery-diagram.test.ts src/lib/verify-view.test.ts",
+    "test": "tsx --test src/lib/replay.test.ts src/lib/judge-links.test.ts src/lib/check.test.ts src/lib/recovery-diagram.test.ts src/lib/verify-view.test.ts src/lib/old-key-try.test.ts",
     "seed:dev": "tsx scripts/seed-dev.ts",
     "record:demo": "tsx scripts/record-demo.ts"
   },

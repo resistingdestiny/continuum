@@ -16,6 +16,8 @@ export function OldKeyTryPanel() {
   const [to, setTo] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorTx, setErrorTx] = useState<{ id: string; url: string } | null>(null);
+  const [errorRemaining, setErrorRemaining] = useState<number | null>(null);
   const [retryAfter, setRetryAfter] = useState<number | null>(null);
   const [result, setResult] = useState<OldKeyTry | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -31,14 +33,20 @@ export function OldKeyTryPanel() {
   async function submit() {
     setBusy(true);
     setError(null);
+    setErrorTx(null);
+    setErrorRemaining(null);
     setRetryAfter(null);
     try {
       setResult(await tryOldKey(to.trim()));
     } catch (e) {
       setResult(null);
       setError(e instanceof Error ? e.message : String(e));
-      if (e instanceof ApiError && e.retryAfterSeconds) {
-        setRetryAfter(Date.now() + e.retryAfterSeconds * 1000);
+      if (e instanceof ApiError) {
+        setErrorTx(e.tx ?? null);
+        setErrorRemaining(e.remainingRuns ?? null);
+        if (e.retryAfterSeconds) {
+          setRetryAfter(Date.now() + e.retryAfterSeconds * 1000);
+        }
       }
     } finally {
       setBusy(false);
@@ -90,6 +98,24 @@ export function OldKeyTryPanel() {
         <div className="mt-4 rounded-md border border-line bg-wash p-4 text-sm">
           <p className="font-medium text-ink-2">{waitLeft > 0 ? "Too many tries" : "The try did not complete"}</p>
           <p className="mono mt-1 text-xs text-ink-3">{error}</p>
+          {errorTx && (
+            <a
+              href={errorTx.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mono mt-2 inline-flex items-center gap-1 text-xs text-accent hover:text-ink hover:underline"
+            >
+              Open the transaction on HashScan
+              <span aria-hidden>↗</span>
+            </a>
+          )}
+          {typeof errorRemaining === "number" && (
+            <p className="mt-2 text-xs text-ink-3">
+              {errorRemaining === 0
+                ? "No tries left today."
+                : `${errorRemaining} ${errorRemaining === 1 ? "try" : "tries"} left today.`}
+            </p>
+          )}
         </div>
       )}
 

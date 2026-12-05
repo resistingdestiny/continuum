@@ -62,11 +62,18 @@ export class ApiError extends Error {
   retryAfterSeconds?: number;
   /** Present when the API reports how many public runs remain today. */
   remainingRuns?: number;
-  constructor(message: string, status: number, extra?: { retryAfterSeconds?: number; remainingRuns?: number }) {
+  /** Present when the API still produced a transaction for a refused call. */
+  tx?: { id: string; url: string };
+  constructor(
+    message: string,
+    status: number,
+    extra?: { retryAfterSeconds?: number; remainingRuns?: number; tx?: { id: string; url: string } },
+  ) {
     super(message);
     this.status = status;
     this.retryAfterSeconds = extra?.retryAfterSeconds;
     this.remainingRuns = extra?.remainingRuns;
+    this.tx = extra?.tx;
   }
 }
 
@@ -76,6 +83,16 @@ function numField(body: Record<string, unknown>, keys: string[]): number | undef
     if (typeof v === "number" && Number.isFinite(v)) return v;
   }
   return undefined;
+}
+
+/** Normalize a tx reference from an error body: { id, url } or { hash, hashscanUrl }. */
+function txField(body: Record<string, unknown>): { id: string; url: string } | undefined {
+  const tx = body.tx;
+  if (!tx || typeof tx !== "object") return undefined;
+  const t = tx as Record<string, unknown>;
+  const id = typeof t.id === "string" ? t.id : typeof t.hash === "string" ? t.hash : "";
+  const url = typeof t.url === "string" ? t.url : typeof t.hashscanUrl === "string" ? t.hashscanUrl : "";
+  return id && url ? { id, url } : undefined;
 }
 
 export async function runExercise(agentId?: string): Promise<{ jobId: string }> {
@@ -127,6 +144,7 @@ export async function tryOldKey(to: string): Promise<OldKeyTry> {
       {
         retryAfterSeconds: numField(body, ["retryAfterSeconds", "retryAfter"]),
         remainingRuns: numField(body, ["remainingToday", "remainingRuns", "remaining"]),
+        tx: txField(body),
       },
     );
   }
