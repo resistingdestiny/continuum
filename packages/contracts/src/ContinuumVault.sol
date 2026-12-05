@@ -23,6 +23,10 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     address public executor;
     address public guardian;
     address public recoveryAuthority;
+    /// @notice Nominated guardian. Zero when nothing is pending. Not an authority until accepted.
+    address public pendingGuardian;
+    /// @notice Nominated recovery authority. Zero when nothing is pending. Not an authority until accepted.
+    address public pendingRecoveryAuthority;
     uint64 public credentialVersion;
     bool public frozen;
     /// @notice true when the current freeze was set by the recovery authority. A guardian
@@ -160,22 +164,50 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         emit Unfrozen(msg.sender);
     }
 
+    /// @notice Nominate a replacement guardian. Does not change the active guardian.
+    /// The nominee must call `acceptGuardian`. Passing the zero address cancels a
+    /// pending nomination and leaves the active guardian unchanged.
     function setGuardian(address newGuardian) external onlyRecovery {
-        if (newGuardian == address(0) || newGuardian == executor || newGuardian == recoveryAuthority) {
-            revert InvalidExecutor();
+        if (newGuardian != address(0)) {
+            if (newGuardian == executor || newGuardian == recoveryAuthority || newGuardian == guardian) {
+                revert InvalidRole();
+            }
         }
-        address prev = guardian;
-        guardian = newGuardian;
-        emit GuardianChanged(prev, newGuardian);
+        address prev = pendingGuardian;
+        pendingGuardian = newGuardian;
+        emit GuardianNominated(prev, newGuardian);
     }
 
+    /// @notice Accept a pending guardian nomination. Only the nominee can accept.
+    function acceptGuardian() external {
+        if (msg.sender != pendingGuardian || msg.sender == address(0)) revert InvalidRole();
+        address prev = guardian;
+        guardian = msg.sender;
+        pendingGuardian = address(0);
+        emit GuardianChanged(prev, msg.sender);
+    }
+
+    /// @notice Nominate a replacement recovery authority. Does not change the active
+    /// authority. The nominee must call `acceptRecoveryAuthority`. Passing the zero
+    /// address cancels a pending nomination.
     function setRecoveryAuthority(address newRecovery) external onlyRecovery {
-        if (newRecovery == address(0) || newRecovery == executor || newRecovery == guardian) {
-            revert InvalidExecutor();
+        if (newRecovery != address(0)) {
+            if (newRecovery == executor || newRecovery == guardian || newRecovery == recoveryAuthority) {
+                revert InvalidRole();
+            }
         }
+        address prev = pendingRecoveryAuthority;
+        pendingRecoveryAuthority = newRecovery;
+        emit RecoveryAuthorityNominated(prev, newRecovery);
+    }
+
+    /// @notice Accept a pending recovery-authority nomination. Only the nominee can accept.
+    function acceptRecoveryAuthority() external {
+        if (msg.sender != pendingRecoveryAuthority || msg.sender == address(0)) revert InvalidRole();
         address prev = recoveryAuthority;
-        recoveryAuthority = newRecovery;
-        emit RecoveryAuthorityChanged(prev, newRecovery);
+        recoveryAuthority = msg.sender;
+        pendingRecoveryAuthority = address(0);
+        emit RecoveryAuthorityChanged(prev, msg.sender);
     }
 
     function setLimits(uint256 _perTxLimit, uint256 _dailyLimit) external onlyRecovery {

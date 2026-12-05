@@ -18,6 +18,10 @@ interface IContinuumVault {
     event Unfrozen(address indexed by);
     event GuardianChanged(address indexed previous, address indexed guardian);
     event RecoveryAuthorityChanged(address indexed previous, address indexed recoveryAuthority);
+    /// @notice A new guardian was nominated. It does not take effect until `acceptGuardian`.
+    event GuardianNominated(address indexed previous, address indexed nominee);
+    /// @notice A new recovery authority was nominated. It does not take effect until `acceptRecoveryAuthority`.
+    event RecoveryAuthorityNominated(address indexed previous, address indexed nominee);
     event LimitsChanged(uint256 perTxLimit, uint256 dailyLimit);
     event RecipientAllowed(address indexed recipient, bool allowed);
     event Payment(address indexed executor, address indexed recipient, uint256 amount, string memo);
@@ -36,12 +40,17 @@ interface IContinuumVault {
     error DailyLimitExceeded(uint256 wouldSpend, uint256 limit);
     error InvalidExecutor();
     error InvalidLimits();
+    error InvalidRole();
     error TransferFailed();
 
     // ---- views ----
     function executor() external view returns (address);
     function guardian() external view returns (address);
     function recoveryAuthority() external view returns (address);
+    /// @notice nominated guardian, or zero if none is pending. Not the active guardian.
+    function pendingGuardian() external view returns (address);
+    /// @notice nominated recovery authority, or zero if none is pending. Not the active authority.
+    function pendingRecoveryAuthority() external view returns (address);
     function credentialVersion() external view returns (uint64);
     function frozen() external view returns (bool);
     function perTxLimit() external view returns (uint256);
@@ -66,8 +75,16 @@ interface IContinuumVault {
 
     // ---- recovery authority only ----
     function unfreeze() external;
+    /// @notice Nominate `guardian`. Zero cancels a pending nomination. Does not change the
+    /// active guardian; the nominee must call `acceptGuardian`.
     function setGuardian(address guardian) external;
+    /// @notice Accept a pending guardian nomination. Caller must be `pendingGuardian`.
+    function acceptGuardian() external;
+    /// @notice Nominate `recoveryAuthority`. Zero cancels a pending nomination. Does not
+    /// change the active authority; the nominee must call `acceptRecoveryAuthority`.
     function setRecoveryAuthority(address recoveryAuthority) external;
+    /// @notice Accept a pending recovery-authority nomination. Caller must be `pendingRecoveryAuthority`.
+    function acceptRecoveryAuthority() external;
     function setLimits(uint256 perTxLimit, uint256 dailyLimit) external;
     function setRecipientAllowed(address recipient, bool allowed) external;
     function sweep(address payable to, uint256 amount) external;
