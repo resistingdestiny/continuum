@@ -119,11 +119,18 @@ three hops on the mirror node) has no link to a builder account; anything unclea
 
 ```bash
 pnpm install
-cp .env.example .env   # fill in testnet accounts and keys
+cp .env.example .env   # fill in testnet accounts and service keys
+cp .env.owner.example .env.owner   # deploy and ENS setup keys, for scripts only
 pnpm --filter @continuum/api start      # API on 127.0.0.1:8790 (API_PORT)
 pnpm --filter @continuum/web dev        # dashboard on 127.0.0.1:3790
 pnpm exec tsx scripts/e2e.ts http://127.0.0.1:8790   # full exercise against your own deployment
 ```
+
+Keys are split by who needs them. The API process gets only Continuum's own service keys
+from `.env`. Deploy and ENS setup keys live in `.env.owner` and are loaded only when a script
+runs with `CONTINUUM_OWNER_ENV=1`; the API refuses to start if any of them is in its
+environment. The vault's recovery authority belongs to the agent's owner and its key is in
+neither file: deploys take only its address.
 
 ## Integrate your agent
 

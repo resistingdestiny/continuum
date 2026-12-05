@@ -4,11 +4,14 @@
  */
 import express from "express";
 import cors from "cors";
-import { env, store, newId, nowIso, type Job, type TimelineEvent, type ServiceManifest } from "@continuum/shared";
+import { env, store, newId, nowIso, assertNoOwnerKeys, type Job, type TimelineEvent, type ServiceManifest } from "@continuum/shared";
 import { paymentGate } from "./gate.ts";
 import { buildManifest } from "./manifest.ts";
 import { runJob, sanitize } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
+
+// Owner and deploy keys never live in the API process (they stay in .env.owner for scripts).
+assertNoOwnerKeys("continuum-api");
 
 const app = express();
 app.use(cors());
