@@ -13,7 +13,7 @@ process.env.CONTINUUM_API_NO_LISTEN = "1";
 
 import { store, type EvmAddress } from "@continuum/shared";
 import { setExerciseChainProbeForTests } from "@continuum/security-agent";
-import { exercisePrecheck } from "../src/exercise-precheck.ts";
+import { exercisePrecheck, exerciseReservationActive, releaseExerciseReservation } from "../src/exercise-precheck.ts";
 
 const VAULT = "0x4444444444444444444444444444444444444444" as EvmAddress;
 const EXECUTOR = "0x2222222222222222222222222222222222222222" as EvmAddress;
@@ -29,8 +29,8 @@ store.put("agent", "atlas", {
 
 function run(
   body: unknown,
-  opts?: { hold?: boolean },
-): Promise<{ status: number; payments: number; sends: number; llm: number; body: unknown; finish: () => void }> {
+  opts?: { hold?: boolean; close?: boolean },
+): Promise<{ status: number; payments: number; sends: number; llm: number; body: unknown; finish: () => void; close: () => void }> {
   const calls = { payments: 0, sends: 0, llm: 0 };
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("precheck did not finish")), 2000);
@@ -46,9 +46,17 @@ function run(
       json(payload: unknown) {
         this.headersSent = true;
         clearTimeout(timer);
-        resolve({ status: this.statusCode, body: payload, ...calls, finish: () => emitter.emit("finish") });
-        // A real response emits finish after the body is written.
-        queueMicrotask(() => emitter.emit("finish"));
+        const done = {
+          status: this.statusCode,
+          body: payload,
+          ...calls,
+          finish: () => emitter.emit("finish"),
+          close: () => emitter.emit("close"),
+        };
+        resolve(done);
+        // A real response emits finish after the body is written. A held request does not.
+        if (!opts?.hold) queueMicrotask(() => emitter.emit("finish"));
+        if (opts?.close) queueMicrotask(() => emitter.emit("close"));
         return this;
       },
     });
@@ -57,9 +65,16 @@ function run(
       calls.sends += 1;
       calls.llm += 1;
       clearTimeout(timer);
-      resolve({ status: 202, body: { charged: true }, ...calls, finish: () => emitter.emit("finish") });
+      resolve({
+        status: 202,
+        body: { charged: true },
+        ...calls,
+        finish: () => emitter.emit("finish"),
+        close: () => emitter.emit("close"),
+      });
       // A held request is still inside the payment gate. finish is what drops the reservation.
       if (!opts?.hold) queueMicrotask(() => emitter.emit("finish"));
+      if (opts?.close) queueMicrotask(() => emitter.emit("close"));
     });
   });
 }
@@ -145,6 +160,25 @@ test("two concurrent requests: one reaches payment, the other is refused first",
   const after = await run({ agentId: "atlas" });
   assert.equal(after.status, 202);
   assert.equal(after.payments, 1);
+});
+
+test("a client abort mid-gate keeps the reservation until it expires", async () => {
+  setExerciseChainProbeForTests(async () => ({ chainId: 296, executor: EXECUTOR }));
+  const first = await run({ agentId: "atlas" }, { hold: true, close: true });
+  assert.equal(first.payments, 1);
+  assert.equal(exerciseReservationActive("atlas"), true);
+  // close must not free the hold for a second paid request.
+  first.close();
+  await new Promise((r) => setTimeout(r, 10));
+  const second = await run({ agentId: "atlas" });
+  assert.equal(second.status, 409);
+  assert.match(JSON.stringify(second.body), /already running/);
+  assert.equal(second.payments, 0);
+  assert.equal(exerciseReservationActive("atlas", Date.now() + 3 * 60_000), false);
+  const after = await run({ agentId: "atlas" });
+  assert.equal(after.status, 202);
+  assert.equal(after.payments, 1);
+  releaseExerciseReservation("atlas");
 });
 
 test("an RPC failure refuses with 503 and a fixed message, never the raw error", async () => {
