@@ -10,8 +10,11 @@ import { Panel } from "@/components/panel";
 import { CopyButton, StatusBadge } from "@/components/primitives";
 import { SeparationMap } from "@/components/separation-map";
 import { formatHbar } from "@/lib/format";
-import { COMPARISON_ROWS } from "@/lib/comparison";
+import { COMPARISON_FOOTNOTE, COMPARISON_ROWS } from "@/lib/comparison";
 import { formatDuration } from "@/lib/judge-links";
+import { HirePipeline } from "@/components/diagrams/hire-pipeline";
+import { PermissionMatrix } from "@/components/diagrams/permission-matrix";
+import { RecoveryAnatomy } from "@/components/diagrams/recovery-anatomy";
 
 const CONTINUUM_TEXT_KEYS = [
   ENS_KEYS.description,
@@ -22,6 +25,15 @@ const CONTINUUM_TEXT_KEYS = [
   ENS_KEYS.attestationTopic,
 ] as const;
 const CONTINUUM_DATA_KEYS = [ENS_KEYS.paymentPreference] as const;
+
+function BehindCell({ row }: { row: (typeof COMPARISON_ROWS)[number] }) {
+  return (
+    <>
+      {row.label === "Time to recover" ? <RecoveryTime fallback={row.behind} /> : row.behind}
+      {row.note && <sup className="ml-0.5 text-ink-3">{row.note}</sup>}
+    </>
+  );
+}
 
 function RecoveryTime({ fallback }: { fallback: string }) {
   const attestations = usePoll(api.attestations, 5000);
@@ -164,6 +176,9 @@ export default function LandingPage() {
         </div>
       </section>
 
+      <HirePipeline />
+      <RecoveryAnatomy />
+
       <section>
         <div className="mb-3">
           <h2 className="text-xl font-semibold tracking-tight text-ink">One hot key vs. behind Continuum</h2>
@@ -171,23 +186,48 @@ export default function LandingPage() {
             What a leaked execution key can do on its own, and what the vault still refuses.
           </p>
         </div>
-        <div className="overflow-hidden rounded-lg border border-line">
-          <div className="grid grid-cols-1 md:grid-cols-[11rem_1fr_1fr]">
-            <div className="hidden border-b border-line bg-wash/40 px-4 py-3 md:block" />
+        <div className="space-y-3 sm:hidden">
+          {COMPARISON_ROWS.map((row) => (
+            <div key={row.label} className="rounded-lg border border-line bg-paper p-4">
+              <h3 className="text-sm font-semibold text-ink">{row.label}</h3>
+              <div className="mt-3">
+                <div className="label">One hot key</div>
+                <p className="mt-1 text-sm text-ink-2">{row.hotKey}</p>
+              </div>
+              <div className="mt-3">
+                <div className="label">Behind Continuum</div>
+                <p className="mt-1 text-sm text-ink-2">
+                  <BehindCell row={row} />
+                </p>
+              </div>
+            </div>
+          ))}
+          <p className="px-1 text-xs text-ink-3">
+            <sup>1</sup> {COMPARISON_FOOTNOTE}
+          </p>
+        </div>
+        <div className="hidden overflow-hidden rounded-lg border border-line sm:block">
+          <div className="grid grid-cols-1 sm:grid-cols-[11rem_1fr_1fr]">
+            <div className="border-b border-line bg-wash/40 px-4 py-3" />
             <div className="border-b border-line bg-wash/40 px-4 py-3 text-sm font-semibold text-ink-3">One hot key</div>
             <div className="border-b border-line bg-accent-soft px-4 py-3 text-sm font-semibold text-ink">Behind Continuum</div>
             {COMPARISON_ROWS.map((row) => (
               <div key={row.label} className="contents">
-                <div className="border-b border-line bg-paper px-4 py-3 text-sm font-medium text-ink md:border-r">{row.label}</div>
-                <div className="border-b border-line bg-paper px-4 py-3 text-sm text-ink-2 md:border-r">{row.hotKey}</div>
+                <div className="border-b border-line bg-paper px-4 py-3 text-sm font-medium text-ink sm:border-r">{row.label}</div>
+                <div className="border-b border-line bg-paper px-4 py-3 text-sm text-ink-2 sm:border-r">{row.hotKey}</div>
                 <div className="border-b border-line bg-paper px-4 py-3 text-sm text-ink-2">
-                  {row.label === "Time to recover" ? <RecoveryTime fallback={row.behind} /> : row.behind}
+                  <BehindCell row={row} />
                 </div>
               </div>
             ))}
           </div>
+          <p className="border-t border-line px-4 py-3 text-xs text-ink-3">
+            <sup>1</sup> {COMPARISON_FOOTNOTE}
+          </p>
         </div>
       </section>
+
+      <PermissionMatrix />
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {steps.map((s, i) => (
