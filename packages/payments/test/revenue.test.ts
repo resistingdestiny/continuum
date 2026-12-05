@@ -3,8 +3,9 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { MirrorTransaction } from "../src/mirror.ts";
+import { createAccountHistoryWalk, type MirrorTransaction } from "../src/mirror.ts";
 import { classifyDebit, readChainExpenses } from "../src/expenses.ts";
+import { chainHistoryStart } from "../src/ledger.ts";
 import { incomingCredit, readChainRevenue, selectCredits } from "../src/revenue.ts";
 
 const BUSINESS = "0.0.5001";
@@ -155,42 +156,78 @@ test("a facilitator dust credit with no recorded payment is unrecorded, never ex
   assert.equal(view.total, "1");
 });
 
-test("revenue and expenses share one history walk", async () => {
-  let walks = 0;
-  const page = {
-    transactions: [
-      tx({
-        transaction_id: "0.0.7777@8.000000000",
-        transfers: [
-          { account: PAYER, amount: -2_000_000 },
-          { account: BUSINESS, amount: 2_000_000 },
+test("one ledger read walks each account once, and a second read uses the cache", async () => {
+  const calls: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.includes("/api/v1/accounts/")) {
+      return new Response(JSON.stringify({ account: BUSINESS, created_timestamp: "1.0" }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        transactions: [
+          tx({
+            transaction_id: "0.0.7777@8.000000000",
+            transfers: [
+              { account: PAYER, amount: -2_000_000 },
+              { account: BUSINESS, amount: 2_000_000 },
+            ],
+          }),
         ],
+        links: { next: null },
       }),
-    ],
-    truncated: false,
-    pages: 1,
-  };
-  let pending: Promise<typeof page> | undefined;
-  const history = {
-    load: () => {
-      if (pending) return pending;
-      pending = new Promise<typeof page>((resolve) => {
-        setTimeout(() => {
-          walks++;
-          resolve(page);
-        }, 20);
-      });
-      return pending;
-    },
-  };
-  const [expenses, revenue] = await Promise.all([
-    readChainExpenses(BUSINESS, { fromTimestamp: "1.0", sellers: new Set([SELLER]), history }),
-    readChainRevenue(BUSINESS, { fromTimestamp: "1.0", history }),
-  ]);
-  assert.equal(walks, 1);
-  assert.equal(expenses.pages, page.pages);
-  assert.equal(revenue.total, "2000000");
-  assert.equal(revenue.truncated, expenses.truncated);
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  const previousFrom = process.env.LEDGER_EXPENSE_FROM;
+  try {
+    process.env.LEDGER_EXPENSE_FROM = "1700000000.000000000";
+    const from = chainHistoryStart();
+    assert.equal(from, "1700000000.000000000");
+    const history = createAccountHistoryWalk();
+    const [businessExpenses, , revenue] = await Promise.all([
+      readChainExpenses(BUSINESS, { fromTimestamp: from, sellers: new Set([SELLER]), history }),
+      readChainExpenses(GUARDIAN, { fromTimestamp: from, sellers: new Set([SELLER]), history }),
+      readChainRevenue(BUSINESS, { fromTimestamp: from, history }),
+    ]);
+    const txCalls = calls.filter((u) => u.includes("/api/v1/transactions"));
+    assert.equal(txCalls.length, 2);
+    assert.equal(txCalls.filter((u) => u.includes(`account.id=${BUSINESS}`)).length, 1);
+    assert.equal(txCalls.filter((u) => u.includes(`account.id=${GUARDIAN}`)).length, 1);
+    assert.equal(
+      txCalls.every((u) => u.includes("timestamp=gte%3A1700000000.000000000") || u.includes("timestamp=gte:1700000000.000000000")),
+      true,
+    );
+    assert.equal(revenue.total, "2000000");
+    assert.equal(businessExpenses.pages, 1);
+
+    const before = calls.length;
+    await Promise.all([
+      readChainExpenses(BUSINESS, { fromTimestamp: from, sellers: new Set([SELLER]), history }),
+      readChainRevenue(BUSINESS, { fromTimestamp: from, history }),
+      readChainExpenses(GUARDIAN, { fromTimestamp: from, sellers: new Set([SELLER]), history }),
+    ]);
+    assert.equal(calls.length, before, "a second read inside the cache window makes no mirror calls");
+
+    delete process.env.LEDGER_EXPENSE_FROM;
+    assert.equal(chainHistoryStart(), undefined);
+    const open = createAccountHistoryWalk();
+    const start = calls.length;
+    await Promise.all([
+      readChainExpenses(BUSINESS, { fromTimestamp: chainHistoryStart(), sellers: new Set([SELLER]), history: open }),
+      readChainRevenue(BUSINESS, { fromTimestamp: chainHistoryStart(), history: open }),
+    ]);
+    const opened = calls.slice(start).filter((u) => u.includes("/api/v1/transactions"));
+    // Unset means the same start for both. The walk itself begins at account creation.
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0]?.includes("timestamp=gte%3A1.0") || opened[0]?.includes("timestamp=gte:1.0"), true);
+  } finally {
+    globalThis.fetch = original;
+    if (previousFrom === undefined) delete process.env.LEDGER_EXPENSE_FROM;
+    else process.env.LEDGER_EXPENSE_FROM = previousFrom;
+  }
 });
 
 test("a truncated history is reported", async () => {
