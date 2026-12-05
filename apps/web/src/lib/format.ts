@@ -43,6 +43,20 @@ export function formatClock(iso: string): string {
   return d.toLocaleTimeString("en-GB", { hour12: false });
 }
 
+/** Date and time in UTC, for replay banners. Example: 5 Dec 2026, 14:03:01 UTC. */
+export function formatUtc(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const date = d.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  const time = d.toLocaleTimeString("en-GB", { hour12: false, timeZone: "UTC" });
+  return `${date}, ${time} UTC`;
+}
+
 export function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;

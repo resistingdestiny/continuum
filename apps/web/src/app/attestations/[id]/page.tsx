@@ -3,6 +3,7 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { jobForAttestation } from "@/lib/replay";
 import { usePoll } from "@/lib/usePoll";
 import { HashValue, StatusBadge } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
@@ -88,6 +89,8 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
       cancelled = true;
     };
   }, [pqHash]);
+  const jobs = usePoll(api.jobs, 5000);
+  const replayJob = jobs.state === "ready" ? jobForAttestation(jobs.data, id) : undefined;
   const [verifyState, setVerifyState] = useState<
     | { state: "idle" }
     | { state: "loading" }
@@ -157,6 +160,19 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                   <dd>{attestation.data.identityContinuityVerified ? "verified" : "not verified"}</dd>
                 </div>
               </dl>
+              <p className="mt-4 text-sm">
+                {replayJob ? (
+                  <Link href={`/replay/${replayJob.jobId}`} className="font-medium text-accent hover:underline">
+                    Replay this run
+                  </Link>
+                ) : jobs.state === "error" ? (
+                  <span className="text-ink-3">Replay is not available yet. The job list could not be loaded.</span>
+                ) : jobs.state === "loading" ? (
+                  <span className="text-ink-3">Looking up the run behind this attestation.</span>
+                ) : (
+                  <span className="text-ink-3">No stored job matches this attestation, so there is nothing to replay.</span>
+                )}
+              </p>
             </Panel>
 
             <Panel title="Evidence on chain" subtitle="every link opens the live explorer">

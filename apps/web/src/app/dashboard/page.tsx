@@ -6,10 +6,13 @@ import { ApiError, api, runExercise } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
 import { erc8004IdOf, ENS_KEYS } from "@/lib/ens";
 import { EnsCompact } from "@/components/ens-panel";
-import { HashValue, StatusBadge, TxLink } from "@/components/primitives";
+import { HashValue, StatusBadge } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
+import { JobStepper } from "@/components/timeline";
 import { formatClock, formatHbar, formatTime } from "@/lib/format";
-import { collapseTimeline, posturesFromJob } from "@/lib/timeline";
+import { latestPassingRun } from "@/lib/judge-links";
+import { isBudgetUsedUp } from "@/lib/replay";
+import { posturesFromJob } from "@/lib/timeline";
 import type { AgentIdentity, Job, SecurityPosture } from "@continuum/shared";
 
 function FindingList({ findings }: { findings: SecurityPosture["findings"] }) {
@@ -227,106 +230,6 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
   );
 }
 
-function CheckList({ checks }: { checks: { name: string; passed: boolean; detail: string }[] }) {
-  if (checks.length === 0) return null;
-  const failed = checks.filter((c) => !c.passed);
-  const passed = checks.filter((c) => c.passed);
-  return (
-    <div className="mt-2 space-y-1.5">
-      {failed.map((c) => (
-        <div key={c.name} className="rounded-md border border-red/40 bg-red-soft p-2.5 text-sm">
-          <div className="font-semibold text-red">{c.name} failed</div>
-          {c.detail && <div className="mt-0.5 text-ink-2">{c.detail}</div>}
-        </div>
-      ))}
-      {passed.length > 0 && (
-        <p className="text-xs text-ink-3">
-          {passed.length} check{passed.length === 1 ? "" : "s"} passed
-          <span className="mono"> · {passed.map((c) => c.name).join(", ")}</span>
-        </p>
-      )}
-    </div>
-  );
-}
-
-function JobStepper({ job }: { job: Job }) {
-  const steps = collapseTimeline(job.timeline, job.status);
-  return (
-    <div className="rounded-lg border border-line bg-bg/40 p-5">
-      <div className="flex flex-wrap items-center gap-3">
-        <h3 className="text-base font-semibold text-ink">{job.kind.replace(/_/g, " ")}</h3>
-        <StatusBadge value={job.status} />
-        <span className="mono text-xs text-ink-3">{job.jobId}</span>
-        <span className="ml-auto text-xs text-ink-3">{formatTime(job.createdAt)}</span>
-      </div>
-      {job.error && <p className="mt-2 text-sm text-red">{job.error}</p>}
-      {steps.length === 0 ? (
-        <p className="mt-4 text-sm text-ink-3">Waiting for the first step.</p>
-      ) : (
-        <ol className="mt-4 space-y-0">
-          {steps.map((s, i) => {
-            const ev = s.latest;
-            const prev = i > 0 ? steps[i - 1] : undefined;
-            const durMs = prev ? new Date(s.firstAt).getTime() - new Date(prev.firstAt).getTime() : null;
-            const spinning = ev.status === "running";
-            return (
-              <li key={`${s.step}-${i}`} className="relative flex gap-3 pb-5">
-                <div className="flex flex-col items-center">
-                  <span
-                    className={`mt-1.5 h-3 w-3 rounded-full ${
-                      ev.status === "success"
-                        ? "bg-green"
-                        : ev.status === "error"
-                          ? "bg-red"
-                          : ev.status === "warning"
-                            ? "bg-amber"
-                            : spinning
-                              ? "animate-pulse bg-blue"
-                              : "bg-line"
-                    }`}
-                  />
-                  {i < steps.length - 1 && <span className="mt-1 w-px flex-1 bg-line" />}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="text-base font-semibold text-ink">{ev.title}</span>
-                    {spinning ? (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue">
-                        <span className="h-3 w-3 animate-spin rounded-full border-2 border-blue border-t-transparent" />
-                        running
-                      </span>
-                    ) : (
-                      <StatusBadge value={ev.status} />
-                    )}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-3">
-                    <span>{formatTime(ev.at)}</span>
-                    {durMs !== null && durMs >= 0 && <span>+{(durMs / 1000).toFixed(1)} s</span>}
-                    <span className="mono text-xs">{ev.step}</span>
-                    {s.txRef && (
-                      <span className="rounded-md bg-accent-soft px-2 py-0.5">
-                        <TxLink tx={s.txRef} />
-                      </span>
-                    )}
-                  </div>
-                  {!spinning && <CheckList checks={s.checks} />}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-      {job.result?.attestationId && (
-        <p className="mt-2 text-sm">
-          <a href={`/attestations/${job.result.attestationId}`} className="text-accent hover:underline">
-            View the attestation →
-          </a>
-        </p>
-      )}
-    </div>
-  );
-}
-
 function formatWait(seconds: number): string {
   if (seconds < 90) return `${seconds}s`;
   const min = Math.ceil(seconds / 60);
@@ -336,6 +239,7 @@ function formatWait(seconds: number): string {
 export default function DashboardPage() {
   const agents = usePoll(api.agents, 3000);
   const jobs = usePoll(api.jobs, 2500);
+  const attestations = usePoll(api.attestations, 5000);
   const [exerciseJobId, setExerciseJobId] = useState<string | null>(null);
   const [exerciseError, setExerciseError] = useState<string | null>(null);
   const [retryAfter, setRetryAfter] = useState<number | null>(null);
@@ -343,6 +247,7 @@ export default function DashboardPage() {
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [starting, setStarting] = useState(false);
+  const [budgetUsedUp, setBudgetUsedUp] = useState(false);
 
   const latestExercise = useMemo<Job | undefined>(() => {
     if (jobs.state !== "ready") return undefined;
@@ -354,6 +259,18 @@ export default function DashboardPage() {
     if (jobs.state !== "ready") return [];
     return jobs.data.filter((j) => j.kind === "security_assessment" && j.agentId.startsWith("account:"));
   }, [jobs]);
+
+  const replayInstead = useMemo(() => {
+    if (jobs.state !== "ready" || attestations.state !== "ready") return undefined;
+    return latestPassingRun(jobs.data, attestations.data);
+  }, [jobs, attestations]);
+
+  const recentJobs = useMemo<Job[]>(() => {
+    if (jobs.state !== "ready") return [];
+    return jobs.data.filter((j) => j.kind === "recovery_exercise");
+  }, [jobs]);
+
+
 
   const cooldownLeft = cooldownUntil ? Math.max(0, Math.ceil((cooldownUntil - now) / 1000)) : 0;
 
@@ -367,6 +284,7 @@ export default function DashboardPage() {
     setStarting(true);
     setExerciseError(null);
     setRetryAfter(null);
+    setBudgetUsedUp(false);
     try {
       const firstAgent = agents.state === "ready" ? agents.data[0]?.agentId : undefined;
       const r = await runExercise(firstAgent);
@@ -379,6 +297,7 @@ export default function DashboardPage() {
         setRetryAfter(wait || null);
         if (wait > 0) setCooldownUntil(Date.now() + wait * 1000);
         if (typeof e.remainingRuns === "number") setRemaining(e.remainingRuns);
+        if (isBudgetUsedUp(e.status, e.message) || e.remainingRuns === 0) setBudgetUsedUp(true);
       }
     } finally {
       setStarting(false);
@@ -423,6 +342,16 @@ export default function DashboardPage() {
               : "The demo endpoint may not be available yet on the API, or it declined the request."}
           </p>
           <p className="mono mt-2 text-xs text-ink-3">{exerciseError}</p>
+          {budgetUsedUp && replayInstead && (
+            <p className="mt-3">
+              <Link href={`/replay/${replayInstead.jobId}`} className="font-medium text-accent hover:underline">
+                Watch a replay of the latest passing run instead
+              </Link>
+            </p>
+          )}
+          {budgetUsedUp && !replayInstead && jobs.state === "ready" && attestations.state === "ready" && (
+            <p className="mt-3 text-ink-3">No passing run is stored yet, so there is nothing to replay.</p>
+          )}
         </div>
       )}
 
@@ -452,6 +381,16 @@ export default function DashboardPage() {
         </StateBox>
       </Panel>
 
+      <Panel title="Recent jobs" subtitle="stored recovery exercises, including ones you can replay">
+        <StateBox
+          result={jobs}
+          isEmpty={jobs.state === "ready" && recentJobs.length === 0}
+          emptyLabel="No recovery exercises stored yet."
+        >
+          <RecentJobs jobs={recentJobs} />
+        </StateBox>
+      </Panel>
+
       <Panel
         title="Recent paid assessments"
         subtitle="other agents buying a posture assessment from Continuum"
@@ -465,6 +404,28 @@ export default function DashboardPage() {
         </StateBox>
       </Panel>
     </div>
+  );
+}
+
+function RecentJobs({ jobs }: { jobs: Job[] }) {
+  if (jobs.length === 0) return null;
+  return (
+    <ul className="divide-y divide-line">
+      {jobs.map((job) => (
+        <li key={job.jobId} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="mono text-ink">{job.jobId}</span>
+              <StatusBadge value={job.status} />
+            </div>
+            <div className="mt-1 text-xs text-ink-3">{formatTime(job.createdAt)}</div>
+          </div>
+          <Link href={`/replay/${job.jobId}`} className="text-sm font-medium text-accent hover:underline">
+            Replay
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }
 

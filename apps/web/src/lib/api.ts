@@ -53,6 +53,8 @@ export const api = {
   attestation: (id: string) => apiGet<RecoveryAttestation>(`/api/attestations/${id}`),
   verify: (id: string) => apiGet<AttestationVerification>(`/api/attestations/${id}/verify`),
   ledger: () => apiGet<LedgerSummary>("/api/ledger"),
+  /** One-shot job read for replay. Does not change job() or any polling helper. */
+  jobOnce: (id: string, signal?: AbortSignal) => apiGet<Job>(`/api/jobs/${id}`, signal),
 };
 
 export class ApiError extends Error {
