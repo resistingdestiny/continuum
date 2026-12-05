@@ -21,11 +21,11 @@ import {
   getIdentity,
   getRecoveryVerifier,
 } from "./deps.ts";
-import { decide, buildDefaultPolicyContext } from "./decide.ts";
-import { validateAction } from "./policy.ts";
+import { decide, buildDefaultPolicyContext, type ProposeFn } from "./decide.ts";
+import { validateAction, type PolicyContext } from "./policy.ts";
 import { signalToIncident, withEvidence } from "./monitor.ts";
 import { assessAgent } from "./assess.ts";
-import { requireAgent } from "./registry.ts";
+import { requireAgent, upsertAgent } from "./registry.ts";
 
 const PERMITTED_PAYMENT_TINYBARS = 10_000_000n; // 0.1 HBAR
 
@@ -35,9 +35,17 @@ function setIncidentStatus(incident: SecurityIncident, status: SecurityIncident[
   return next;
 }
 
+export interface ExerciseHooks {
+  /** Override the LLM proposer (tests). */
+  propose?: ProposeFn;
+  /** Override policy context construction (tests). */
+  buildPolicyContext?: (agentId: string, replacementAddress?: string) => Promise<PolicyContext | import("@continuum/shared").PolicyValidationResult>;
+}
+
 export async function runRecoveryExercise(
   agentId: string,
   emit: EmitFn,
+  hooks: ExerciseHooks = {},
 ): Promise<{ incidentId: string; decisionId: string; attestationId?: string }> {
   const agent = requireAgent(agentId);
   if (!agent.exerciseEligible) throw new Error(`Agent ${agentId} is not registered as exercise-eligible`);
@@ -78,7 +86,7 @@ export async function runRecoveryExercise(
   emit({ step: "monitor.incident", title: `Incident ${incident.incidentId}: credential compromise reported`, status: "warning" });
 
   // 4. Decide (LLM proposes, policy disposes).
-  const decision = await decide(incident, posture, { emit });
+  const decision = await decide(incident, posture, { emit, propose: hooks.propose, buildPolicyContext: hooks.buildPolicyContext });
   incident = setIncidentStatus(incident, "decided");
 
   // 5. Anything other than an approved rotation is a valid terminal outcome.
@@ -101,7 +109,7 @@ export async function runRecoveryExercise(
 
     // Decision-time policy deferred the replacement checks; re-validate now
     // against the concrete address with a fresh vault read before any signer acts.
-    const ctxOrRejection = await buildDefaultPolicyContext(agentId, replacement.address);
+    const ctxOrRejection = await (hooks.buildPolicyContext ?? buildDefaultPolicyContext)(agentId, replacement.address);
     const revalidation =
       "agent" in ctxOrRejection
         ? await validateAction("rotate_credentials", ctxOrRejection)
@@ -160,6 +168,9 @@ export async function runRecoveryExercise(
       status: "protected",
     });
     emit({ step: "ens.update", title: "ENS execution record now names the new executor", status: "success", txRef: ensTx });
+
+    // Registry follows the chain: the new executor is now the agent's execution account.
+    upsertAgent({ ...agent, executionAccount: replacement.address, credentialVersion: agent.credentialVersion + 1 });
 
     // 12. Independent verification (the verifier re-reads the chain itself).
     incident = setIncidentStatus(incident, "verifying");
