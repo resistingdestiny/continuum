@@ -8,8 +8,11 @@ import { usePoll } from "@/lib/usePoll";
 import { HashValue, StatusBadge } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
 import { TxRow } from "@/components/txrow";
+import { firstLine } from "@/lib/captions";
 import { formatHbar, formatTime, truncMiddle } from "@/lib/format";
-import { checkStatus, legacyOutcome, legacyPqNote, type VerifyCheck, type VerifyView } from "@/lib/verify-view";
+import { checkRowKind } from "@/lib/timeline";
+import { legacyOutcome } from "@/lib/verify-view";
+import type { AttestationVerification } from "@continuum/shared";
 
 type PqFields = {
   statementHash?: string;
@@ -47,22 +50,22 @@ function PqNote({ pq, stored }: { pq: PqFields; stored: "unknown" | "stored" | "
   );
 }
 
-function Checks({ checks }: { checks: VerifyCheck[] }) {
-  const skipped = checks.filter((c) => checkStatus(c) === "skip");
-  const failed = checks.filter((c) => checkStatus(c) === "fail");
-  const passed = checks.filter((c) => checkStatus(c) === "pass");
+function Checks({ checks }: { checks: AttestationVerification["checks"] }) {
+  const skipped = checks.filter((c) => checkRowKind(c) === "skip");
+  const failed = checks.filter((c) => checkRowKind(c) === "fail");
+  const passed = checks.filter((c) => checkRowKind(c) === "pass");
   return (
     <div className="space-y-2">
       {failed.map((c) => (
         <div key={c.name} className="rounded-lg border border-red bg-red-soft p-3 text-sm">
           <div className="font-semibold text-red">{c.name} failed</div>
-          <div className="mt-0.5 text-ink-2">{c.detail}</div>
+          <div className="mt-0.5 text-ink-2">{firstLine(c.detail)}</div>
         </div>
       ))}
       {skipped.map((c) => (
         <div key={c.name} className="rounded-lg border border-line bg-wash p-3 text-sm">
           <div className="font-semibold text-ink-3">{c.name} skipped</div>
-          {c.detail && <div className="mt-0.5 text-ink-3">{c.detail}</div>}
+          {c.detail && <div className="mt-0.5 text-ink-3">{firstLine(c.detail)}</div>}
         </div>
       ))}
       {passed.length > 0 && (
@@ -72,7 +75,7 @@ function Checks({ checks }: { checks: VerifyCheck[] }) {
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-green" />
               <span>
                 <span className="font-medium text-ink-2">{c.name}</span>
-                {c.detail ? ` · ${c.detail}` : ""}
+                {c.detail ? ` · ${firstLine(c.detail)}` : ""}
               </span>
             </li>
           ))}
@@ -83,7 +86,7 @@ function Checks({ checks }: { checks: VerifyCheck[] }) {
   );
 }
 
-function VerifyResult({ view, pqNote }: { view: VerifyView; pqNote?: string }) {
+function VerifyResult({ view }: { view: AttestationVerification }) {
   const outcome = legacyOutcome(view);
   return (
     <div>
@@ -99,7 +102,6 @@ function VerifyResult({ view, pqNote }: { view: VerifyView; pqNote?: string }) {
         </p>
       )}
       <Checks checks={view.checks} />
-      {pqNote && <p className="mt-2 text-xs text-ink-3">pq_credential_statement: {pqNote}</p>}
     </div>
   );
 }
@@ -133,7 +135,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
     | { state: "idle" }
     | { state: "loading" }
     | { state: "error"; message: string }
-    | { state: "ready"; data: VerifyView }
+    | { state: "ready"; data: AttestationVerification }
   >({ state: "idle" });
 
   async function verify() {
@@ -263,12 +265,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                     </a>
                   </div>
                 )}
-                {legacyPqNote(attestation.data.pqStatement, attestation.data.checks) && (
-                  <div className="mt-3 rounded-lg border border-line bg-wash p-3">
-                    <p className="text-sm text-ink-3">pq_credential_statement: legacy, not counted</p>
-                    <p className="mt-1 text-xs text-ink-3">This document has no stored statement. The recorded check below is unchanged.</p>
-                  </div>
-                )}
+
                 {attestation.data.pqStatement && (
                   <div className="mt-3 rounded-lg border border-line p-3">
                     <div className="flex flex-wrap items-center gap-2">
@@ -292,9 +289,6 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
 
             <Panel title="Checks" subtitle="results recorded when the attestation was issued">
               <Checks checks={attestation.data.checks} />
-              {legacyPqNote(attestation.data.pqStatement, attestation.data.checks) && (
-                <p className="mt-2 text-xs text-ink-3">pq_credential_statement: legacy, not counted</p>
-              )}
             </Panel>
 
             <Panel
@@ -330,15 +324,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                   <p className="mono mt-2 text-xs text-ink-3">{verifyState.message}</p>
                 </div>
               )}
-              {verifyState.state === "ready" && (
-                <VerifyResult
-                  view={verifyState.data}
-                  pqNote={legacyPqNote(
-                    attestation.state === "ready" ? attestation.data.pqStatement : undefined,
-                    verifyState.data.checks,
-                  )}
-                />
-              )}
+              {verifyState.state === "ready" && <VerifyResult view={verifyState.data} />}
             </Panel>
 
             <Panel title="Limitations" subtitle="read these before relying on this attestation">
