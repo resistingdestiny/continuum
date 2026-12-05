@@ -7,7 +7,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { namehash, normalize } from "viem/ens";
 import type { RecoveryAttestation } from "@continuum/shared/schemas";
 import { evidenceDigest } from "@continuum/recovery/digest";
-import { legacyOutcome, REFUSED_CALL_SKIP_DETAIL } from "@continuum/recovery/boundaries";
+import { legacyOutcome, REFUSED_CALL_SKIP_DETAIL, withLegacyOutcome } from "@continuum/recovery/boundaries";
 import {
   applySuggestion,
   chainStep,
@@ -24,6 +24,7 @@ import {
   planChainChecks,
   resolveVault,
   runBrowserCheck,
+  SERVER_CHECK_IDS,
   signerMatches,
   suggestEnsName,
   topicIdFromEns,
@@ -1310,4 +1311,44 @@ test("HCS body decode rejects a non-object payload", () => {
   assert.equal(bad.ok, false);
   const good = decodeHcsBody(btoa(JSON.stringify({ attestationId: "att_x" })));
   assert.equal(good.ok, true);
+});
+
+/**
+ * The page's PASS banner and the server's outcome rule must give the same answer.
+ * A skipped check is not a pass on either side.
+ */
+test("page banner and server outcome agree when a shown check is skipped", () => {
+  // The verifier's own list for a current document: every check the page shows.
+  const serverChecks = SERVER_CHECK_IDS.map((name) => ({
+    name,
+    passed: true,
+    status: "pass" as const,
+    detail: "ok",
+  }));
+
+  // All-pass case: both rules say pass.
+  assert.equal(withLegacyOutcome(serverChecks, false).passed, true);
+  const allPassSteps = [
+    bannerStep("document", "pass"),
+    bannerStep("signer", "pass"),
+    bannerStep("anchor", "pass"),
+    ...SERVER_CHECK_IDS.map((id) => bannerStep(id, "pass")),
+  ];
+  assert.equal(verdictBanner(allPassSteps, false).kind, "pass");
+
+  // Current document, but one verifier check the page also shows was skipped.
+  // The server's outcome is "not passed", so the page must not say PASS either.
+  const serverSkipped = withLegacyOutcome(
+    serverChecks.map((c) =>
+      c.name === "credential_version_advanced"
+        ? { name: c.name, passed: false, status: "skip" as const, detail: "check did not run" }
+        : c,
+    ),
+    false,
+  );
+  assert.equal(serverSkipped.passed, false);
+  const skippedSteps = allPassSteps.map((s) =>
+    s.id === "credential_version_advanced" ? bannerStep(s.id, "skipped", "check did not run") : s,
+  );
+  assert.notEqual(verdictBanner(skippedSteps, false).kind, "pass");
 });
