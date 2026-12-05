@@ -665,7 +665,7 @@ async function countFee(deps: OldKeyDeps, hash: Hex, now: number): Promise<void>
   try {
     if (deps.chargedFeeTinybars) fee = await deps.chargedFeeTinybars(hash);
   } catch (e) {
-    console.error(`[old-key] fee read failed for ${hash}; counted ${FEE_FALLBACK_TINYBARS} tinybars`, e instanceof Error ? e.message : e);
+    console.error(`[old-key] fee read failed for ${hash}; counted ${FEE_FALLBACK_TINYBARS} tinybars`, sanitize(e instanceof Error ? e.message : String(e)));
   }
   try {
     if (deps.writeFee) deps.writeFee(fee, now);
