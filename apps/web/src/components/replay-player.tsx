@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { TimelineList } from "@/components/timeline";
+import { firstLine } from "@/lib/captions";
 import { delayUntilNext, replayTimelineStatus, type ReplaySpeed } from "@/lib/replay";
 import type { Job } from "@continuum/shared";
 
@@ -81,7 +82,7 @@ export function ReplayPlayer({ job }: { job: Job }) {
 
       <div className="rounded-lg border border-line bg-bg/40 p-5">
         <h2 className="text-base font-semibold text-ink">{job.kind.replace(/_/g, " ")}</h2>
-        {job.error && done && <p className="mt-2 text-sm text-red">{job.error}</p>}
+        {job.error && done && <p className="mt-2 text-sm text-red">{firstLine(job.error)}</p>}
         {total === 0 ? (
           <p className="mt-4 text-sm text-ink-3">This job has no timeline events to replay.</p>
         ) : (

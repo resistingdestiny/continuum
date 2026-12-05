@@ -1,21 +1,28 @@
 "use client";
 
 import { StatusBadge, TxLink } from "@/components/primitives";
-import { captionForStatus } from "@/lib/captions";
+import { captionForStatus, firstLine } from "@/lib/captions";
 import { formatTime } from "@/lib/format";
-import { collapseTimeline, type CollapsedStep } from "@/lib/timeline";
+import { checkRowKind, collapseTimeline, type CheckRow, type CollapsedStep } from "@/lib/timeline";
 import type { Job, TimelineEvent } from "@continuum/shared";
 
-function CheckList({ checks }: { checks: { name: string; passed: boolean; detail: string }[] }) {
+function CheckList({ checks }: { checks: CheckRow[] }) {
   if (checks.length === 0) return null;
-  const failed = checks.filter((c) => !c.passed);
-  const passed = checks.filter((c) => c.passed);
+  const skipped = checks.filter((c) => checkRowKind(c) === "skip");
+  const failed = checks.filter((c) => checkRowKind(c) === "fail");
+  const passed = checks.filter((c) => checkRowKind(c) === "pass");
   return (
     <div className="mt-2 space-y-1.5">
       {failed.map((c) => (
         <div key={c.name} className="rounded-md border border-red/40 bg-red-soft p-2.5 text-sm">
           <div className="font-semibold text-red">{c.name} failed</div>
-          {c.detail && <div className="mt-0.5 text-ink-2">{c.detail}</div>}
+          {c.detail && <div className="mt-0.5 text-ink-2">{firstLine(c.detail)}</div>}
+        </div>
+      ))}
+      {skipped.map((c) => (
+        <div key={c.name} className="rounded-md border border-line bg-wash p-2.5 text-sm">
+          <div className="font-semibold text-ink-3">{c.name} skipped</div>
+          {c.detail && <div className="mt-0.5 text-ink-3">{firstLine(c.detail)}</div>}
         </div>
       ))}
       {passed.length > 0 && (
@@ -53,7 +60,7 @@ function StepRow({ s, i, prev, isLast }: { s: CollapsedStep; i: number; prev?: C
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="text-base font-semibold text-ink">{ev.title}</span>
+          <span className="text-base font-semibold text-ink">{firstLine(ev.title)}</span>
           {spinning ? (
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue">
               <span className="h-3 w-3 animate-spin rounded-full border-2 border-blue border-t-transparent" />
@@ -110,7 +117,7 @@ export function JobStepper({ job }: { job: Job }) {
         <span className="mono text-xs text-ink-3">{job.jobId}</span>
         <span className="ml-auto text-xs text-ink-3">{formatTime(job.createdAt)}</span>
       </div>
-      {job.error && <p className="mt-2 text-sm text-red">{job.error}</p>}
+      {job.error && <p className="mt-2 text-sm text-red">{firstLine(job.error)}</p>}
       <TimelineList timeline={job.timeline} jobStatus={job.status} />
       {job.result?.attestationId && (
         <p className="mt-2 text-sm">
