@@ -228,12 +228,30 @@ export async function getAccountTransfers(
   return out;
 }
 
+/** A Hedera topic id: shard.realm.num, nothing else. */
+const TOPIC_ID = /^\d+\.\d+\.\d+$/;
+
+/**
+ * Mirror path for one topic message. Both segments are encoded. A sequence that is
+ * not a positive safe integer, or a topic id that is not shard.realm.num, is refused
+ * before any request is built.
+ */
+export function topicMessagePath(topicId: string, sequenceNumber: number): string {
+  if (!TOPIC_ID.test(topicId)) {
+    throw new Error(`topic id ${topicId} is not a Hedera topic id`);
+  }
+  if (typeof sequenceNumber !== "number" || !Number.isSafeInteger(sequenceNumber) || sequenceNumber < 1) {
+    throw new Error(`sequence ${String(sequenceNumber)} is not a positive integer`);
+  }
+  return `/api/v1/topics/${encodeURIComponent(topicId)}/messages/${encodeURIComponent(String(sequenceNumber))}`;
+}
+
 export function getTopicMessage(
   topicId: string,
   sequenceNumber: number,
   opts: { mirror?: MirrorClient } = {},
 ): Promise<MirrorTopicMessage> {
-  return mirrorGet<MirrorTopicMessage>(`/api/v1/topics/${topicId}/messages/${sequenceNumber}`, opts);
+  return mirrorGet<MirrorTopicMessage>(topicMessagePath(topicId, sequenceNumber), opts);
 }
 
 /** Wait until the mirror node shows an account (used after auto-creating a hollow account). */

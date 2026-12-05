@@ -195,7 +195,7 @@ export const attestationService: AttestationService = {
     return attestation;
   },
 
-  async verify(attestation: RecoveryAttestation): Promise<AttestationVerification & { outcome?: string }> {
+  async verify(attestation: RecoveryAttestation): Promise<AttestationVerification> {
     const reads = attestReads;
     const checks: NamedCheck[] = [];
     const push = (name: string, passed: boolean, detail: string) => checks.push({ name, passed, status: passed ? "pass" : "fail", detail });

@@ -28,7 +28,7 @@ export {
 } from "./boundaries.ts";
 export { attestationService, pinnedAttester, signerCheck, topicCheck } from "./attest.ts";
 export { evidenceDigest, hashablePayload } from "./digest.ts";
-export { DEFAULT_MIRROR_URL, vaultFromRotationTx, type MirrorClient } from "./mirror.ts";
+export { DEFAULT_MIRROR_URL, topicMessagePath, vaultFromRotationTx, type MirrorClient } from "./mirror.ts";
 export { VAULT_ABI } from "./vault-abi.ts";
 export * as mirror from "./mirror.ts";
 export { publishTopicMessage, continuumHederaClient } from "./hcs.ts";
