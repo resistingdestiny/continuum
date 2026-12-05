@@ -29,6 +29,7 @@ import { assessAgent } from "./assess.ts";
 import { acquireExerciseLock, releaseExerciseLock } from "./lock.ts";
 import { requireAgent, syncAgentFromVault, upsertAgent } from "./registry.ts";
 import { maybeIssuePqStatement, maybeRunTreasuryCycle } from "./post-rotation.ts";
+import { readVaultState } from "./deps.ts";
 
 const PERMITTED_PAYMENT_TINYBARS = 10_000_000n; // 0.1 HBAR
 
@@ -170,6 +171,14 @@ async function runRecoveryExerciseLocked(
     emit({ step: "policy.revalidate", title: "Policy approved the concrete replacement key", status: "success" });
 
     // 7. Guardian rotates atomically (revoke old + authorise new, same limits).
+    // A retry after an interrupted run must not rotate twice: the vault has to still be on
+    // the key this exercise started from.
+    const live = await readVaultState(agent.treasuryAddress);
+    if (live.executor.toLowerCase() !== previousExecutor.toLowerCase()) {
+      throw new Error(
+        `vault executor is ${live.executor}, not ${previousExecutor} that this exercise started from; not rotating again (sync the agent from the vault first)`,
+      );
+    }
     emit({ step: "guardian.rotate", title: "Guardian rotates the executor on the vault", status: "running" });
     const guardian = await getGuardianVault();
     const rotationTx = await guardian.rotateExecutor(
@@ -251,6 +260,7 @@ async function runRecoveryExerciseLocked(
       treasuryBalanceBefore: balanceBefore,
       permittedOutflows: PERMITTED_PAYMENT_TINYBARS,
       ensUpdateTx: ensTx,
+      attackTx: attackerTx,
     });
     const failedChecks = verification.checks.filter((c) => !c.passed).map((c) => c.name);
     emit({
@@ -265,36 +275,55 @@ async function runRecoveryExerciseLocked(
     // 13. Attestation.
     emit({ step: "attest", title: "Issuing recovery attestation", status: "running" });
     const attestationService = await getAttestationService();
+    let postRecoveryConfigurationHash: string | undefined;
+    try {
+      const after = await readVaultState(agent.treasuryAddress);
+      postRecoveryConfigurationHash = sha256Hex(canonicalJson({ vault: after, policy: agent.policy }));
+    } catch (e) {
+      emit({ step: "attest", title: `Post-recovery configuration not read: ${(e as Error).message}`, status: "warning" });
+    }
     const draft: Omit<RecoveryAttestation, "evidenceHash" | "signature" | "hcsReference" | "issuer"> = {
       attestationId: newId("att"),
       agentId,
       incidentId: incident.incidentId,
       testScenario: "controlled_executor_key_compromise",
       configurationHash: sha256Hex(canonicalJson({ vault: posture.vault, policy: agent.policy })),
+      vault: agent.treasuryAddress,
+      postRecoveryConfigurationHash,
       previousExecutionAccount: previousExecutor,
       replacementExecutionAccount: replacement.address,
       revocationTransaction: rotationTx,
       replacementTransaction: rotationTx,
       verificationTransaction: permittedTx,
       rejectedOldAuthorityTransaction: rejectedTx,
+      attackTransaction: attackerTx,
       ensUpdateTransaction: ensTx,
       treasuryBalanceBefore: balanceBefore.toString(),
       treasuryBalanceAfter: verification.treasuryBalanceAfter.toString(),
       recoveryDurationMs: Date.now() - detectedAt,
       identityContinuityVerified: verification.identityContinuityVerified,
       testResult: verification.passed ? "passed" : "failed",
-      checks: [
-        ...verification.checks,
-        ...(pq.statementHash
-          ? [{ name: "pq_credential_statement", passed: true, detail: `PQ credential statement ${pq.statementHash} published to HCS (${pq.publishTxRef?.url ?? "no ref"}).` }]
-          : []),
-      ],
+      checks: verification.checks,
+      pqStatement:
+        pq.statementHash && pq.publicKeyHash
+          ? {
+              statementHash: pq.statementHash,
+              publicKeyHash: pq.publicKeyHash,
+              url: `${env.publicApiBase()}/api/pq/statements/${pq.statementHash}`,
+              hcsUrl: pq.publishTxRef?.url,
+              signatureValid: pq.signatureValid ?? false,
+              matchesRotation: pq.matchesRotation ?? false,
+            }
+          : undefined,
       issuedAt: nowIso(),
       expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
       limitations: [
         "Exercise performed on Hedera testnet with a controlled, consented key compromise.",
         "Revocation and rotation are a single atomic rotateExecutor transaction.",
         "Covers executor key compromise only; recovery authority and guardian compromise are out of scope.",
+        "Covers the vault named in this attestation; other vaults the same key may control are not checked.",
+        "In this demo the harness plays the customer agent (Atlas) and signs its executor transactions from Atlas's keystore on the same host as Continuum.",
+        "The post-quantum statement is an experiment: its signature and fields are checked, but its key is not anchored on chain or in ENS, so it is not part of the result.",
       ],
     };
     const attestation = await attestationService.issue(draft);

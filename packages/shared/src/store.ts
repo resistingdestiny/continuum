@@ -15,7 +15,8 @@ export type DocKind =
   | "payment"
   | "posture"
   | "event"
-  | "kv";
+  | "kv"
+  | "pq_statement";
 
 let db: DatabaseSync | undefined;
 
