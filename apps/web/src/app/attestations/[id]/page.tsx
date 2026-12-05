@@ -321,7 +321,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                 <div className="text-sm">
                   <p className="font-medium text-ink-2">Verification is not available right now</p>
                   <p className="mt-1 text-ink-3">The verify endpoint may be payment gated, rate limited, or not wired yet.</p>
-                  <p className="mono mt-2 text-xs text-ink-3">{verifyState.message}</p>
+                  <p className="mono mt-2 text-xs text-ink-3">{firstLine(verifyState.message)}</p>
                 </div>
               )}
               {verifyState.state === "ready" && <VerifyResult view={verifyState.data} />}
