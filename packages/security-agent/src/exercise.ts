@@ -124,6 +124,18 @@ async function runRecoveryExerciseLocked(
       setIncidentStatus(incident, "escalated");
       return { incidentId: incident.incidentId, decisionId: decision.decisionId };
     }
+    if (incident.exercise) {
+      // A controlled exercise tests rotation on a shared exercise vault. Freezing it would block every
+      // later exercise until the agent's cold recovery key unfreezes it, so the exercise records the
+      // decision and stops; a real incident executes the freeze below.
+      emit({
+        step: "exercise.stop",
+        title: "Decision was to restrict execution; the exercise records it without freezing the exercise vault.",
+        status: "warning",
+      });
+      setIncidentStatus(incident, "escalated");
+      return { incidentId: incident.incidentId, decisionId: decision.decisionId };
+    }
     return executeRestrict(agent, incident, decision.decisionId, emit);
   }
   if (decision.recommendedAction !== "rotate_credentials" || !decision.policyValidationResult.allowed) {

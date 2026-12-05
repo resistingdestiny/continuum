@@ -290,7 +290,7 @@ test("an agent that is not exercise-eligible is refused", async () => {
   upsertAgent(agent);
 });
 
-test("an allowed restrict_execution decision freezes the vault", async () => {
+test("an allowed restrict_execution decision in an exercise is recorded without freezing the shared vault", async () => {
   upsertAgent(agent);
   let frozen = 0;
   const world = setupDeps(fakeAtlas());
@@ -338,12 +338,13 @@ test("an allowed restrict_execution decision freezes the vault", async () => {
     inputHash: "0xhash",
   });
   const r = await runRecoveryExercise("atlas", emit, { propose: restrictProposal, buildPolicyContext: policyCtx });
-  assert.equal(frozen, 1);
+  assert.equal(frozen, 0, "an exercise must never freeze the shared exercise vault");
   assert.equal(r.attestationId, undefined);
-  assert.ok(events.some((e) => e.step === "guardian.freeze" && e.status === "success" && e.txRef?.id === "0xfreeze"));
+  assert.ok(events.some((e) => e.step === "exercise.stop" && e.status === "warning"));
+  assert.ok(!events.some((e) => e.step === "guardian.freeze"));
   assert.ok(!events.some((e) => e.step === "guardian.rotate"));
   const incident = store.get<SecurityIncident>("incident", r.incidentId);
-  assert.equal(incident?.status, "resolved");
+  assert.equal(incident?.status, "escalated");
 });
 
 test("a second concurrent exercise for the same agent is refused", async () => {
