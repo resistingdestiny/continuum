@@ -114,6 +114,9 @@ function CheckPageInner() {
       setEnsSource("api");
       ensTouched.current = false;
     }
+    // A click fills the box and runs the check with that name.
+    const source = paste.trim() ? ({ kind: "paste" } as const) : apiUrl ? ({ kind: "api", url: apiUrl } as const) : null;
+    if (source) await runFrom(raw, source, applied.name);
     return applied.name;
   }
 
@@ -293,7 +296,7 @@ function CheckPageInner() {
             )}
             {ensSource === "empty" && (
               <p className="mt-1 text-xs text-ink-3">
-Leave this empty and the identity and guardian checks are skipped, so the verdict is incomplete. This name must publish this vault as continuum.treasury.
+Leave this empty and the identity check is skipped, so the verdict is incomplete. If this name has since moved to another vault, the name checks are skipped rather than failed.
               </p>
             )}
           </div>
