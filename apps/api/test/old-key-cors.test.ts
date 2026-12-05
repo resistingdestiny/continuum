@@ -16,7 +16,12 @@ process.env.PUBLIC_WEB_ORIGIN = SITE;
 
 const { app } = await import("../src/server.ts");
 
-const PATHS = ["/api/demo/try-old-key", "/api/demo/try-old-key/", "/API/demo/try-old-key"];
+const PATHS = [
+  "/api/demo/try-old-key",
+  "/api/demo/try-old-key/",
+  "/API/demo/try-old-key",
+  "/Api/Demo/Try-Old-Key/",
+];
 const OUTSIDE = "https://stranger.example";
 
 function listen(): Promise<{ server: Server; base: string }> {
