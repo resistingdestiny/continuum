@@ -304,7 +304,11 @@ async function runRecoveryExerciseLocked(
     const outcomeText = (verification as { outcome?: string }).outcome;
     let verifyTitle: string;
     let verifyStatus: "success" | "warning" | "error";
-    if (failedChecks.length > 0) {
+    if (namedChecks.length === 0) {
+      // The verifier produced nothing: that is a failure, never a quiet pass.
+      verifyTitle = "Verification failed: no checks";
+      verifyStatus = "error";
+    } else if (failedChecks.length > 0) {
       verifyTitle = `Verification failed: ${failedChecks.join(", ")}${skippedChecks.length ? `; skipped: ${skippedChecks.join(", ")}` : ""}`;
       verifyStatus = "error";
     } else if (verification.passed) {

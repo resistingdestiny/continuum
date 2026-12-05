@@ -64,6 +64,13 @@ export type GateOutcome =
   | { kind: "paid"; payment: PaymentRecord; paymentResponseHeader: string }
   | { kind: "reject"; status: number; body: Record<string, unknown>; headers: Record<string, string> };
 
+/**
+ * Runs after a payment is decoded and verified (or recognised from a previous
+ * verify) but before anything is settled or fulfilled. Returning an outcome
+ * vetoes the request: nothing is settled and no fulfilment is claimed.
+ */
+export type BeforeSettleHook = (info: { txId: string }) => GateOutcome | undefined;
+
 /** Gate-managed extra fields on the stored payment doc (beyond PaymentRecord). */
 interface StoredPayment extends PaymentRecord {
   fulfilled?: boolean;
@@ -241,7 +248,12 @@ export class X402PaymentGate {
    * PAYMENT-SIGNATURE header. Fulfillment is the caller's job and must only
    * happen when this returns `{ kind: "paid" }`.
    */
-  async settle(service: GatedService, signatureHeader: string, resourceUrl: string): Promise<GateOutcome> {
+  async settle(
+    service: GatedService,
+    signatureHeader: string,
+    resourceUrl: string,
+    opts?: { beforeSettle?: BeforeSettleHook },
+  ): Promise<GateOutcome> {
     let payload: PaymentPayload;
     try {
       payload = decodePaymentSignatureHeader(signatureHeader);
@@ -288,7 +300,7 @@ export class X402PaymentGate {
     }
     inFlight.add(txId);
     try {
-      return await this.settleLocked(service, resourceUrl, payload, requirement, txId, inspectedPayer);
+      return await this.settleLocked(service, resourceUrl, payload, requirement, txId, inspectedPayer, opts);
     } finally {
       inFlight.delete(txId);
     }
@@ -301,6 +313,7 @@ export class X402PaymentGate {
     requirement: PaymentRequirements,
     txId: string,
     inspectedPayer: string | undefined,
+    opts?: { beforeSettle?: BeforeSettleHook },
   ): Promise<GateOutcome> {
     // A payment this process has seen before: replay, retryable failure, or a
     // retry of a payment whose confirmation timed out.
@@ -314,6 +327,9 @@ export class X402PaymentGate {
       ) {
         return this.challenge(service, resourceUrl, "this payment was made for a different service; sign a fresh payment");
       }
+      // The payment was verified before its record existed; the hook runs before fulfilment.
+      const veto = opts?.beforeSettle?.({ txId });
+      if (veto) return veto;
       if (existing.settlementStatus === "settled") {
         if (existing.fulfilled) {
           // Already bought something with this payment: fresh challenge, never a second fulfilment.
@@ -353,7 +369,7 @@ export class X402PaymentGate {
       }
       // Not on chain: process it again.
     }
-    return this.settleFresh(service, resourceUrl, payload, requirement, txId, inspectedPayer);
+    return this.settleFresh(service, resourceUrl, payload, requirement, txId, inspectedPayer, opts);
   }
 
   private async settleFresh(
@@ -363,6 +379,7 @@ export class X402PaymentGate {
     requirement: PaymentRequirements,
     txId: string,
     inspectedPayer: string | undefined,
+    opts?: { beforeSettle?: BeforeSettleHook },
   ): Promise<GateOutcome> {
     const baseRecord: StoredPayment = {
       paymentId: txId,
@@ -415,6 +432,10 @@ export class X402PaymentGate {
       console.error(`[gate] facilitator verify error for ${txId}:`, e instanceof Error ? e.message : e);
       return this.reject(502, { error: "facilitator_verify_failed", message: "payment verification failed upstream; retry with the same payment header" });
     }
+
+    // Verified but not yet recorded or settled: the hook may still veto cleanly.
+    const veto = opts?.beforeSettle?.({ txId });
+    if (veto) return veto;
 
     if (!store.insertOnce("payment", txId, baseRecord)) {
       // Another presenter already holds this tx id. A retryable transport

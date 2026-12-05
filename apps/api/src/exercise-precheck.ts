@@ -4,7 +4,7 @@
  * from the contract and compared with the registered executor.
  */
 import { randomUUID } from "node:crypto";
-import type { RequestHandler } from "express";
+import type { RequestHandler, Response as ExpressResponse } from "express";
 import { env, store, type EvmAddress, type Job } from "@continuum/shared";
 import { sanitize } from "./jobs.ts";
 import { assertExerciseReady, countRotationsToday, exerciseLockHeld, getAgent } from "@continuum/security-agent";
@@ -59,6 +59,70 @@ function reserveExercise(agentId: string, now = Date.now()): string | undefined 
   return token;
 }
 
+/**
+ * Take the hold for a verified payment, called by the payment gate between
+ * verify and settle. A request that never verified a payment never holds.
+ * Returns a 409 descriptor when the slot is taken; otherwise installs the
+ * release wiring (response end, gate finish, job creation) and reserves.
+ */
+export function reserveExerciseSlot(agentId: string, res: ExpressResponse): { status: number; body: Record<string, unknown> } | undefined {
+  // The deadline already answered: the gate's late-answer path handles it.
+  if (res.headersSent || res.locals?.exerciseDeadlineFired) return undefined;
+  const token = reserveExercise(agentId);
+  if (!token) {
+    return { status: 409, body: { error: "an exercise is already running for this agent" } };
+  }
+  if (res.locals) {
+    res.locals.exerciseHold = token;
+    res.locals.exerciseHoldAgent = agentId;
+  }
+  const release = () => {
+    // The route deadline keeps the hold: a settlement may still be in flight and
+    // the gate releases when it finishes (the 10 minute backstop covers a hang).
+    if (res.locals?.exerciseHoldKeep) return;
+    releaseExerciseReservation(agentId, token);
+  };
+  // Node emits "finish" only when the response reaches a live socket, so a client that
+  // drops first would leave the hold behind. Release on res.end itself instead: the gate
+  // still ends the response (402, refusal, or 202 after the job) after a disconnect.
+  if (typeof res.end === "function") {
+    const end = res.end.bind(res) as (...args: unknown[]) => typeof res;
+    res.end = ((...args: unknown[]) => {
+      release();
+      return end(...args);
+    }) as typeof res.end;
+  }
+  res.once("finish", release);
+  return undefined;
+}
+
+/** Per-client request cap for the exercise route. In-memory, one process. */
+export const exerciseRate = {
+  maxPerMinute: Number(env.opt("EXERCISE_RATE_LIMIT_PER_MINUTE") ?? 6),
+};
+const rateHits = new Map<string, number[]>();
+
+/** Test-only: clear every rate window. */
+export function resetExerciseRateForTests(): void {
+  rateHits.clear();
+}
+
+/** 429 with Retry-After past maxPerMinute requests in a rolling minute (req.ip, trust proxy is set). */
+export const exerciseRateLimit: RequestHandler = (req, res, next) => {
+  const now = Date.now();
+  const ip = req.ip ?? "unknown";
+  const hits = (rateHits.get(ip) ?? []).filter((t) => now - t < 60_000);
+  if (hits.length >= exerciseRate.maxPerMinute) {
+    const retryAfter = Math.max(1, Math.ceil((hits[0]! + 60_000 - now) / 1000));
+    res.setHeader("Retry-After", retryAfter);
+    res.status(429).json({ error: "too many exercise requests; slow down", retryAfterSeconds: retryAfter });
+    return;
+  }
+  hits.push(now);
+  rateHits.set(ip, hits);
+  next();
+};
+
 const ROUTE_DEADLINE_MS = Number(env.opt("EXERCISE_ROUTE_DEADLINE_MS") ?? 5 * 60_000);
 
 /**
@@ -112,53 +176,16 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
   if (!agent.treasuryAddress || !agent.executionAccount) {
     return res.status(503).json({ error: "registered agent has no vault or executor; not starting" });
   }
-  // A request without a payment header never takes the hold: it runs the
-  // read-only checks and goes to the gate, which answers 402. Only a request
-  // carrying a payment reserves the slot, so free requests cannot block a payer.
-  const hasPayment = Boolean(req.header("PAYMENT-SIGNATURE") ?? req.header("X-PAYMENT"));
-  let token: string | undefined;
-  if (hasPayment) {
-    token = reserveExercise(agentId);
-    // Second in-flight paid request stops here, before the payment gate.
-    if (!token) {
-      return res.status(409).json({ error: "an exercise is already running for this agent" });
-    }
-    // The route releases with this token once the job exists.
-    if (res.locals) {
-      res.locals.exerciseHold = token;
-      res.locals.exerciseHoldAgent = agentId;
-    }
-    const release = () => {
-      // The route deadline keeps the hold: a settlement may still be in flight and
-      // the gate releases when it finishes (the 10 minute backstop covers a hang).
-      if (res.locals?.exerciseHoldKeep) return;
-      releaseExerciseReservation(agentId, token!);
-    };
-    // Node emits "finish" only when the response reaches a live socket, so a client that
-    // drops first would leave the hold behind. Release on res.end itself instead: the gate
-    // still ends the response (402, refusal, or 202 after the job) after a disconnect.
-    if (typeof res.end === "function") {
-      const end = res.end.bind(res) as (...args: unknown[]) => typeof res;
-      res.end = ((...args: unknown[]) => {
-        release();
-        return end(...args);
-      }) as typeof res.end;
-    }
-    res.once("finish", release);
-  }
+  // Read-only checks only. The hold moves to the payment gate, which reserves
+  // after the payment verifies (reserveExerciseSlot): junk or unpaid requests
+  // can never hold the slot.
   void assertExerciseReady(agent.treasuryAddress, agent.executionAccount).then(
     () => {
       // The route deadline already answered while the chain read was in flight.
-      if (res.headersSent || res.locals?.exerciseDeadlineFired) {
-        if (token) releaseExerciseReservation(agentId, token);
-        return;
-      }
+      if (res.headersSent || res.locals?.exerciseDeadlineFired) return;
       next();
     },
     (e: unknown) => {
-      // The gate never started, so no settlement can be in flight: drop the hold
-      // directly (the deadline's keep flag only protects an in-flight settle).
-      if (token) releaseExerciseReservation(agentId, token);
       const message = e instanceof Error ? e.message : String(e);
       // Fixed texts only: a raw RPC error carries the RPC URL and the request body.
       let status = 503;
