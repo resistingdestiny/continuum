@@ -1,0 +1,193 @@
+"use client";
+
+import { use, useState } from "react";
+import Link from "next/link";
+import { api } from "@/lib/api";
+import { usePoll } from "@/lib/usePoll";
+import { HashValue, StatusBadge } from "@/components/primitives";
+import { Panel, StateBox } from "@/components/panel";
+import { TxRow } from "@/components/txrow";
+import { formatHbar, formatTime, truncMiddle } from "@/lib/format";
+import type { AttestationVerification } from "@continuum/shared";
+
+export default function AttestationDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const attestation = usePoll(() => api.attestation(id), 5000);
+  const [verifyState, setVerifyState] = useState<
+    | { state: "idle" }
+    | { state: "loading" }
+    | { state: "error"; message: string }
+    | { state: "ready"; data: AttestationVerification }
+  >({ state: "idle" });
+
+  async function verify() {
+    setVerifyState({ state: "loading" });
+    try {
+      const data = await api.verify(id);
+      setVerifyState({ state: "ready", data });
+    } catch (e) {
+      setVerifyState({
+        state: "error",
+        message: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <Link href="/attestations" className="text-sm text-accent hover:underline">
+          ← all attestations
+        </Link>
+        <h1 className="mono mt-2 text-xl font-semibold text-ink">{truncMiddle(id, 12, 8)}</h1>
+      </div>
+
+      <StateBox result={attestation}>
+        {attestation.state === "ready" && (
+          <div className="space-y-6">
+            <Panel
+              title={attestation.data.testScenario}
+              subtitle={`issued ${formatTime(attestation.data.issuedAt)} · expires ${formatTime(attestation.data.expiresAt)}`}
+              action={<StatusBadge value={attestation.data.testResult} />}
+            >
+              <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm md:grid-cols-2">
+                <div>
+                  <dt className="text-ink-3">Previous execution account</dt>
+                  <dd><HashValue value={attestation.data.previousExecutionAccount} /></dd>
+                </div>
+                <div>
+                  <dt className="text-ink-3">Replacement execution account</dt>
+                  <dd><HashValue value={attestation.data.replacementExecutionAccount} /></dd>
+                </div>
+                <div>
+                  <dt className="text-ink-3">Treasury before</dt>
+                  <dd className="tabular-nums">{formatHbar(attestation.data.treasuryBalanceBefore)} HBAR</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-3">Treasury after</dt>
+                  <dd className="tabular-nums">{formatHbar(attestation.data.treasuryBalanceAfter)} HBAR</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-3">Recovery duration</dt>
+                  <dd>{(attestation.data.recoveryDurationMs / 1000).toFixed(1)} s</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-3">Identity continuity</dt>
+                  <dd>{attestation.data.identityContinuityVerified ? "verified" : "not verified"}</dd>
+                </div>
+              </dl>
+            </Panel>
+
+            <Panel title="Evidence on chain" subtitle="every link opens the live explorer">
+              <div className="divide-y divide-line">
+                <TxRow label="Revocation of compromised key" tx={attestation.data.revocationTransaction} />
+                <TxRow label="Rotation to replacement key" tx={attestation.data.replacementTransaction} />
+                <TxRow label="Permitted action by replacement" tx={attestation.data.verificationTransaction} />
+                <TxRow label="Rejected attempt by old key" tx={attestation.data.rejectedOldAuthorityTransaction} />
+                <TxRow label="ENS record update" tx={attestation.data.ensUpdateTransaction} />
+              </div>
+              <div className="mt-4 border-t border-line pt-4 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-ink-3">Evidence hash</span>
+                  <HashValue value={attestation.data.evidenceHash} />
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="text-ink-3">Signer</span>
+                  <HashValue value={attestation.data.issuer.signer} />
+                  <span className="text-ink-3">({attestation.data.issuer.ensName})</span>
+                </div>
+                {attestation.data.signature && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-ink-3">Signature</span>
+                    <HashValue value={attestation.data.signature} />
+                  </div>
+                )}
+                {attestation.data.hcsReference && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-ink-3">HCS anchor</span>
+                    <a
+                      href={attestation.data.hcsReference.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mono text-xs text-accent hover:underline"
+                    >
+                      topic {attestation.data.hcsReference.topicId} · seq {attestation.data.hcsReference.sequenceNumber} ↗
+                    </a>
+                  </div>
+                )}
+              </div>
+            </Panel>
+
+            <Panel title="Checks" subtitle="results recorded when the attestation was issued">
+              <ul className="space-y-1.5">
+                {attestation.data.checks.map((c) => (
+                  <li key={c.name} className="flex items-start gap-2 text-sm">
+                    <span className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${c.passed ? "bg-green" : "bg-red"}`} />
+                    <span className="text-ink-2">
+                      <span className="font-medium">{c.name}</span>
+                      <span className="text-ink-3"> · {c.detail}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+
+            <Panel
+              title="Verify"
+              subtitle="re-checks the attestation against live chain state through the API (a paid endpoint, rate limited)"
+              action={
+                <button
+                  type="button"
+                  onClick={() => void verify()}
+                  disabled={verifyState.state === "loading"}
+                  className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
+                >
+                  {verifyState.state === "loading" ? "Verifying…" : "Verify"}
+                </button>
+              }
+            >
+              {verifyState.state === "idle" && (
+                <p className="text-sm text-ink-3">Press verify to re-check this attestation against the chain.</p>
+              )}
+              {verifyState.state === "loading" && <p className="text-sm text-ink-3">Verification in progress…</p>}
+              {verifyState.state === "error" && (
+                <div className="text-sm">
+                  <p className="font-medium text-ink-2">Verification is not available right now</p>
+                  <p className="mt-1 text-ink-3">The verify endpoint may be payment gated, rate limited, or not wired yet.</p>
+                  <p className="mono mt-2 text-xs text-ink-3">{verifyState.message}</p>
+                </div>
+              )}
+              {verifyState.state === "ready" && (
+                <div>
+                  <p className="mb-2 text-sm">
+                    Result:{" "}
+                    <StatusBadge value={verifyState.data.valid ? "passed" : "failed"} label={verifyState.data.valid ? "valid" : "invalid"} />
+                  </p>
+                  <ul className="space-y-1.5">
+                    {verifyState.data.checks.map((c) => (
+                      <li key={c.name} className="flex items-start gap-2 text-sm">
+                        <span className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${c.passed ? "bg-green" : "bg-red"}`} />
+                        <span className="text-ink-2">
+                          <span className="font-medium">{c.name}</span>
+                          <span className="text-ink-3"> · {c.detail}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </Panel>
+
+            <Panel title="Limitations" subtitle="read these before relying on this attestation">
+              <ul className="list-disc space-y-1 pl-5 text-sm text-ink-2">
+                {attestation.data.limitations.map((l, i) => (
+                  <li key={i}>{l}</li>
+                ))}
+              </ul>
+            </Panel>
+          </div>
+        )}
+      </StateBox>
+    </div>
+  );
+}
