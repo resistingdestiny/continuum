@@ -66,7 +66,7 @@ test("recovery time uses only a passed attestation duration", () => {
   assert.equal(recoveryTimeClaim([failed]), undefined);
   assert.equal(recoveryTimeClaim([att("att_none", "passed")]), undefined);
   assert.deepEqual(recoveryTimeClaim([failed, att("att_pass", "passed", 58_900)]), {
-    text: "the key was replaced on chain in 59 seconds",
+    text: "from leak report to signed attestation in 59 seconds",
     attestationId: "att_pass",
   });
 });

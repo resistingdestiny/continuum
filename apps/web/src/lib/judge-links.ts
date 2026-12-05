@@ -33,7 +33,7 @@ export function recoveryTimeClaim(attestations: RecoveryAttestation[]): { text: 
   const passed = passedAttestation(attestations);
   if (!passed || typeof passed.recoveryDurationMs !== "number" || !Number.isFinite(passed.recoveryDurationMs)) return undefined;
   return {
-    text: `the key was replaced on chain in ${formatDuration(passed.recoveryDurationMs)}`,
+    text: `from leak report to signed attestation in ${formatDuration(passed.recoveryDurationMs)}`,
     attestationId: passed.attestationId,
   };
 }
