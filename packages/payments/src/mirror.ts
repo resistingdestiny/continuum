@@ -123,6 +123,40 @@ export async function waitForTransaction(txId: string, timeoutMs = 20_000): Prom
  * payer), over recent history. Bounded pagination so a busy account cannot
  * turn a ledger read into an unbounded crawl.
  */
+/** System accounts that collect fees: node accounts, 0.0.98 and the 0.0.800-0.0.802 fee/reward accounts. */
+function isFeeAccount(account: string): boolean {
+  const m = /^0\.0\.(\d+)$/.exec(account);
+  return !!m && Number(m[1]) < 1000;
+}
+
+/**
+ * Fees one account actually paid in a transaction. When it is the payer, that is charged_tx_fee.
+ * EVM calls sent through a JSON-RPC relay list the relay as payer while the signer pays the gas,
+ * so otherwise count the part of this account's debit that went to fee accounts, after taking out
+ * anything other accounts paid toward those fees.
+ */
+export function feePaidBy(tx: MirrorTransaction, accountId: string): bigint {
+  if (txPayerAccount(tx.transaction_id ?? "") === accountId) {
+    return typeof tx.charged_tx_fee === "number" ? BigInt(tx.charged_tx_fee) : 0n;
+  }
+  let debit = 0n;
+  let feeCredits = 0n;
+  let othersDebits = 0n;
+  for (const t of tx.transfers ?? []) {
+    const amt = BigInt(t.amount);
+    if (t.account === accountId) {
+      if (amt < 0n) debit += -amt;
+    } else if (amt > 0n && isFeeAccount(t.account)) {
+      feeCredits += amt;
+    } else if (amt < 0n) {
+      othersDebits += -amt;
+    }
+  }
+  const mine = feeCredits - othersDebits;
+  if (mine <= 0n) return 0n;
+  return debit < mine ? debit : mine;
+}
+
 export async function networkFeesPaidBy(accountId: string, maxPages = 5): Promise<bigint> {
   const base = env.mirrorNodeUrl().replace(/\/+$/, "");
   let url: string | null =
@@ -130,12 +164,7 @@ export async function networkFeesPaidBy(accountId: string, maxPages = 5): Promis
   let total = 0n;
   for (let page = 0; page < maxPages && url; page++) {
     const body: TransactionListPage = await getJson<TransactionListPage>(url);
-    for (const tx of body.transactions ?? []) {
-      const payer = txPayerAccount(tx.transaction_id ?? "");
-      if (payer === accountId && typeof tx.charged_tx_fee === "number") {
-        total += BigInt(tx.charged_tx_fee);
-      }
-    }
+    for (const tx of body.transactions ?? []) total += feePaidBy(tx, accountId);
     const next: string | null | undefined = body.links?.next;
     url = next ? `${base}${next}` : null;
   }

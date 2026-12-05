@@ -506,3 +506,34 @@ test("reconcile includes pending records and leaves an invisible one pending", a
   }
 });
 
+
+test("network fees: relayed EVM calls are charged to the signer, x402 transfers to the fee payer", async () => {
+  const { feePaidBy } = await import("../src/mirror.ts");
+  const relayed = {
+    transaction_id: "0.0.7314364-1796467000-1",
+    result: "SUCCESS",
+    name: "ETHEREUMTRANSACTION",
+    charged_tx_fee: 12232032,
+    transfers: [
+      { account: "0.0.5001", amount: -12232032 },
+      { account: "0.0.802", amount: 12232032 },
+    ],
+  };
+  assert.equal(feePaidBy(relayed, "0.0.5001"), 12232032n);
+  assert.equal(feePaidBy(relayed, "0.0.7314364"), 12232032n, "payer is charged its charged_tx_fee");
+  const x402 = {
+    transaction_id: "0.0.7162784-1796467001-2",
+    result: "SUCCESS",
+    name: "CRYPTOTRANSFER",
+    charged_tx_fee: 120000,
+    transfers: [
+      { account: "0.0.5001", amount: -1000000 },
+      { account: "0.0.6002", amount: 1000000 },
+      { account: "0.0.7162784", amount: -120000 },
+      { account: "0.0.98", amount: 100000 },
+      { account: "0.0.802", amount: 20000 },
+    ],
+  };
+  assert.equal(feePaidBy(x402, "0.0.5001"), 0n, "a buyer whose fee the facilitator covered paid no fee");
+  assert.equal(feePaidBy(x402, "0.0.6002"), 0n);
+});

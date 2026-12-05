@@ -161,6 +161,24 @@ app.get("/api/attestations/:id/verify", (req, res, next) => {
   }
 });
 
+/**
+ * Mirror-node reconciliation of every ledger record. Runs at startup and every 5 minutes so a
+ * payment whose confirmation lagged is upgraded from pending, and the last report is public.
+ */
+let lastReconcile: unknown;
+async function runReconcile(): Promise<void> {
+  try {
+    const { reconcile } = (await import("@continuum/payments")) as { reconcile: () => Promise<unknown> };
+    lastReconcile = await reconcile();
+  } catch (e) {
+    console.warn("[api] reconcile failed:", sanitize(e instanceof Error ? e.message : String(e)));
+  }
+}
+app.get("/api/ledger/reconcile", (_req, res) => {
+  if (!lastReconcile) return res.status(503).json({ error: "first reconciliation still running" });
+  res.json(lastReconcile);
+});
+
 app.get("/api/ledger", async (_req, res, next) => {
   try {
     const { ledgerSummary } = await import("./ledger.ts");
@@ -185,6 +203,8 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
 const port = env.apiPort();
 app.listen(port, "127.0.0.1", async () => {
   console.log(`[api] continuum listening on 127.0.0.1:${port}`);
+  void runReconcile();
+  setInterval(() => void runReconcile(), 5 * 60_000).unref();
   try {
     const sa = (await import("@continuum/security-agent")) as Record<string, unknown>;
     const reg = sa.registerAtlasFromEnv as (() => Promise<unknown>) | undefined;
