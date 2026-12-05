@@ -10,6 +10,23 @@ import { assertExerciseReady, countRotationsToday, exerciseLockHeld, getAgent } 
 
 const EXERCISE_COOLDOWN_MS = Number(env.opt("EXERCISE_COOLDOWN_MS") ?? 3 * 60_000);
 
+/** Held from precheck until the payment gate rejects, the response ends without a job, or the job is created. */
+const reserved = new Set<string>();
+
+export function exerciseReserved(agentId: string): boolean {
+  return reserved.has(agentId);
+}
+
+export function releaseExerciseReservation(agentId: string): void {
+  reserved.delete(agentId);
+}
+
+function reserveExercise(agentId: string): boolean {
+  if (reserved.has(agentId)) return false;
+  reserved.add(agentId);
+  return true;
+}
+
 export const exercisePrecheck: RequestHandler = (req, res, next) => {
   const agentId = String(req.body?.agentId ?? "");
   const agent = store.get<{ exerciseEligible?: boolean; treasuryAddress?: EvmAddress; executionAccount?: EvmAddress }>("agent", agentId);
@@ -34,9 +51,19 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
   if (!agent.treasuryAddress || !agent.executionAccount) {
     return res.status(503).json({ error: "registered agent has no vault or executor; not starting" });
   }
+  // Second in-flight request stops here, before the payment gate.
+  if (!reserveExercise(agentId)) {
+    return res.status(409).json({ error: "an exercise is already running for this agent" });
+  }
+  const release = () => releaseExerciseReservation(agentId);
+  // finish covers a payment-gate rejection and a response that ends without a job.
+  // close covers a client that drops the connection before that response is written.
+  res.once("finish", release);
+  res.once("close", release);
   void assertExerciseReady(agent.treasuryAddress, agent.executionAccount).then(
     () => next(),
     (e: unknown) => {
+      release();
       const message = e instanceof Error ? e.message : String(e);
       // Fixed texts only: a raw RPC error carries the RPC URL and the request body.
       let status = 503;

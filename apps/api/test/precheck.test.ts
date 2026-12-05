@@ -5,6 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import type { Request, Response } from "express";
 
 process.env.CONTINUUM_DB = `/tmp/continuum-api-precheck-${process.pid}.db`;
@@ -26,12 +27,16 @@ store.put("agent", "atlas", {
   network: "hedera-testnet",
 });
 
-function run(body: unknown): Promise<{ status: number; payments: number; sends: number; llm: number; body: unknown }> {
+function run(
+  body: unknown,
+  opts?: { hold?: boolean },
+): Promise<{ status: number; payments: number; sends: number; llm: number; body: unknown; finish: () => void }> {
   const calls = { payments: 0, sends: 0, llm: 0 };
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("precheck did not finish")), 2000);
     const req = { body } as Request;
-    const res = {
+    const emitter = new EventEmitter();
+    const res = Object.assign(emitter, {
       headersSent: false,
       statusCode: 200,
       status(code: number) {
@@ -41,16 +46,20 @@ function run(body: unknown): Promise<{ status: number; payments: number; sends: 
       json(payload: unknown) {
         this.headersSent = true;
         clearTimeout(timer);
-        resolve({ status: this.statusCode, body: payload, ...calls });
+        resolve({ status: this.statusCode, body: payload, ...calls, finish: () => emitter.emit("finish") });
+        // A real response emits finish after the body is written.
+        queueMicrotask(() => emitter.emit("finish"));
         return this;
       },
-    };
+    });
     exercisePrecheck(req, res as unknown as Response, () => {
       calls.payments += 1;
       calls.sends += 1;
       calls.llm += 1;
       clearTimeout(timer);
-      resolve({ status: 202, body: { charged: true }, ...calls });
+      resolve({ status: 202, body: { charged: true }, ...calls, finish: () => emitter.emit("finish") });
+      // A held request is still inside the payment gate. finish is what drops the reservation.
+      if (!opts?.hold) queueMicrotask(() => emitter.emit("finish"));
     });
   });
 }
@@ -112,6 +121,30 @@ test("a rotation limit with room left lets the request through to payment", asyn
   });
   const r = await run({ agentId: "roomy" });
   assert.equal(r.status, 202);
+});
+
+test("two concurrent requests: one reaches payment, the other is refused first", async () => {
+  let releaseProbe: (v: { chainId: number; executor: typeof EXECUTOR }) => void = () => {};
+  const probe = new Promise<{ chainId: number; executor: typeof EXECUTOR }>((resolve) => {
+    releaseProbe = resolve;
+  });
+  setExerciseChainProbeForTests(() => probe);
+  const first = run({ agentId: "atlas" }, { hold: true });
+  // The first request is inside the chain read, holding the reservation.
+  await new Promise((r) => setTimeout(r, 20));
+  const second = await run({ agentId: "atlas" });
+  assert.equal(second.status, 409);
+  assert.match(JSON.stringify(second.body), /already running/);
+  assert.equal(second.payments, 0);
+  releaseProbe({ chainId: 296, executor: EXECUTOR });
+  const passed = await first;
+  assert.equal(passed.status, 202);
+  assert.equal(passed.payments, 1);
+  // Payment rejection (or any response that ends without a job) drops the hold.
+  passed.finish();
+  const after = await run({ agentId: "atlas" });
+  assert.equal(after.status, 202);
+  assert.equal(after.payments, 1);
 });
 
 test("an RPC failure refuses with 503 and a fixed message, never the raw error", async () => {
