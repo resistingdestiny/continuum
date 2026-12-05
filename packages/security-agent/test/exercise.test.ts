@@ -385,3 +385,9 @@ test("policy rejection at action time stops before any rotation", async () => {
   const r = await runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: rejectingCtx });
   assert.equal(r.attestationId, undefined);
 });
+
+test("tests never reach the live input seller", async () => {
+  const { getExternalInput } = await import("../src/deps.ts");
+  setDepsForTests({});
+  assert.equal(await getExternalInput(), undefined);
+});
