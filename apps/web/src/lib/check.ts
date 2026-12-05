@@ -838,11 +838,15 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   let ensTopicRecord: string | null = null;
   const ensHosts = [PUBLIC_HOSTS.sepoliaRpc];
   log.note(PUBLIC_HOSTS.sepoliaRpc);
+  // A failed read of Continuum's ENS name leaves the signer unchecked (incomplete). A
+  // signature that cannot be recovered is a failure.
+  let continuumEnsRead = false;
   try {
     if (!att.signature) {
       steps.push(step("signer", "Who signed it", "fail", "The document has no signature, so the signer was not recovered.", ensHosts));
     } else {
     const ens = await readEns(CONTINUUM_ENS, { textKeys: ENS_TEXT_KEYS });
+    continuumEnsRead = true;
     ensSigner = recordOf(ens, ENS_KEYS.attestationSigner);
     const topicRecord = recordOf(ens, ENS_KEYS.attestationTopic);
     ensTopicRecord = topicRecord;
@@ -889,8 +893,10 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
       step(
         "signer",
         "Who signed it",
-        "fail",
-        `Could not check the signer: ${(err as Error).message}`,
+        continuumEnsRead || !att.signature ? "fail" : "skipped",
+        continuumEnsRead || !att.signature
+          ? `Could not check the signer: ${String((err as Error).message).split("\n")[0]}`
+          : `Could not read ${CONTINUUM_ENS} to learn the published signer (${String((err as Error).message).split("\n")[0]}), so the signer was not checked`,
         ensHosts,
       ),
     );
@@ -1041,88 +1047,74 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   } else {
     log.note(PUBLIC_HOSTS.hederaRpc);
     let guardian = "";
-    let nameMoved = false;
-    let nameNotTied = false;
-    let nameUnreadable = false;
+    // Name problems (moved, not tied, unreadable) only skip identity_continuity, with the
+    // reason. The name is a visitor's input: a wrong or unreachable name never fails a proof.
+    let nameIssue = "";
     let tieDetail = "";
-    let guardianFail = "";
-    let guardianNote = ensName
-      ? `no ${ENS_KEYS.guardian} record on ${ensName}`
-      : "no ENS name entered, so no guardian record was read";
-    // The guardian is checked against guardian() of the document's own vault. It does not
-    // need the typed name: the name only adds its guardian record while it still points here.
+    // The guardian is checked against guardian() of the document's own vault, with or without
+    // a name. A recorded guardian that differs from the vault's fails. A guardian that could
+    // not be established (read error, nothing recorded) leaves the step skipped, with the reason.
+    let guardianMismatch = "";
+    let guardianUnknown = "";
+    let guardianNote = "";
+    const firstLineOf = (err: unknown) => String((err as Error)?.message ?? err).split("\n")[0];
     const checkGuardian = async (recorded: string | undefined) => {
       const suffix = tieDetail ? `. ${tieDetail}` : "";
-      let onChain: string | undefined;
+      if (!recorded) {
+        guardianUnknown = `no guardian is recorded for this attestation, so the rotation's signer was not checked${suffix}`;
+        return;
+      }
+      let onChain: string;
       try {
         onChain = await readVaultGuardian(vault.address!);
       } catch (err) {
-        guardianFail = `vault.guardian() of ${vault.address} could not be read: ${(err as Error).message}${suffix}`;
-        guardianNote = guardianFail;
+        guardianUnknown = `vault.guardian() of ${vault.address} could not be read (${firstLineOf(err)}), so the rotation's signer was not checked${suffix}`;
         return;
       }
       const match = guardianMatchesVault(recorded, onChain);
-      if (match.ok && recorded) {
+      if (match.ok) {
         guardian = recorded;
         guardianNote = `${match.detail}${suffix}`;
       } else {
-        guardianFail = `${match.detail}${suffix}`;
-        guardianNote = guardianFail;
+        guardianMismatch = `${match.detail}${suffix}`;
       }
     };
     const fromDocument = recordedGuardian(att);
+    let ensGuardian: string | undefined;
     if (ensName) {
       try {
         const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian, ENS_KEYS.treasury] });
         const treasury = nameTreasuryTie(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
         tieDetail = `${ensName}: ${treasury.detail}`;
-        if (treasury.moved) {
-          // A different vault in the record counts as a move only when the document's ENS
-          // update transaction wrote records for this name. Otherwise the name is unrelated
-          // and fails. An unreadable receipt neither confirms nor rules out a move.
+        if (treasury.tied) {
+          // The name's own guardian record counts only while the name points at this vault.
+          ensGuardian = recordOf(agentEns, ENS_KEYS.guardian) ?? undefined;
+        } else if (treasury.moved) {
+          // A different vault in the record is a move only when the document's ENS update
+          // transaction wrote records for this name. Otherwise the name is simply not this one.
           const ref = att.ensUpdateTransaction;
           if (!ref) {
-            nameNotTied = true;
-            tieDetail = `${ensName}: the name is not tied to this vault: ${treasury.detail}, and the document has no ENS update transaction that could show a move`;
-            guardianNote = tieDetail;
-            guardianFail = tieDetail;
+            nameIssue = `${ensName}: the name is not tied to this vault: ${treasury.detail}, and the document has no ENS update transaction that could show a move`;
           } else {
             log.note(PUBLIC_HOSTS.sepoliaRpc);
             try {
               const logs = await readEnsUpdateLogs(txIdOf(ref));
-              if (ensUpdateTouchedName(ensName, logs)) {
-                // Confirmed move: the name checks are skipped, not failed, and the current
-                // guardian record is not used.
-                nameMoved = true;
-                guardianNote = tieDetail;
-                if (fromDocument) await checkGuardian(fromDocument);
-              } else {
-                nameNotTied = true;
-                tieDetail = `${ensName}: the name is not tied to this vault: ${treasury.detail}, and the document's ENS update transaction wrote no record for this name`;
-                guardianNote = tieDetail;
-                guardianFail = tieDetail;
-              }
+              nameIssue = ensUpdateTouchedName(ensName, logs)
+                ? tieDetail
+                : `${ensName}: the name is not tied to this vault: ${treasury.detail}, and the document's ENS update transaction wrote no record for this name`;
             } catch (err) {
-              nameUnreadable = true;
-              tieDetail = `${ensName}: continuum.treasury names another vault, but the ENS update transaction's receipt could not be read from ${PUBLIC_HOSTS.sepoliaRpc}: ${(err as Error).message}. Whether the name moved cannot be decided.`;
-              guardianNote = tieDetail;
-              if (fromDocument) await checkGuardian(fromDocument);
+              nameIssue = `${ensName}: continuum.treasury names another vault, and the ENS update transaction's receipt could not be read (${firstLineOf(err)}), so whether the name moved cannot be decided`;
             }
           }
-        } else if (!treasury.tied) {
-          guardianNote = tieDetail;
-          guardianFail = tieDetail;
         } else {
-          await checkGuardian(fromDocument ?? recordOf(agentEns, ENS_KEYS.guardian) ?? undefined);
+          nameIssue = `${ensName}: the name is not tied to this vault: ${treasury.detail}`;
         }
       } catch (err) {
-        tieDetail = `could not read ${ensName}: ${(err as Error).message}`;
-        guardianNote = tieDetail;
-        guardianFail = tieDetail;
+        nameIssue = `could not read ${ensName}: ${firstLineOf(err)}`;
       }
-    } else if (fromDocument) {
-      await checkGuardian(fromDocument);
+      if (nameIssue) tieDetail = nameIssue;
     }
+    await checkGuardian(fromDocument ?? ensGuardian);
     const endpoints: VerifierEndpoints = {
       hederaRpcUrl: HEDERA_RPC_URL,
       sepoliaRpcUrl: SEPOLIA_RPC_URL,
@@ -1161,21 +1153,19 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         continue;
       }
       const rendered = chainStep(name, chainTitle(name), found, planned, chainHosts);
-      if (nameNotTied && (name === "identity_continuity" || name === "rotation_by_guardian")) {
-        // An unrelated name fails both checks that depend on the name.
-        rendered.status = "fail";
-        rendered.read = tieDetail;
-        rendered.hosts = ensHosts;
-      } else if ((nameMoved || nameUnreadable) && (name === "identity_continuity" || (name === "rotation_by_guardian" && !guardian && !guardianFail))) {
+      if (name === "identity_continuity" && nameIssue) {
         rendered.status = "skipped";
-        rendered.read = tieDetail;
+        rendered.read = nameIssue;
         rendered.hosts = ensHosts;
-      } else if (name === "rotation_by_guardian" && guardianFail && !planned) {
-        // A guardian mismatch fails even though the verifier skipped the step: it was
-        // given no guardian precisely because the recorded one did not match the vault.
+      } else if (name === "rotation_by_guardian" && guardianMismatch && !planned) {
+        // A real mismatch fails even though the verifier skipped the step: it was given no
+        // guardian precisely because the recorded one did not match the vault.
         rendered.status = "fail";
-        rendered.read = guardianFail;
-      } else if (name === "rotation_by_guardian") {
+        rendered.read = guardianMismatch;
+      } else if (name === "rotation_by_guardian" && !guardian && guardianUnknown && !planned) {
+        rendered.status = "skipped";
+        rendered.read = guardianUnknown;
+      } else if (name === "rotation_by_guardian" && guardianNote) {
         rendered.read = `${guardianNote}. ${rendered.read}`;
       }
       if (name === "identity_continuity" && ensName && rendered.status === "pass") {

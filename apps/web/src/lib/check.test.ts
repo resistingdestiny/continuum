@@ -835,8 +835,8 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
   assert.equal(ensUpdateTouchedName(movedName, otherLog), false);
   assert.equal(ensUpdateTouchedName(movedName, []), false);
 
-  // A receipt without a log for this name: the name is unrelated, and the checks that
-  // depend on the name fail.
+  // A receipt without a log for this name: the name is unrelated. The name is a visitor's
+  // input, so only the identity step is skipped; the guardian is still checked from the vault.
   const unrelated = await runBrowserCheck({
     ...shared,
     ensName: movedName,
@@ -845,11 +845,10 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
   });
   const unIdentity = unrelated.steps.find((s) => s.id === "identity_continuity");
   const unGuardian = unrelated.steps.find((s) => s.id === "rotation_by_guardian");
-  assert.equal(unIdentity?.status, "fail");
-  assert.equal(unGuardian?.status, "fail");
+  assert.equal(unIdentity?.status, "skipped");
+  assert.equal(unGuardian?.status, "pass");
   assert.match(unIdentity?.read ?? "", /not tied to this vault/);
-  assert.equal(unrelated.banner.kind, "fail");
-  assert.equal(unrelated.banner.label, "FAIL");
+  assert.equal(unrelated.banner.kind, "incomplete");
 
   // An unreadable receipt: neither moved nor tied, so the name checks are skipped and
   // the verdict is incomplete without the moved sentence.
@@ -869,7 +868,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
   assert.match(unreadable.banner.text, /could not be read/);
   assert.equal(/has since moved to vault/.test(unreadable.banner.text), false);
 
-  // A document with no ENS update transaction cannot show a move: the name fails.
+  // A document with no ENS update transaction cannot show a move: the name is not this one.
   const noTx = await runBrowserCheck({
     ...shared,
     att: { ...draft, ensUpdateTransaction: undefined } as RecoveryAttestation,
@@ -877,9 +876,64 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: other }),
     readEnsUpdateLogs: async () => movedLog,
   });
-  assert.equal(noTx.steps.find((s) => s.id === "identity_continuity")?.status, "fail");
+  assert.equal(noTx.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
   assert.match(noTx.steps.find((s) => s.id === "identity_continuity")?.read ?? "", /not tied to this vault/);
-  assert.equal(noTx.banner.kind, "fail");
+  // Removing the field changes the signed document, so it fails, but not because of the name.
+  const noTxFailed = noTx.steps.filter((x) => x.status === "fail").map((x) => x.id);
+  assert.ok(!noTxFailed.includes("identity_continuity") && !noTxFailed.includes("rotation_by_guardian"), noTxFailed.join(","));
+
+  // A name with no treasury record (for example the parent name), a name that cannot be
+  // read, and a guardian() read error: never FAIL on a valid proof, always INCOMPLETE.
+  const unsetTreasury = await runBrowserCheck({
+    ...shared,
+    ensName: "continuum-security.eth",
+    readEns: ensReader(account.address, { guardian: GUARDIAN }),
+    readEnsUpdateLogs: async () => movedLog,
+  });
+  assert.equal(unsetTreasury.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
+  assert.equal(unsetTreasury.steps.find((s) => s.id === "rotation_by_guardian")?.status, "pass");
+  assert.equal(unsetTreasury.banner.kind, "incomplete");
+
+  const unreadableName = await runBrowserCheck({
+    ...shared,
+    ensName: "does-not-exist.continuum-security.eth",
+    // Only the typed name fails to resolve; Continuum's own name still reads.
+    readEns: async (name: string) => {
+      if (name === "does-not-exist.continuum-security.eth") throw new Error("resolver call failed");
+      return ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT })(name);
+    },
+    readEnsUpdateLogs: async () => movedLog,
+  });
+  assert.equal(unreadableName.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
+  assert.match(unreadableName.steps.find((s) => s.id === "identity_continuity")?.read ?? "", /could not read/);
+  assert.equal(unreadableName.banner.kind, "incomplete");
+
+  // Continuum's own name unreadable: the signer is not checked, and that is incomplete, not a failure.
+  const continuumDown = await runBrowserCheck({
+    ...shared,
+    ensName: "",
+    readEns: async () => {
+      throw new Error("sepolia rpc down");
+    },
+    readEnsUpdateLogs: async () => movedLog,
+  });
+  assert.equal(continuumDown.steps.find((s) => s.id === "signer")?.status, "skipped");
+  assert.notEqual(continuumDown.banner.kind, "fail");
+  assert.notEqual(continuumDown.banner.kind, "pass");
+
+  const guardianReadError = await runBrowserCheck({
+    ...shared,
+    ensName: movedName,
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: other }),
+    readEnsUpdateLogs: async () => movedLog,
+    readVaultGuardian: async () => {
+      throw new Error("hashio 503");
+    },
+  });
+  const grGuardian = guardianReadError.steps.find((s) => s.id === "rotation_by_guardian");
+  assert.equal(grGuardian?.status, "skipped");
+  assert.match(grGuardian?.read ?? "", /could not be read/);
+  assert.equal(guardianReadError.banner.kind, "incomplete");
 
   const noName = await runBrowserCheck({
     att: draft,

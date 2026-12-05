@@ -1,5 +1,6 @@
 "use client";
 
+import { normalize } from "viem/ens";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -58,13 +59,24 @@ function StepList({ steps }: { steps: CheckStep[] }) {
   );
 }
 
+/** A name from a link is used only if it is a plausible ENS name: at most 255 characters and normalizable. */
+function validLinkName(raw: string | null): string {
+  const name = raw?.trim() ?? "";
+  if (!name || name.length > 255) return "";
+  try {
+    return normalize(name);
+  } catch {
+    return "";
+  }
+}
+
 function CheckPageInner() {
   const params = useSearchParams();
   const id = params.get("id")?.trim() ?? "";
   const [paste, setPaste] = useState("");
   // A name in the link is used as typed input: the visitor can change it, and the check
   // still requires its continuum.treasury to be this attestation's vault.
-  const linkName = params.get("name")?.trim() ?? "";
+  const linkName = validLinkName(params.get("name"));
   const [ensName, setEnsName] = useState(linkName);
   const [ensSource, setEnsSource] = useState<"document" | "api" | "typed" | "link" | "empty">(linkName ? "link" : "empty");
   const [suggestionNote, setSuggestionNote] = useState<string | null>(null);
