@@ -196,14 +196,22 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
               title="Verify"
               subtitle="re-checks the attestation against live chain state through the API (a paid endpoint, rate limited)"
               action={
-                <button
-                  type="button"
-                  onClick={() => void verify()}
-                  disabled={verifyState.state === "loading"}
-                  className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
-                >
-                  {verifyState.state === "loading" ? "Verifying…" : "Verify"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={`/check?id=${encodeURIComponent(id)}`}
+                    className="rounded-lg border border-line-2 px-4 py-2 text-sm font-medium text-ink hover:bg-wash"
+                  >
+                    Check it in your browser
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => void verify()}
+                    disabled={verifyState.state === "loading"}
+                    className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
+                  >
+                    {verifyState.state === "loading" ? "Verifying…" : "Verify"}
+                  </button>
+                </div>
               }
             >
               {verifyState.state === "idle" && (
