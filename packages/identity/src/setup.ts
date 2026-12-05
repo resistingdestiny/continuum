@@ -25,6 +25,7 @@ import {
   ethRegistrarAbi,
   ONE_YEAR_SECONDS,
   permissionedResolverAbi,
+  ROLE_SET_ADDRESS,
   ROLE_SET_TEXT,
   userRegistryAbi,
   V2_DEFAULT_OWNER_ROLE_BITMAP,
@@ -33,11 +34,13 @@ import {
   v2RegistryAbi,
 } from "./constants.ts";
 import {
+  coinTypeResource,
   computeOwnedResolverAddress,
   defaultUserRegistrySalt,
   dnsEncode,
   encodeMulticall,
   keyResource,
+  setterCalldataForCoinType,
   setterCalldataForTextKey,
 } from "./encoding.ts";
 import { findV2Entry, readText } from "./registry.ts";
@@ -383,15 +386,18 @@ export async function ensureRecords(opts: {
 }
 
 /**
- * EAC delegation: grant `operator` ROLE_SET_TEXT on each delegated key's resource so it can
- * update ONLY those text records on names served by this resolver. Granting requires the
- * caller to hold the admin role (the resolver owner has ALL_ROLES from initialize).
+ * EAC delegation: grant `operator` ROLE_SET_TEXT on each delegated key's resource plus
+ * ROLE_SET_ADDRESS on the Hedera coinType (so the execution address record tracks rotations),
+ * on names served by this resolver. Granting requires the caller to hold the admin role
+ * (the resolver owner has ALL_ROLES from initialize).
  */
 export async function ensureOperatorDelegation(opts: {
   client: PublicClient;
   wallet: Wallet; // resolver owner (the agent's ENS controller)
   resolver: Address;
   operator: Address;
+  /** coinType for the execution address record (Hedera testnet: evmCoinType(296)) */
+  executionCoinType: bigint;
   report: Report;
 }): Promise<void> {
   const { client, wallet, resolver, operator, report } = opts;
@@ -413,8 +419,23 @@ export async function ensureOperatorDelegation(opts: {
       );
     }
   }
+  const hasAddr = await client.readContract({
+    address: resolver,
+    abi: permissionedResolverAbi,
+    functionName: "hasRoles",
+    args: [coinTypeResource(opts.executionCoinType), ROLE_SET_ADDRESS, operator],
+  });
+  if (!hasAddr) {
+    calls.push(
+      encodeFunctionData({
+        abi: permissionedResolverAbi,
+        functionName: "grantSetterRoles",
+        args: [setterCalldataForCoinType(opts.executionCoinType), operator],
+      }),
+    );
+  }
   if (calls.length === 0) {
-    report.push({ step: "eac.grant", skipped: true, detail: `operator ${operator} already holds all delegated key roles` });
+    report.push({ step: "eac.grant", skipped: true, detail: `operator ${operator} already holds all delegated roles` });
     return;
   }
   await sendAndWait(
@@ -423,7 +444,7 @@ export async function ensureOperatorDelegation(opts: {
     { to: resolver, data: encodeMulticall(calls) },
     "eac.grant",
     report,
-    `granted ${operator} setText on: ${OPERATOR_DELEGATED_KEYS.join(", ")}`,
+    `granted ${operator} setText on: ${OPERATOR_DELEGATED_KEYS.join(", ")} + setAddress on coinType ${opts.executionCoinType}`,
   );
 }
 

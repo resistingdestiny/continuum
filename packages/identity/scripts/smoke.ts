@@ -9,14 +9,17 @@
  */
 import { encodeFunctionData, isAddressEqual, type Address } from "viem";
 import { getEnsResolver, normalize } from "viem/ens";
-import { ENS_KEYS, env } from "@continuum/shared";
+import { ENSIP26, ENSIP28, ENS_KEYS, env } from "@continuum/shared";
 import {
   dnsEncode,
-  encodeMulticall,
   encodeSetText,
   ensKeys,
+  ENSV2_SEPOLIA,
+  erc7930Eip155,
   identity,
   permissionedResolverAbi,
+  readData,
+  readText,
   sepoliaPublicClient,
 } from "../src/index.ts";
 
@@ -33,6 +36,16 @@ async function main() {
     for (const [k, v] of Object.entries(resolved.records)) {
       console.log(`  ${k} = ${v.length > 120 ? `${v.slice(0, 120)}...` : v}`);
     }
+    // ENSIP-25/28 extras. The companion id record may name a non-canonical registry,
+    // so also probe the canonical Sepolia registry with that id.
+    const agentId = await readText(client, name, ENS_KEYS.erc8004AgentId).catch(() => null);
+    if (agentId) {
+      const registry7930 = erc7930Eip155(11155111, ENSV2_SEPOLIA.erc8004IdentityRegistry).toLowerCase();
+      const key = ENSIP26.agentRegistration(registry7930, agentId);
+      console.log(`  ${key} = ${await readText(client, name, key)}`);
+    }
+    const owned = await readData(client, name, ENSIP28.accounts(11155111)).catch(() => null);
+    if (owned) console.log(`  ${ENSIP28.accounts(11155111)} = ${owned}`);
   }
 
   // Dry-run of the operator-signed execution record update against Atlas's name.
@@ -73,6 +86,23 @@ async function main() {
     console.log(`EAC negative check: operator write to ${ENS_KEYS.treasury} reverted as expected (${unauthorized ? "EACUnauthorizedAccountRoles" : msg.slice(0, 120)})`);
     if (!unauthorized) process.exitCode = 1;
   }
+  // ... and must NOT be able to write a non-delegated address record (ETH coinType 60).
+  try {
+    await client.simulateContract({
+      account: operator,
+      address: resolver,
+      abi: permissionedResolverAbi,
+      functionName: "setAddress",
+      args: [dnsEncode(atlasName), 60n, operator],
+    });
+    console.log("EAC negative check FAILED: operator could set address[60] (not delegated)");
+    process.exitCode = 1;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const unauthorized = /EACUnauthorizedAccountRoles|revert/i.test(msg);
+    console.log(`EAC negative check: operator write to address[60] reverted as expected (${unauthorized ? "EACUnauthorizedAccountRoles" : msg.slice(0, 120)})`);
+    if (!unauthorized) process.exitCode = 1;
+  }
 
   // Continuity check against the live records.
   if (currentExec) {
@@ -86,12 +116,13 @@ async function main() {
   }
 
   // Optional: one real operator-signed write through the delegated EAC path.
+  // Re-asserts the current execution text and brings the Hedera coinType address in line
+  // with it. Does not bump the credential version and does not touch treasury.
   if (process.argv.includes("--live")) {
     if (!currentExec) throw new Error("cannot do a live write: continuum.execution unset");
     const tx = await identity.setExecutionRecords(atlasName, {
       executionAccount: currentExec as `0x${string}`,
       credentialVersion: currentVersion,
-      status: "protected",
     });
     console.log(`\nlive setExecutionRecords: ${tx.url} (${tx.status})`);
     if (tx.status !== "success") process.exitCode = 1;

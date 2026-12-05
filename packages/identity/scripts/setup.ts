@@ -10,6 +10,7 @@
 import { writeFileSync, readFileSync } from "node:fs";
 import { createPublicClient, getAddress, http, parseAbi, type Address } from "viem";
 import { hederaTestnet } from "viem/chains";
+import { getEnsResolver, normalize } from "viem/ens";
 import { ENS_KEYS, env, evmCoinType, HEDERA_TESTNET } from "@continuum/shared";
 import {
   encodePaymentPreference,
@@ -45,6 +46,27 @@ async function main() {
   const continuum = asWallet(ensKeys.continuumController());
   const operator = asWallet(ensKeys.continuumOperator());
   const atlas = asWallet(ensKeys.atlasController());
+  const hederaCoinType = BigInt(evmCoinType(HEDERA_TESTNET.evmChainId));
+
+  // Minimal mode: only (re)apply the operator delegation on Atlas's resolver. Used to extend
+  // grants without touching live records.
+  if (process.argv.includes("--delegation-only")) {
+    const atlasName = env.req("ATLAS_ENS_NAME");
+    const resolver = await getEnsResolver(client, { name: normalize(atlasName) });
+    if (!resolver) throw new Error(`no resolver for ${atlasName}`);
+    await ensureOperatorDelegation({
+      client,
+      wallet: atlas,
+      resolver: getAddress(resolver),
+      operator: operator.account.address,
+      executionCoinType: hederaCoinType,
+      report,
+    });
+    for (const s of report) {
+      console.log(`${s.skipped ? "SKIP" : "OK  "} ${s.step}${s.url ? ` ${s.url}` : ""}${s.detail ? `  (${s.detail})` : ""}`);
+    }
+    return;
+  }
 
   for (const [label, w] of [
     ["continuum controller", continuum],
@@ -69,7 +91,6 @@ async function main() {
   console.log(`parent name: ${parentName}`);
 
   // 2. Continuum resolver with initial records, then registration (commit/reveal).
-  const hederaCoinType = BigInt(evmCoinType(HEDERA_TESTNET.evmChainId));
   const continuumInitCalls = [
     encodeSetAddress(parentName, 60n, continuum.account.address),
     encodeSetAddress(parentName, hederaCoinType, continuumHedera),
@@ -143,6 +164,8 @@ async function main() {
       { key: ENS_KEYS.description, value: "Atlas: demo customer agent protected by Continuum. Holds its own keys; Continuum never sees them." },
       { key: ENS_KEYS.agentContext, value: "Atlas is an autonomous agent whose treasury, execution authority and identity are protected by Continuum. Its execution records (continuum.*) are updated by Continuum's ENS operator after a verified key rotation." },
       { key: ENS_KEYS.agentEndpointWeb, value: `${apiBase}/api/agents/atlas` },
+      // execution / version / status / treasury are initOnly: written only when empty.
+      // The recovery flow owns them after that. Never set ENS_SETUP_FORCE.
       ...(vault ? [{ key: ENS_KEYS.treasury, value: getAddress(vault), initOnly: true }] : []),
       { key: ENS_KEYS.executionAccount, value: atlasExecutorHedera, initOnly: true },
       { key: ENS_KEYS.credentialVersion, value: credentialVersion, initOnly: true },
@@ -152,12 +175,14 @@ async function main() {
     report,
   });
 
-  // 7. EAC delegation: Continuum's operator may edit ONLY the execution-related keys on Atlas's resolver.
+  // 7. EAC delegation: Continuum's operator may edit ONLY the execution-related records
+  //    on Atlas's resolver (text keys + the Hedera coinType address record).
   await ensureOperatorDelegation({
     client,
     wallet: atlas,
     resolver: atlasResolver,
     operator: operator.account.address,
+    executionCoinType: hederaCoinType,
     report,
   });
 

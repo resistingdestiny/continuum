@@ -131,6 +131,21 @@ export function keyResource(key: string): bigint {
   return BigInt(keccak256(stringToHex(key)));
 }
 
+/** EAC resource id for an address-record coin type: uint256(keccak256(abi.encode(uint256))). */
+export function coinTypeResource(coinType: bigint): bigint {
+  return BigInt(keccak256(encodeAbiParameters([{ type: "uint256" }], [coinType])));
+}
+
+/** Setter calldata whose decodeSetter extracts a coinType (grants ROLE_SET_ADDRESS on it). */
+export function setterCalldataForCoinType(coinType: bigint): Hex {
+  // name and addressBytes are ignored by decodeSetter; only the coinType defines the resource.
+  return encodeFunctionData({
+    abi: permissionedResolverAbi,
+    functionName: "setAddress",
+    args: ["0x00", coinType, "0x"],
+  });
+}
+
 // ---------- ENSIP-31 payment preferences (ERC-7930 v1 interoperable addresses) ----------
 
 /**
@@ -150,4 +165,37 @@ export function erc7930Eip155(chainId: number, address?: Address): Hex {
 /** ENSIP-31 payment-preference value: concatenated ERC-7930 addresses, no delimiters. */
 export function encodePaymentPreference(entries: { chainId: number; token?: Address }[]): Hex {
   return concat(entries.map((e) => erc7930Eip155(e.chainId, e.token)));
+}
+
+// ---------- ENSIP-28 Name Owned Accounts ----------
+
+export const ENSIP28_DOMAIN = {
+  name: "ENS Name Owned Accounts",
+  version: "1",
+  // chain where the name's records live (Sepolia)
+  chainId: 11155111,
+} as const;
+
+export const ENSIP28_CONSENT_TYPES = {
+  Consent: [
+    { name: "node", type: "bytes32" },
+    { name: "accountChainId", type: "uint256" },
+    { name: "account", type: "address" },
+    { name: "expiresAt", type: "uint256" },
+  ],
+} as const;
+
+/** `accounts[<chainId>]` value: abi.encode(address a1, address a2, ...). */
+export function encodeOwnedAccounts(accounts: Address[]): Hex {
+  return encodeAbiParameters(accounts.map(() => ({ type: "address" as const })), accounts);
+}
+
+/** `accounts-chains` value: abi.encode(uint256 chainId1, ...). */
+export function encodeOwnedAccountChains(chainIds: bigint[]): Hex {
+  return encodeAbiParameters(chainIds.map(() => ({ type: "uint256" as const })), chainIds);
+}
+
+/** `accounts[<chainId>][0x<addr>]` value: abi.encode(uint256 expiresAt, bytes signature). */
+export function encodeAccountConsent(expiresAt: bigint, signature: Hex): Hex {
+  return encodeAbiParameters([{ type: "uint256" }, { type: "bytes" }], [expiresAt, signature]);
 }

@@ -19,6 +19,11 @@ export const ENSV2_SEPOLIA = {
   subregistryImplementation: "0x9BD8a88719068D09ecee662f36C0E3856708366a",
   /** Universal Resolver proxy (same on all chains); also in viem's sepolia chain config */
   universalResolver: "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe",
+  /**
+   * Canonical ERC-8004 IdentityRegistry (CREATE2 vanity, same address on every testnet
+   * including Sepolia and Hedera testnet). Source: erc-8004/erc-8004-contracts.
+   */
+  erc8004IdentityRegistry: "0x8004A818BFB912233c491871b3d84c89A494BD9e",
 } as const;
 
 export const ethRegistrarAbi = parseAbi([
