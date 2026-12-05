@@ -46,6 +46,18 @@ Atlas (`atlas.continuum-security.eth`):
 Record keys live in `packages/shared/src/ens-records.ts` and follow ENSIP-25/26/28/31
 where those define keys.
 
+Additionally:
+
+- **ENSIP-25**: both names are registered in the canonical ERC-8004 IdentityRegistry
+  (`0x8004A818BFB912233c491871b3d84c89A494BD9e`, the same CREATE2 address on Sepolia and
+  Hedera testnet) and linked via
+  `agent-registration[<erc-7930 registry>][<agentId>] = 1`. A companion text record
+  `continuum.erc8004-agent-id` holds the id so readers can find the key. Agent ids are
+  assigned at registration time and printed by the script. See `scripts/erc8004-register.ts`.
+- **ENSIP-28**: `accounts[11155111]` lists the Sepolia accounts each name operates with,
+  each with an EIP-712 signed consent proof at `accounts[11155111][0x<addr>]`.
+  See `scripts/owned-accounts.ts`.
+
 ## Delegation (Enhanced Access Control)
 
 Atlas's controller grants Continuum's ENS operator (`CONTINUUM_ENS_OPERATOR_PK`)
@@ -57,19 +69,28 @@ Atlas's controller grants Continuum's ENS operator (`CONTINUUM_ENS_OPERATOR_PK`)
 - `continuum.status`
 - `continuum.attestation`
 
-The operator **can** update those four keys after a verified key rotation. It **cannot**
-change the name's ownership, the resolver, the treasury/guardian records, address records,
-or any other text key; `setText` on a non-delegated key reverts with
-`EACUnauthorizedAccountRoles`. Text-key grants are resolver-scoped (not name-scoped), which
-is safe here because each owner has a dedicated resolver. See `scripts/smoke.ts` for a live
-negative check.
+The operator also holds `ROLE_SET_ADDRESS` on the Hedera testnet coin type, so a rotation
+can keep the coinType address record in step with `continuum.execution`.
+
+The operator **can** update those four keys, and that one address record, after a verified
+key rotation. It **cannot** change the name's ownership, the resolver, the treasury or
+guardian records, any other coin type, or any other text key; a write outside that scope
+reverts with `EACUnauthorizedAccountRoles`. Text-key grants are resolver-scoped (not
+name-scoped), which is safe here because each owner has a dedicated resolver. See
+`scripts/smoke.ts` for a live negative check.
+
+`continuum.execution`, `continuum.credential-version`, `continuum.status` and
+`continuum.treasury` are init-only in `scripts/setup.ts`: a re-run writes them only when
+empty. After the first write the recovery flow owns them. Do not set `ENS_SETUP_FORCE`.
 
 ## Usage
 
 ```sh
-pnpm exec tsx packages/identity/scripts/fund.ts    # top up ENS keys from ENS_FUNDER_PK (idempotent)
-pnpm exec tsx packages/identity/scripts/setup.ts   # full setup, idempotent, prints Etherscan links
-pnpm exec tsx packages/identity/scripts/smoke.ts   # live reads + dry-run + EAC negative check
+pnpm exec tsx packages/identity/scripts/fund.ts              # top up ENS keys from ENS_FUNDER_PK (idempotent)
+pnpm exec tsx packages/identity/scripts/setup.ts             # full setup, idempotent, prints Etherscan links
+pnpm exec tsx packages/identity/scripts/owned-accounts.ts    # ENSIP-28 owned accounts + consent proofs
+pnpm exec tsx packages/identity/scripts/erc8004-register.ts  # ERC-8004 registration + ENSIP-25 link
+pnpm exec tsx packages/identity/scripts/smoke.ts [--live]    # live reads + dry-run + EAC negative check
 ```
 
 `identity` (from `src/index.ts`) implements `IdentityService` from `@continuum/shared`:

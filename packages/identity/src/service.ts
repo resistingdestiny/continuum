@@ -17,7 +17,7 @@ import {
   type TxRef,
 } from "@continuum/shared";
 import { sepoliaPublicClient, walletFromEnv } from "./clients.ts";
-import { encodeMulticall, encodeSetText } from "./encoding.ts";
+import { encodeMulticall, encodeSetAddress, encodeSetText } from "./encoding.ts";
 import { findV2Entry, readAddress, readData, readText } from "./registry.ts";
 
 const HEDERA_TESTNET_COIN_TYPE = BigInt(evmCoinType(HEDERA_TESTNET.evmChainId));
@@ -108,6 +108,8 @@ export async function setExecutionRecords(
   const calls: `0x${string}`[] = [
     encodeSetText(name, ENS_KEYS.executionAccount, getAddress(update.executionAccount)),
     encodeSetText(name, ENS_KEYS.credentialVersion, String(update.credentialVersion)),
+    // keep the Hedera coinType address record in sync with the current executor
+    encodeSetAddress(name, HEDERA_TESTNET_COIN_TYPE, getAddress(update.executionAccount)),
   ];
   // continuum.treasury is NOT written here: it belongs to the agent's own controller, and the
   // operator's delegation (OPERATOR_DELEGATED_KEYS) does not cover it, so the resolver would revert.

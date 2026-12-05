@@ -25,9 +25,16 @@ export {
   encodeSetData,
   encodeMulticall,
   encodePaymentPreference,
+  encodeOwnedAccounts,
+  encodeOwnedAccountChains,
+  encodeAccountConsent,
+  ENSIP28_DOMAIN,
+  ENSIP28_CONSENT_TYPES,
   erc7930Eip155,
   keyResource,
+  coinTypeResource,
   setterCalldataForTextKey,
+  setterCalldataForCoinType,
 } from "./encoding.ts";
 export { findV2Entry, isRegistered, readText, readData, readAddress, getRootRegistry } from "./registry.ts";
 export * from "./constants.ts";

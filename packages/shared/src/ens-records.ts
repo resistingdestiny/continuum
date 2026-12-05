@@ -14,6 +14,11 @@ export const ENSIP26 = {
   /** ENSIP-25 registry link: ERC-7930 registry address + agent id */
   agentRegistration: (registryErc7930: string, agentId: string | number) =>
     `agent-registration[${registryErc7930}][${agentId}]`,
+  /**
+   * Companion text record holding the ERC-8004 agent id, so readers that do not already
+   * know the id can still find the ENSIP-25 key. Not part of ENSIP-25.
+   */
+  erc8004AgentId: "continuum.erc8004-agent-id",
 } as const;
 
 /** ENSIP-28 Name Owned Accounts (data records, values are ABI-encoded). */
@@ -47,6 +52,8 @@ export const ENS_KEYS = {
   attestationSigner: "continuum.attestation-signer",
   /** ENSIP-31 payment preferences. DATA record (bytes), not text. */
   paymentPreference: ENSIP31.paymentPreference,
+  /** Companion to the ENSIP-25 key: the ERC-8004 agent id, as text. */
+  erc8004AgentId: ENSIP26.erc8004AgentId,
 } as const;
 export type EnsKey = (typeof ENS_KEYS)[keyof typeof ENS_KEYS];
 
