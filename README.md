@@ -63,7 +63,7 @@ chain data and lists every contract, transaction and attestation.
     was signed by Continuum's guardian, the leaked key's withdrawal and its retry after the rotation were
     both refused, the new key's payment moved funds, between the rotation and that payment the vault moved
     nothing else, and the ENS records name the new key. It is our code, but anyone can re-run it
-    (`packages/recovery/scripts/reverify.ts`) against the chain.
+    against the chain. See [Re-running the verifier](#re-running-the-verifier).
 11. Continuum signs an attestation that names the vault, with configuration hashes before and after, and
     publishes its hash and evidence references to an HCS topic. A job only succeeds with a passed
     attestation. As an experiment it also issues Atlas a post-quantum (ML-DSA-65) signed statement of its new
@@ -153,6 +153,35 @@ from `.env`. Deploy and ENS setup keys live in `.env.owner` and are loaded only 
 runs with `CONTINUUM_OWNER_ENV=1`; the API refuses to start if any of them is in its
 environment. The vault's recovery authority belongs to the agent's owner and its key is in
 neither file: deploys take only its address.
+
+## Re-running the verifier
+
+The verifier reads public endpoints only. From a fresh clone, with no keys and no `.env`:
+
+```bash
+pnpm install
+pnpm exec tsx packages/recovery/scripts/reverify.ts
+```
+
+That loads attestation `att_bd1876b4703b4aa1` from
+`https://continuum.benedictaltier.com/api/attestations/att_bd1876b4703b4aa1`, then re-reads
+the vault, the transactions and ENS on Hedera testnet and Sepolia. The guardian address
+comes from the `continuum.guardian` text record on `atlas.continuum-security.eth` (Sepolia);
+the script prints where it came from. A check that cannot run is printed as `SKIP`, never
+`PASS`.
+
+```bash
+# another published attestation
+pnpm exec tsx packages/recovery/scripts/reverify.ts --id att_bd1876b4703b4aa1
+
+# override the guardian, or the refused-call transaction
+pnpm exec tsx packages/recovery/scripts/reverify.ts --id att_bd1876b4703b4aa1 --guardian 0x17db64b032fc5371bb09ef5b1b76ee288f9b0ccb
+pnpm exec tsx packages/recovery/scripts/reverify.ts --id att_bd1876b4703b4aa1 --attack 0x68847c4af5b1c09b534362070f8646bd02177120d5990e6330acff06a4d3c463
+```
+
+`postRecoveryConfigurationHash` is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+(preimage fields and encoding), so the hash can be recomputed from a vault read and the
+agent's policy.
 
 ## Integrate your agent
 
