@@ -1,0 +1,419 @@
+/**
+ * Old-key demo. Every chain call is a fake: these tests never sign or send.
+ * The store is a throwaway SQLite file, so the shared data/continuum.db is untouched.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { store, type RecoveryAttestation } from "@continuum/shared";
+import {
+  checkLimits,
+  chooseRetiredKey,
+  clientIp,
+  GLOBAL_CAP,
+  MIN_KEY_BALANCE_TINYBARS,
+  parseRecipient,
+  PER_VISITOR_CAP,
+  checksumAddress,
+  clearOldKeyState,
+  DAILY_FEE_CAP_TINYBARS,
+  feeCapReached,
+  feesToday,
+  readOldKeyState,
+  recordFee,
+  releaseTry,
+  reserveTry,
+  resetOldKeyLock,
+  runOldKeyTry,
+  TRY_AMOUNT_TINYBARS,
+  visitorKey,
+  type OldKeyDeps,
+  type PublicKeyEntry,
+} from "../src/old-key.ts";
+
+/** Selector of the vault's NotExecutor error. Same bytes decodeErrorResult returns. */
+const NOT_EXECUTOR = "0xc32d1d76";
+const ACTIVE = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const RETIRED_OLD = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const RETIRED_NEW = "0xcccccccccccccccccccccccccccccccccccccccc";
+const LIVE = "0xdddddddddddddddddddddddddddddddddddddddd";
+const RECIPIENT = "0x1111111111111111111111111111111111111111";
+const SALT = "test-salt";
+const HASH = "0xabc123abc123abc123abc123abc123abc123abc123abc123abc123abc123ab12";
+
+process.env.CONTINUUM_DB = join(mkdtempSync(join(tmpdir(), "old-key-")), "test.db");
+
+function fakeReq(body: unknown, ip = "203.0.113.8"): Parameters<typeof runOldKeyTry>[0] {
+  return {
+    body,
+    ip,
+    socket: { remoteAddress: ip },
+  } as unknown as Parameters<typeof runOldKeyTry>[0];
+}
+
+function fakeRes() {
+  const res = {
+    statusCode: 200,
+    body: undefined as unknown,
+    headersSent: false,
+    status(code: number) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload: unknown) {
+      this.body = payload;
+      this.headersSent = true;
+      return this;
+    },
+  };
+  return res;
+}
+
+interface Script {
+  keys?: PublicKeyEntry[];
+  executor?: string;
+  revoked?: boolean | undefined;
+  balance?: bigint;
+  vaultBefore?: bigint;
+  vaultAfter?: bigint;
+  /** "revert" throws with NotExecutor data. "ok" resolves. */
+  simulation?: "revert" | "ok";
+  executorOf?: string;
+  knownVaults?: `0x${string}`[];
+  readExecutorOf?: (vault: string) => Promise<string>;
+  send?: () => Promise<`0x${string}`>;
+  mirror?: { result: string; errorMessage?: string | null };
+}
+
+function deps(script: Script = {}): OldKeyDeps & { sent: number } {
+  const sent = { n: 0 };
+  return {
+    get sent() {
+      return sent.n;
+    },
+    listKeys: () =>
+      script.keys ?? [
+        { address: ACTIVE, status: "active", current: true },
+        { address: RETIRED_OLD, status: "retired", current: false },
+        { address: RETIRED_NEW, status: "leaked", current: false },
+      ],
+    readExecutor: async () => script.executor ?? LIVE,
+    readExecutorOf: script.readExecutorOf ?? (async () => script.executorOf ?? "0x0000000000000000000000000000000000000001"),
+    readRevoked: async () => script.revoked ?? true,
+    knownVaults: script.knownVaults ?? ["0xaa371836a5af0f049e32be72ddeb81a865610b4a"],
+    vault: "0xaa371836a5af0f049e32be72ddeb81a865610b4a",
+    keyBalanceTinybars: async () => script.balance ?? MIN_KEY_BALANCE_TINYBARS,
+    vaultBalanceTinybars: async () => {
+      sent.n; // read twice: before, then after
+      return calls.vaultReads++ === 0 ? (script.vaultBefore ?? 40n * 100_000_000n) : (script.vaultAfter ?? 40n * 100_000_000n);
+    },
+    simulatePay: async () => {
+      if (script.simulation === "ok") return;
+      const err = new Error("execution reverted") as Error & { data?: string };
+      err.data = NOT_EXECUTOR;
+      throw err;
+    },
+    sendPay: async () => {
+      sent.n += 1;
+      if (script.send) return script.send();
+      return HASH;
+    },
+    confirmRevert: async () => script.mirror ?? { result: "CONTRACT_REVERT_EXECUTED", errorMessage: NOT_EXECUTOR, timestamp: "1.0" },
+    now: () => Date.now() + Math.floor(Math.random() * 1000),
+    salt: SALT,
+  };
+}
+
+const calls = { vaultReads: 0 };
+
+function freshDeps(script: Script = {}): OldKeyDeps & { sent: number } {
+  clearOldKeyState();
+  let reads = 0;
+  const d = deps(script);
+  d.vaultBalanceTinybars = async () => {
+    const before = script.vaultBefore ?? 40n * 100_000_000n;
+    const after = script.vaultAfter ?? before;
+    return reads++ === 0 ? before : after;
+  };
+  return d;
+}
+
+test("key choice skips the active key and the live executor", () => {
+  const keys: PublicKeyEntry[] = [
+    { address: ACTIVE, status: "active", current: true },
+    { address: RETIRED_OLD, status: "retired", current: false },
+    { address: RETIRED_NEW, status: "leaked", current: false },
+    { address: LIVE, status: "retired", current: false },
+  ];
+  const atts = [
+    { previousExecutionAccount: RETIRED_OLD as `0x${string}`, issuedAt: "2026-12-01T00:00:00.000Z", attestationId: "att_old" },
+    { previousExecutionAccount: RETIRED_NEW as `0x${string}`, issuedAt: "2026-12-04T00:00:00.000Z", attestationId: "att_new" },
+    { previousExecutionAccount: LIVE as `0x${string}`, issuedAt: "2026-12-05T00:00:00.000Z", attestationId: "att_live" },
+  ];
+  const chosen = chooseRetiredKey(keys, LIVE, atts);
+  assert.equal(chosen?.address, RETIRED_NEW);
+  assert.equal(chosen?.attestationId, "att_new");
+  assert.equal(chosen?.replacedAt, "2026-12-04T00:00:00.000Z");
+  assert.notEqual(chosen?.address.toLowerCase(), ACTIVE.toLowerCase());
+  assert.notEqual(chosen?.address.toLowerCase(), LIVE.toLowerCase());
+});
+
+test("key choice never returns the live executor even if it is the only retired key", () => {
+  const keys: PublicKeyEntry[] = [
+    { address: ACTIVE, status: "active", current: true },
+    { address: LIVE, status: "leaked", current: false },
+  ];
+  assert.equal(chooseRetiredKey(keys, LIVE, []), undefined);
+});
+
+test("recipient validation accepts 0x and 0.0.N, rejects the rest", () => {
+  assert.equal(parseRecipient(RECIPIENT).ok, true);
+  const account = parseRecipient("0.0.12345");
+  assert.equal(account.ok, true);
+  if (account.ok) assert.equal(account.address, "0x0000000000000000000000000000000000003039");
+  assert.equal(parseRecipient("0.0.0").ok, true);
+  assert.equal(parseRecipient("not-an-address").ok, false);
+  assert.equal(parseRecipient("0x1234").ok, false);
+  assert.equal(parseRecipient("0.0.x").ok, false);
+  assert.equal(parseRecipient("1.2.3").ok, false);
+  assert.equal(parseRecipient("").ok, false);
+  assert.equal(parseRecipient(123).ok, false);
+  assert.equal(parseRecipient("0x" + "ab".repeat(20) + "cd").ok, false);
+});
+
+test("a successful simulation is never sent", async () => {
+  resetOldKeyLock();
+  const d = freshDeps({ simulation: "ok" });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 500);
+  assert.equal(d.sent, 0);
+  assert.match(String((res.body as { error: string }).error), /still accepted/);
+  assert.equal(readOldKeyState().count, 0);
+});
+
+test("a low balance returns 503 and sends nothing", async () => {
+  resetOldKeyLock();
+  const d = freshDeps({ balance: MIN_KEY_BALANCE_TINYBARS - 1n });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal((res.body as { error: string }).error, "no funded old key right now");
+  assert.equal(d.sent, 0);
+});
+
+test("a reverted simulation is sent, confirmed on the mirror, and decoded", async () => {
+  resetOldKeyLock();
+  store.put("attestation", "att_new", {
+    attestationId: "att_new",
+    previousExecutionAccount: RETIRED_NEW,
+    issuedAt: "2026-12-04T12:00:00.000Z",
+  } as RecoveryAttestation);
+  const d = freshDeps({ revoked: true, vaultBefore: 4_000_000_000n, vaultAfter: 4_000_000_000n });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: "0.0.42" }), res as never, d);
+  assert.equal(res.statusCode, 200);
+  assert.equal(d.sent, 1);
+  const body = res.body as {
+    keyAddress: string;
+    replacedAt: string;
+    attestationId: string;
+    revoked: boolean;
+    to: string;
+    amountTinybars: string;
+    tx: { hash: string; hashscanUrl: string; status: string };
+    revertReason: string;
+    vaultBalanceBefore: string;
+    vaultBalanceAfter: string;
+    remainingToday: number;
+  };
+  assert.equal(body.keyAddress, RETIRED_NEW);
+  assert.equal(body.attestationId, "att_new");
+  assert.equal(body.replacedAt, "2026-12-04T12:00:00.000Z");
+  assert.equal(body.revoked, true);
+  assert.equal(body.to, checksumAddress("0x000000000000000000000000000000000000002a"));
+  assert.equal(body.amountTinybars, TRY_AMOUNT_TINYBARS.toString());
+  assert.equal(body.tx.hash, HASH);
+  assert.match(body.tx.hashscanUrl, /hashscan\.io\/testnet\/transaction\//);
+  assert.equal(body.tx.status, "reverted");
+  assert.equal(body.revertReason, "NotExecutor");
+  assert.equal(body.vaultBalanceBefore, body.vaultBalanceAfter);
+  assert.equal(body.remainingToday, PER_VISITOR_CAP - 1);
+});
+
+test("limits: cooldown, per visitor, and the daily cap", () => {
+  clearOldKeyState();
+  const ip = "198.51.100.9";
+  const salt = "limits";
+  const t0 = Date.parse("2026-12-05T10:00:00.000Z");
+  // Isolate this visitor from the earlier tests by using a fresh salt and a cleared window.
+  const first = checkLimits(ip, salt, t0);
+  assert.equal(first.ok, true);
+  reserveTry(ip, salt, t0);
+
+  const cooling = checkLimits(ip, salt, t0 + 1000);
+  assert.equal(cooling.ok, false);
+  assert.equal(cooling.status, 429);
+  assert.ok((cooling.retryAfterSeconds ?? 0) > 0);
+
+  const later = checkLimits(ip, salt, t0 + 16_000);
+  assert.equal(later.ok, true);
+  reserveTry(ip, salt, t0 + 16_000);
+  reserveTry(ip, salt, t0 + 40_000);
+  const capped = checkLimits(ip, salt, t0 + 60_000);
+  assert.equal(capped.ok, false);
+  assert.match(capped.error ?? "", /3 tries/);
+  assert.equal(capped.remainingToday, 0);
+
+  releaseTry(ip, salt, t0 + 60_000);
+  const afterRelease = checkLimits(ip, salt, t0 + 80_000);
+  assert.equal(afterRelease.ok, true);
+});
+
+test("the global daily cap is 30 and a new UTC day resets it", { concurrency: false }, () => {
+  clearOldKeyState();
+  const salt = "global";
+  const day = Date.parse("2026-12-03T12:00:00.000Z");
+  for (let i = 0; i < GLOBAL_CAP; i++) reserveTry(`10.0.0.${i}`, salt, day);
+  const blocked = checkLimits("10.1.1.1", salt, day + 60_000);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error ?? "", /used up/);
+
+  const nextDay = checkLimits("10.9.9.9", salt, Date.parse("2026-12-04T00:00:01.000Z"));
+  assert.equal(nextDay.ok, true);
+  assert.equal(nextDay.remainingToday, PER_VISITOR_CAP);
+});
+
+test("the visitor key is a salted hash and the raw IP is not stored", { concurrency: false }, () => {
+  clearOldKeyState();
+  const ip = "203.0.113.50";
+  const key = visitorKey(ip, SALT);
+  assert.equal(key.length, 64);
+  assert.equal(key.includes(ip), false);
+  assert.notEqual(visitorKey(ip, SALT), visitorKey(ip, "other-salt"));
+  reserveTry(ip, SALT, Date.parse("2026-12-02T00:00:00.000Z"));
+  const stored = JSON.stringify(readOldKeyState());
+  assert.equal(stored.includes(ip), false);
+  assert.equal(stored.includes(key), true);
+  clearOldKeyState();
+});
+
+test("client IP comes from req.ip, which Express fills from X-Forwarded-For", () => {
+  const req = fakeReq({}, "2001:db8::1");
+  assert.equal(clientIp(req), "2001:db8::1");
+  const v4 = { ip: "::ffff:198.51.100.20", socket: { remoteAddress: "127.0.0.1" } } as unknown as Parameters<typeof clientIp>[0];
+  assert.equal(clientIp(v4), "198.51.100.20");
+});
+
+test("an old-key try writes no payment record", async () => {
+  resetOldKeyLock();
+  const before = store.list("payment").length;
+  const d = freshDeps();
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }, "203.0.113.77"), res as never, d);
+  assert.equal(res.statusCode, 200);
+  assert.equal(store.list("payment").length, before);
+});
+
+const PINNED = "0xaa371836a5af0f049e32be72ddeb81a865610b4a";
+const OLDER = "0x077128e0f8ac3c09e3a54352f9c86ab0446870c8";
+
+test("a vault outside the pinned list is refused and nothing is sent", async () => {
+  const d = freshDeps();
+  d.vault = "0x1111111111111111111111111111111111111111";
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal((res.body as { error: string }).error, "not enabled for this vault");
+  assert.equal(d.sent, 0);
+});
+
+test("a key that is executor of an older vault is refused", async () => {
+  const d = freshDeps({
+    knownVaults: [PINNED, OLDER],
+    readExecutorOf: async (vault) => (vault.toLowerCase() === OLDER ? RETIRED_NEW : LIVE),
+  });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal(d.sent, 0);
+});
+
+test("a vault read error refuses the attempt", async () => {
+  const d = freshDeps({
+    knownVaults: [PINNED, OLDER],
+    readExecutorOf: async (vault) => {
+      if (vault.toLowerCase() === OLDER) throw new Error("rpc down");
+      return LIVE;
+    },
+  });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal(d.sent, 0);
+});
+
+test("isRevoked false refuses, and a failed isRevoked read refuses", async () => {
+  const notRevoked = freshDeps({ revoked: false });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, notRevoked);
+  assert.equal(res.statusCode, 503);
+  assert.equal(notRevoked.sent, 0);
+
+  const failed = freshDeps();
+  failed.readRevoked = async () => {
+    throw new Error("rpc down");
+  };
+  const res2 = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res2 as never, failed);
+  assert.equal(res2.statusCode, 503);
+  assert.equal(failed.sent, 0);
+});
+
+test("the daily fee cap refuses before anything is sent", async () => {
+  const d = freshDeps();
+  recordFee(DAILY_FEE_CAP_TINYBARS, Date.parse("2026-12-05T08:00:00.000Z"));
+  d.now = () => Date.parse("2026-12-05T09:00:00.000Z");
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 429);
+  assert.match((res.body as { error: string }).error, /fee budget/);
+  assert.equal(d.sent, 0);
+  clearOldKeyState();
+});
+
+test("a charged fee is added to today's total and a new day starts at zero", () => {
+  clearOldKeyState();
+  const day = Date.parse("2026-12-05T08:00:00.000Z");
+  recordFee(1_000_000n, day);
+  recordFee(2_000_000n, day);
+  assert.equal(feesToday(day), 3_000_000n);
+  assert.equal(feeCapReached(day), false);
+  const next = Date.parse("2026-12-06T00:00:01.000Z");
+  assert.equal(feesToday(next), 0n);
+  assert.equal(feeCapReached(next), false);
+});
+
+test("the response address is checksummed, not the raw input", async () => {
+  const d = freshDeps();
+  const res = fakeRes();
+  const raw = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+  await runOldKeyTry(fakeReq({ to: raw }), res as never, d);
+  assert.equal(res.statusCode, 200);
+  const body = res.body as { to: string };
+  assert.notEqual(body.to, raw);
+  assert.equal(body.to.toLowerCase(), raw);
+  assert.equal(body.to, checksumAddress(raw));
+  assert.match(body.to, /[A-F]/);
+});
+
+test("a bad recipient is 400 and sends nothing", async () => {
+  resetOldKeyLock();
+  const d = freshDeps();
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: "nope" }), res as never, d);
+  assert.equal(res.statusCode, 400);
+  assert.equal(d.sent, 0);
+});

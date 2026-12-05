@@ -86,6 +86,12 @@ export interface RecoveryVerificationInput {
   ensUpdateTx?: TxRef;
   /** the leaked key's refused attempt to pay a non-allowlisted address, before the rotation */
   attackTx?: TxRef;
+  /**
+   * Post-quantum statement to compare with chain state. The verifier reads executor() and
+   * credentialVersion() (or the rotation event) itself; it does not trust these fields as the
+   * expected rotation.
+   */
+  pqStatement?: { vault: string; executionAccount: string; credentialVersion: number };
 }
 export interface RecoveryVerifier {
   /** Re-reads chain state (mirror node / RPC / ENS) itself. Does NOT trust the caller's claims. */
@@ -94,6 +100,8 @@ export interface RecoveryVerifier {
     checks: { name: string; passed: boolean; detail: string }[];
     treasuryBalanceAfter: bigint;
     identityContinuityVerified: boolean;
+    /** set when input.pqStatement was supplied; computed from chain reads, not from the statement's own claims */
+    pqMatchesRotation?: boolean;
   }>;
 }
 export interface AttestationService {
@@ -102,7 +110,7 @@ export interface AttestationService {
 }
 
 // ---------- packages/customer-agent (Kimi 5): "Atlas", the protected demo agent ----------
-/** Atlas holds its own keys. Continuum never sees Atlas's private keys. */
+/** In production Atlas holds its own keys; in this demo the harness holds them in the API process. */
 export interface CustomerAgent {
   agentId: string;
   ensName: string;

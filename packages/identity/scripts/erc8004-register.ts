@@ -8,7 +8,7 @@
  * is ignored; the canonical agent id is rediscovered from this name's ENSIP-25 key, or
  * a fresh registration is minted (empty URI, then setAgentURI with the real agentId).
  *
- * Usage: pnpm exec tsx packages/identity/scripts/erc8004-register.ts
+ * Usage: CONTINUUM_OWNER_ENV=1 pnpm exec tsx packages/identity/scripts/erc8004-register.ts
  */
 import { encodeFunctionData, parseAbi, type Account, type Address, type Hex } from "viem";
 import { getEnsResolver, normalize } from "viem/ens";

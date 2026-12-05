@@ -53,6 +53,8 @@ export const api = {
   attestation: (id: string) => apiGet<RecoveryAttestation>(`/api/attestations/${id}`),
   verify: (id: string) => apiGet<AttestationVerification>(`/api/attestations/${id}/verify`),
   ledger: () => apiGet<LedgerSummary>("/api/ledger"),
+  /** One-shot job read for replay. Does not change job() or any polling helper. */
+  jobOnce: (id: string, signal?: AbortSignal) => apiGet<Job>(`/api/jobs/${id}`, signal),
 };
 
 export class ApiError extends Error {
@@ -94,4 +96,39 @@ export async function runExercise(agentId?: string): Promise<{ jobId: string }> 
     );
   }
   return body as unknown as { jobId: string };
+}
+
+/** A judge's try: a replaced key attempts to pay 1 HBAR from Atlas's vault. */
+export interface OldKeyTry {
+  keyAddress: string;
+  replacedAt?: string;
+  attestationId?: string;
+  revoked?: boolean;
+  to: string;
+  amountTinybars: string;
+  tx: { hash: string; hashscanUrl: string; status: string };
+  revertReason: string;
+  vaultBalanceBefore: string;
+  vaultBalanceAfter: string;
+  remainingToday: number;
+}
+
+export async function tryOldKey(to: string): Promise<OldKeyTry> {
+  const res = await fetch("/api/demo/try-old-key", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ to }),
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new ApiError(
+      typeof body.error === "string" ? body.error : `${res.status} ${res.statusText}`,
+      res.status,
+      {
+        retryAfterSeconds: numField(body, ["retryAfterSeconds", "retryAfter"]),
+        remainingRuns: numField(body, ["remainingToday", "remainingRuns", "remaining"]),
+      },
+    );
+  }
+  return body as unknown as OldKeyTry;
 }

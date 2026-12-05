@@ -201,6 +201,19 @@ test("HCS read-back requires the anchored txs map to match the attestation refs"
   const missing = compareAnchoredTxs({ rev: "0xrev", rot: "0xrot", pay: "0xpay" }, a);
   assert.equal(missing.passed, false);
 
+  // A message published before the refused-call field has no atk key. That is not a mismatch.
+  const older = compareAnchoredTxs(
+    { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens" },
+    a,
+  );
+  assert.equal(older.passed, true);
+
+  const wrongAtk = compareAnchoredTxs(
+    { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens", atk: "0xother" },
+    a,
+  );
+  assert.equal(wrongAtk.passed, false);
+
   const extra = compareAnchoredTxs(
     { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens", atk: "0xatk", extra: "0xno" },
     a,

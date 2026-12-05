@@ -3,7 +3,7 @@
  * so the security boundaries can be tested without a chain.
  */
 import { decodeErrorResult, type Hex, type Log } from "viem";
-import type { RecoveryAttestation, TxRef } from "@continuum/shared";
+import type { RecoveryAttestation, TxRef } from "@continuum/shared/schemas";
 import { VAULT_ABI } from "./vault-abi.ts";
 
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -158,6 +158,8 @@ export function compareAnchoredTxs(
   const got = decodedTxs as Record<string, unknown>;
   const mismatches: string[] = [];
   for (const [key, id] of Object.entries(expected)) {
+    // Messages published before the refused-call field omit `atk`. A present key must match.
+    if (key === "atk" && got[key] === undefined) continue;
     if (got[key] !== id) mismatches.push(`${key}: anchored ${String(got[key])} != attestation ${id}`);
   }
   for (const key of Object.keys(got)) {

@@ -58,3 +58,15 @@ export function releaseExerciseLock(agentId: string): void {
   const cur = store.get<LockDoc>("kv", key(agentId));
   if (cur && !cur.releasedAt) store.put("kv", key(agentId), { ...cur, releasedAt: nowIso() });
 }
+
+/** Release exercise locks for these agents. Used when the API restarts or a job passes its deadline. */
+export function releaseExerciseLocksFor(agentIds: Iterable<string>): number {
+  let n = 0;
+  for (const agentId of agentIds) {
+    const cur = store.get<LockDoc>("kv", key(agentId));
+    if (!cur || cur.releasedAt) continue;
+    store.put("kv", key(agentId), { ...cur, releasedAt: nowIso() });
+    n++;
+  }
+  return n;
+}

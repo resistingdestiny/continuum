@@ -225,6 +225,12 @@ const ENS_PARENT_TXS = {
   registrarAdmin: "0x38fcb009ff9144d45c905f1b31a058d58037026c18043a5ceefe3c40b33ac61d",
 };
 
+/** ERC-8004 identities on Sepolia, linked from continuum-security.eth and atlas via ENSIP-25 records. */
+const SEPOLIA_AGENTS = [
+  { label: "Continuum", agentId: "11728" },
+  { label: "Atlas", agentId: "11730" },
+];
+
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const WEEK_SECONDS = 7 * 24 * 3600;
 
@@ -493,7 +499,13 @@ async function main() {
       );
     }
     if (registrations.length === 0) push("| (no registrations by known owner accounts found on the mirror node) | | | | | |");
-    push("", "A transfer clears the token's `agentWallet` (ERC-8004).");
+    push("", "A transfer clears the token's `agentWallet` (ERC-8004).", "");
+    // Same canonical registry address on Sepolia; ids as linked from the ENS names (ENSIP-25).
+    push("Sepolia, same registry address:", "", "| Agent | agentId | Current owner (live `ownerOf`) |", "|---|---|---|");
+    for (const a of SEPOLIA_AGENTS) {
+      const word = await ethCall(env.sepoliaRpcUrl(), registry, `0x6352211e${BigInt(a.agentId).toString(16).padStart(64, "0")}`);
+      push(`| ${a.label} | ${a.agentId} | ${word ? ownerCell(topicAddr(word)) : "could not read"} |`);
+    }
     push("");
   }
   for (const key of Object.keys(process.env).filter((k) => k.startsWith("ERC8004") && k !== "ERC8004_IDENTITY_REGISTRY").sort()) {

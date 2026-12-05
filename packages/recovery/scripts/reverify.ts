@@ -16,6 +16,7 @@ import { normalize, packetToBytes } from "viem/ens";
 import { sepolia } from "viem/chains";
 import { ENS_KEYS, env, loadEnv, type EvmAddress, type RecoveryAttestation, type TxRef } from "@continuum/shared";
 import { checkLabel } from "../src/boundaries.ts";
+import "../src/server-env.ts";
 import { recoveryVerifier } from "../src/verify.ts";
 
 loadEnv();

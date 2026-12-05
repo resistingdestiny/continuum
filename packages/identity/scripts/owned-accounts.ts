@@ -4,7 +4,7 @@
  * (setData) written by each name's controller (resolver admin). Idempotent: skips
  * accounts whose consent record already matches.
  *
- * Usage: pnpm exec tsx packages/identity/scripts/owned-accounts.ts
+ * Usage: CONTINUUM_OWNER_ENV=1 pnpm exec tsx packages/identity/scripts/owned-accounts.ts
  */
 import { namehash, normalize, getEnsResolver } from "viem/ens";
 import { createWalletClient, getAddress, http, type Account, type Address, type Hex } from "viem";

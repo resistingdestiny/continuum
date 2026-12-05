@@ -18,6 +18,7 @@ import {
   sha256Hex,
 } from "@continuum/shared";
 import { atlas, ensureFunderBalance, guardianRotate } from "@continuum/customer-agent";
+import "../src/server-env.ts";
 import { recoveryVerifier } from "../src/verify.ts";
 import { attestationService } from "../src/attest.ts";
 import { getBalanceTinybars } from "../src/mirror.ts";

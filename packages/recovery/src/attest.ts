@@ -12,8 +12,6 @@ import {
   hashscanTopicUrl,
   HEDERA_TESTNET,
   store,
-  canonicalJson,
-  sha256Hex,
   nowIso,
   type AttestationVerification,
   type RecoveryAttestation,
@@ -21,6 +19,7 @@ import {
 } from "@continuum/shared";
 import type { AttestationService } from "@continuum/shared";
 import { addressesEqual, compareAnchoredTxs, hederaEvidenceRefs, txIdOf } from "./boundaries.ts";
+import { evidenceDigest } from "./digest.ts";
 import { publishTopicMessage } from "./hcs.ts";
 import { getContractResult, getHederaTransaction, getTopicMessage } from "./mirror.ts";
 
@@ -69,14 +68,7 @@ export function topicCheck(topicId: string | undefined, pinned: string): { passe
   return { passed, detail: passed ? `topic ${topicId} is the pinned attestation topic` : `topic ${topicId ?? "(none)"} is not the pinned topic ${pinned}` };
 }
 
-function hashablePayload(att: Partial<RecoveryAttestation>): string {
-  const clone: Record<string, unknown> = { ...att };
-  delete clone.evidenceHash;
-  delete clone.signature;
-  delete clone.hcsReference;
-  delete clone.erc8004FeedbackTx; // post-hoc metadata, like hcsReference: never part of the hash
-  return canonicalJson(clone);
-}
+// hashablePayload lives in digest.ts so a browser verifier hashes the same bytes.
 
 function compactHcsMessage(att: RecoveryAttestation, signature: string, evidenceHash: string): string {
   const msg = {
@@ -146,7 +138,7 @@ export const attestationService: AttestationService = {
       limitations,
       evidenceHash: "",
     };
-    const evidenceHash = sha256Hex(hashablePayload(base));
+    const evidenceHash = await evidenceDigest(base);
     const withHash: RecoveryAttestation = { ...base, evidenceHash };
 
     const signature = await signer.signMessage({ message: { raw: evidenceHash as Hex } });
@@ -174,7 +166,7 @@ export const attestationService: AttestationService = {
     const push = (name: string, passed: boolean, detail: string) => checks.push({ name, passed, detail });
 
     // 1. evidence hash recomputation
-    const recomputed = sha256Hex(hashablePayload(attestation));
+    const recomputed = await evidenceDigest(attestation);
     push("evidence_hash", recomputed === attestation.evidenceHash, recomputed === attestation.evidenceHash
       ? `recomputed hash matches ${attestation.evidenceHash}`
       : `recomputed ${recomputed} != claimed ${attestation.evidenceHash}`);

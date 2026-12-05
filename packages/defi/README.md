@@ -104,8 +104,9 @@ pnpm --filter @continuum/defi exec tsx scripts/run-defi-agent.ts --incident
 # decision and guard only, no signer touched
 pnpm --filter @continuum/defi exec tsx scripts/run-defi-agent.ts --dry-run
 
-# redeploy the final vault (writes packages/contracts/deployments/hedera-testnet-defi.json)
-pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts
+# deploy a vault: owner given as a checksummed address only; check first, then deploy to a new record
+CONTINUUM_OWNER_ENV=1 pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts --check-only
+CONTINUUM_OWNER_ENV=1 pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts --out deployments/<name>.json
 ```
 
 The vault address comes from `DEFI_VAULT_ADDRESS`, else

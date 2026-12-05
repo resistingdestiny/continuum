@@ -171,6 +171,27 @@ test("a fee payer whose net HBAR rose still counts charged_tx_fee", () => {
   assert.equal(items[0]?.account, BUSINESS);
 });
 
+test("a fee paid by another account is not this account's expense", () => {
+  // A reverted vault call charges the signer. Continuum's ledger only reads the
+  // business account and the guardian, so a fee paid by some other account
+  // (Atlas's retired key, a judge, anyone else) never appears here.
+  const other = "0.0.9002";
+  const reverted = tx({
+    transaction_id: `${other}@1700000099.000000000`,
+    result: "CONTRACT_REVERT_EXECUTED",
+    charged_tx_fee: 50_000,
+    transfers: [
+      { account: other, amount: -50_000 },
+      { account: "0.0.98", amount: 50_000 },
+    ],
+  });
+  assert.deepEqual(classifyDebit(reverted, BUSINESS, new Set([SELLER])), []);
+  const theirs = classifyDebit(reverted, other, new Set([SELLER]));
+  assert.equal(theirs.length, 1);
+  assert.equal(theirs[0]?.account, other);
+  assert.notEqual(theirs[0]?.account, BUSINESS);
+});
+
 test("a dash-form chain id matches an at-form stored id", () => {
   const chainId = "0.0.5001-1796465406-463407843";
   const storedId = "0.0.5001@1796465406.463407843";

@@ -1,6 +1,9 @@
 /** Job runner: dispatches to @continuum/security-agent. Lead wires the real agent at integration. */
 import { store, nowIso, type Job, type TimelineEvent } from "@continuum/shared";
 
+/** A hung RPC must not block the next run until process restart. */
+export const JOB_DEADLINE_MS = 10 * 60 * 1000;
+
 /** Deep-sanitizes strings in event data (secrets, local paths) before they reach the public store. */
 function scrub(v: unknown): unknown {
   if (typeof v === "string") return sanitize(v);
@@ -19,9 +22,73 @@ export function emitter(jobId: string) {
   };
 }
 
+async function releaseJobLock(agentId: string): Promise<void> {
+  try {
+    const sa = (await import("@continuum/security-agent")) as { releaseExerciseLock?: (id: string) => void };
+    sa.releaseExerciseLock?.(agentId);
+  } catch {
+    // lock release is best-effort; a restart also clears locks
+  }
+}
+
+/** Fail a still-open job past its deadline and release its exercise lock. */
+export async function onJobDeadline(jobId: string, agentId: string): Promise<boolean> {
+  const error = `job exceeded the ${JOB_DEADLINE_MS / 60_000} minute deadline`;
+  if (!failOpenJob(jobId, error)) return false;
+  await releaseJobLock(agentId);
+  return true;
+}
+
+/**
+ * Jobs still queued or running belong to a previous process. Mark them failed and release
+ * their exercise locks so a restart cannot block the next run.
+ */
+export async function failInterruptedJobs(): Promise<number> {
+  const agentIds = new Set<string>();
+  let n = 0;
+  for (const j of store.list<Job>("job", { limit: 500 })) {
+    if (j.status !== "queued" && j.status !== "running") continue;
+    const error = "interrupted by an API restart; start a new job";
+    store.update<Job>("job", j.jobId, (x) => ({ ...x, status: "failed", error, updatedAt: nowIso() }));
+    const ev: TimelineEvent = { at: nowIso(), step: "job.failed", title: `Job failed: ${error}`, status: "error" };
+    store.put("event", `${j.jobId}:${Date.now()}:restart`, { ...ev, jobId: j.jobId });
+    agentIds.add(j.agentId);
+    n++;
+  }
+  for (const a of store.list<{ agentId: string }>("agent", { limit: 500 })) agentIds.add(a.agentId);
+  const sa = (await import("@continuum/security-agent")) as { releaseExerciseLocksFor?: (ids: Iterable<string>) => number };
+  sa.releaseExerciseLocksFor?.(agentIds);
+  return n;
+}
+
+/** Fail a still-open job. Returns false if it already finished, so a late deadline cannot overwrite success. */
+export function failOpenJob(jobId: string, error: string): boolean {
+  const cur = store.get<Job>("job", jobId);
+  if (!cur || (cur.status !== "running" && cur.status !== "queued")) return false;
+  store.update<Job>("job", jobId, (j) => {
+    if (j.status !== "running" && j.status !== "queued") return j;
+    return { ...j, status: "failed", error, updatedAt: nowIso() };
+  });
+  const after = store.get<Job>("job", jobId);
+  if (after?.status !== "failed" || after.error !== error) return false;
+  const ev: TimelineEvent = { at: nowIso(), step: "job.failed", title: `Job failed: ${error}`, status: "error" };
+  store.put("event", `${jobId}:${Date.now()}:deadline`, { ...ev, jobId });
+  return true;
+}
+
 export async function runJob(jobId: string): Promise<void> {
   const emit = emitter(jobId);
   store.update<Job>("job", jobId, (j) => ({ ...j, status: "running", updatedAt: nowIso() }));
+  const started = store.get<Job>("job", jobId);
+  // Only a recovery exercise holds the agent's exercise lock; other jobs must never release it.
+  const holdsLock = started?.kind === "recovery_exercise";
+  const deadline = setTimeout(() => {
+    if (started?.agentId) {
+      if (holdsLock) void onJobDeadline(jobId, started.agentId);
+      else failOpenJob(jobId, `job exceeded the ${JOB_DEADLINE_MS / 60_000} minute deadline`);
+    }
+  }, JOB_DEADLINE_MS);
+  deadline.unref?.();
   try {
     const job = store.get<Job>("job", jobId)!;
     const agent = await import("@continuum/security-agent");
@@ -63,8 +130,15 @@ export async function runJob(jobId: string): Promise<void> {
     }
   } catch (e) {
     const msg = sanitize(e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 240);
-    emit({ step: "job.failed", title: `Job failed: ${msg}`, status: "error" });
-    store.update<Job>("job", jobId, (j) => ({ ...j, status: "failed", error: msg, updatedAt: nowIso() }));
+    const cur = store.get<Job>("job", jobId);
+    if (cur && (cur.status === "running" || cur.status === "queued")) {
+      emit({ step: "job.failed", title: `Job failed: ${msg}`, status: "error" });
+      store.update<Job>("job", jobId, (j) => ({ ...j, status: "failed", error: msg, updatedAt: nowIso() }));
+    }
+  } finally {
+    // The exercise releases its own lock when it ends; releasing here could free a lock
+    // that a concurrent exercise for the same agent holds.
+    clearTimeout(deadline);
   }
 }
 

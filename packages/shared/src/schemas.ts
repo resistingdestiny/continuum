@@ -234,7 +234,14 @@ export const RecoveryAttestation = z.object({
       publicKeyHash: z.string(),
       url: z.string().optional(),
       hcsUrl: z.string().optional(),
-      signatureValid: z.boolean(),
+      /** signature checks out under the key inside the statement; that key is not anchored yet */
+      selfSignatureValid: z.boolean().optional(),
+      /** older documents used this name for the same flag */
+      signatureValid: z.boolean().optional(),
+      /**
+       * statement names the executor and credential version the verifier read from the vault
+       * (or from the rotation event), not the values the statement was built with
+       */
       matchesRotation: z.boolean(),
     })
     .optional(),
@@ -290,7 +297,21 @@ export type PaymentRecord = z.infer<typeof PaymentRecord>;
 
 export const LedgerSummary = z.object({
   asOf: IsoTime,
-  revenue: z.object({ external: BaseUnits, demo: BaseUnits }),
+  revenue: z.object({
+    /** Recorded entries only. The chain view, when present, is separate. */
+    external: BaseUnits,
+    demo: BaseUnits,
+    chain: z
+      .object({
+        external: BaseUnits,
+        demo: BaseUnits,
+        unrecordedCount: z.number().int().nonnegative(),
+        unrecordedAmount: BaseUnits,
+        truncated: z.boolean(),
+        accountUrl: z.string().url().optional(),
+      })
+      .optional(),
+  }),
   expenses: z.object({
     paidInputs: BaseUnits,
     networkFees: BaseUnits,

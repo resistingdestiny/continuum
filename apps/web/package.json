@@ -8,11 +8,13 @@
     "build": "next build",
     "start": "next start -p 3790",
     "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/lib/replay.test.ts src/lib/judge-links.test.ts src/lib/check.test.ts",
     "seed:dev": "tsx scripts/seed-dev.ts",
     "record:demo": "tsx scripts/record-demo.ts"
   },
   "dependencies": {
     "@continuum/shared": "workspace:*",
+    "@continuum/recovery": "workspace:*",
     "next": "^15.5.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

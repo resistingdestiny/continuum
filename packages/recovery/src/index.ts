@@ -1,5 +1,7 @@
 // packages/recovery: compromise exercise harness, independent verifier, attestations, HCS.
-export { recoveryVerifier } from "./verify.ts";
+import "./server-env.ts";
+
+export { recoveryVerifier, verifyRecovery, verifyWithEndpoints, pinnedGuardian, pqMatchesChain, type VerifierEndpoints } from "./verify.ts";
 export {
   ACCEPTED_REJECTION_ERRORS,
   POST_RECOVERY_CONFIGURATION_HASH,
@@ -17,7 +19,9 @@ export {
   sumVaultFlows,
   vaultLogs,
 } from "./boundaries.ts";
-export { attestationService } from "./attest.ts";
+export { attestationService, pinnedAttester, signerCheck, topicCheck } from "./attest.ts";
+export { evidenceDigest, hashablePayload } from "./digest.ts";
+export { DEFAULT_MIRROR_URL, type MirrorClient } from "./mirror.ts";
 export { VAULT_ABI } from "./vault-abi.ts";
 export * as mirror from "./mirror.ts";
 export { publishTopicMessage, continuumHederaClient } from "./hcs.ts";

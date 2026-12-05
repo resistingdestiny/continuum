@@ -7,11 +7,12 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Shared interfaces, root config, API wiring, go-live | lead (Claude) | 11:35Z: definition of done met on the public URL with the windowed verifier: att_a5af7906c2424f61 passes 10/10 checks (102 s run, all real txs), posture after recovery 100/100; final vault 0xaa371836a5af0f049e32be72ddeb81a865610b4a; Kimi quota out 10:41-14:35Z, workstreams continue on Grok | external revenue needs outside teams | main |
 | Hedera accounts + funding + HCS topic | lead | done 09:50Z: 7 ECDSA accounts (0.0.11743329-35), topic 0.0.11743343 | | main |
 | Vault contract + deploy + TS client | Kimi 1 | done: vault 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 funded 40 HBAR, smoke passed, 20 forge tests green | none | ws/contracts |
-| Security agent (LLM + policy + orchestration) | Kimi 2 | exercise lock, policy-gated freeze, signal checks, and review tests in; 44 package tests green | none | ws/security-agent |
+| Security agent (LLM + policy + orchestration) | Kimi 2 | prechecks before spend, job deadline releases the lock, pq match from chain, live purchases opt-in; package tests green | none | ws/security-agent |
 | ENS identity | Kimi 3 | done 10:15Z: continuum-security.eth + atlas.continuum-security.eth live on Sepolia ENSv2 (resolvers 0x742391c65D06E5d98E78164e34A573f8bc15572F / 0xBBEb038416A96EC628BeA3196b07EC81Ca576f19), records + EAC delegation set, discoverService verified against live API | none | ws/identity |
 | x402 payments + ledger + purchase | Kimi 4 | done: gate live (remote+local facilitator), 402/settle/replay verified on testnet, ledger + mirror reconcile green, external input bought via bazaar, docs/INTEGRATION.md; review round 3 payment boundaries covered by tests | none | ws/payments |
-| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | verifier reads public chain only; re-run script loads a published attestation; job status backfill is dry-run by default | none | ws/recovery |
-| Frontend + deploy | Kimi 6 | live: recovery timeline split from paid assessments, live vault read, external revenue label | none | ws/web |
+| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | verifier reads public chain only, including from the browser check page; re-run script loads a published attestation | none | ws/recovery |
+| Frontend + deploy | Kimi 6 | live: judge page, hot-key comparison, be-a-customer page, browser check page | none | ws/web |
+| Old-key try (API + component) | api-oldkey | done: POST /api/demo/try-old-key with fakes (key choice, simulation gate, limits, 503), component unmounted | live send happens after merge, this box holds no keys | ws/api-oldkey |
 | DeFi execution | Kimi 7 | done: final vault 0x8eea840badea6049e5161079515c22669c5356a9 live, swaps both directions + HCS audit confirmed, runTreasuryCycle exported for the recovery flow, 23 forge tests green | none | ws/defi |
 | Independent QA | Kimi 8 | running since 09:43Z | | ws/review |
 | PQ identity statements (optional) | Kimi 9 | done 10:00Z: ML-DSA-65 statements + verify + tests; hashes published to HCS topic 0.0.11743343 seq 2 | | ws/pq |

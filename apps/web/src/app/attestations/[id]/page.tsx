@@ -1,14 +1,41 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { jobForAttestation } from "@/lib/replay";
 import { usePoll } from "@/lib/usePoll";
 import { HashValue, StatusBadge } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
 import { TxRow } from "@/components/txrow";
 import { formatHbar, formatTime, truncMiddle } from "@/lib/format";
 import type { AttestationVerification } from "@continuum/shared";
+
+type PqFields = {
+  statementHash?: string;
+  selfSignatureValid?: boolean;
+  /** older documents used this name */
+  signatureValid?: boolean;
+  matchesRotation?: boolean;
+};
+
+/** Older stored attestations used signatureValid; new ones use selfSignatureValid. */
+function pqSelfSignatureValid(pq: PqFields): boolean {
+  return pq.selfSignatureValid ?? pq.signatureValid ?? false;
+}
+
+function PqNote({ pq, stored }: { pq: PqFields; stored: "unknown" | "stored" | "missing" }) {
+  if (stored === "missing") {
+    return <p className="mt-1 text-xs text-ink-3">legacy: statement not stored</p>;
+  }
+  const sig = pqSelfSignatureValid(pq);
+  return (
+    <p className="mt-1 text-xs text-ink-3">
+      signature valid against the key that made it (that key is not anchored yet): {sig ? "yes" : "no"}; fields{" "}
+      {pq.matchesRotation ? "match" : "do not match"} the rotation.
+    </p>
+  );
+}
 
 function Checks({ checks }: { checks: { name: string; passed: boolean; detail: string }[] }) {
   const failed = checks.filter((c) => !c.passed);
@@ -42,6 +69,28 @@ function Checks({ checks }: { checks: { name: string; passed: boolean; detail: s
 export default function AttestationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const attestation = usePoll(() => api.attestation(id), 5000);
+  const pqHash = attestation.state === "ready" ? attestation.data.pqStatement?.statementHash : undefined;
+  const [pqStored, setPqStored] = useState<"unknown" | "stored" | "missing">("unknown");
+  useEffect(() => {
+    if (!pqHash) {
+      setPqStored("unknown");
+      return;
+    }
+    let cancelled = false;
+    setPqStored("unknown");
+    fetch(`/api/pq/statements/${pqHash}`, { cache: "no-store" })
+      .then((res) => {
+        if (!cancelled) setPqStored(res.status === 404 ? "missing" : res.ok ? "stored" : "unknown");
+      })
+      .catch(() => {
+        if (!cancelled) setPqStored("unknown");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pqHash]);
+  const jobs = usePoll(api.jobs, 5000);
+  const replayJob = jobs.state === "ready" ? jobForAttestation(jobs.data, id) : undefined;
   const [verifyState, setVerifyState] = useState<
     | { state: "idle" }
     | { state: "loading" }
@@ -111,6 +160,19 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                   <dd>{attestation.data.identityContinuityVerified ? "verified" : "not verified"}</dd>
                 </div>
               </dl>
+              <p className="mt-4 text-sm">
+                {replayJob ? (
+                  <Link href={`/replay/${replayJob.jobId}`} className="font-medium text-accent hover:underline">
+                    Replay this run
+                  </Link>
+                ) : jobs.state === "error" ? (
+                  <span className="text-ink-3">Replay is not available yet. The job list could not be loaded.</span>
+                ) : jobs.state === "loading" ? (
+                  <span className="text-ink-3">Looking up the run behind this attestation.</span>
+                ) : (
+                  <span className="text-ink-3">No stored job matches this attestation, so there is nothing to replay.</span>
+                )}
+              </p>
             </Panel>
 
             <Panel title="Evidence on chain" subtitle="every link opens the live explorer">
@@ -178,11 +240,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                         </a>
                       )}
                     </div>
-                    <p className="mt-1 text-xs text-ink-3">
-                      Signature {attestation.data.pqStatement.signatureValid ? "valid" : "invalid"}; fields{" "}
-                      {attestation.data.pqStatement.matchesRotation ? "match" : "do not match"} the rotation. Its public
-                      key is not anchored on chain yet.
-                    </p>
+                    <PqNote pq={attestation.data.pqStatement} stored={pqStored} />
                   </div>
                 )}
               </div>
@@ -196,14 +254,22 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
               title="Verify"
               subtitle="re-checks the attestation against live chain state through the API (a paid endpoint, rate limited)"
               action={
-                <button
-                  type="button"
-                  onClick={() => void verify()}
-                  disabled={verifyState.state === "loading"}
-                  className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
-                >
-                  {verifyState.state === "loading" ? "Verifying…" : "Verify"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={`/check?id=${encodeURIComponent(id)}`}
+                    className="rounded-lg border border-line-2 px-4 py-2 text-sm font-medium text-ink hover:bg-wash"
+                  >
+                    Check it in your browser
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => void verify()}
+                    disabled={verifyState.state === "loading"}
+                    className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
+                  >
+                    {verifyState.state === "loading" ? "Verifying…" : "Verify"}
+                  </button>
+                </div>
               }
             >
               {verifyState.state === "idle" && (
