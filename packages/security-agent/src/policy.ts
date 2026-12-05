@@ -106,7 +106,14 @@ async function rotationChecks(ctx: PolicyContext): Promise<Check[]> {
   const replacement = ctx.replacementAddress;
 
   if (!replacement) {
-    checks.push({ name: "replacement_supplied", passed: false, detail: "rotate_credentials requires a replacement address." });
+    // Decision-time validation happens before the customer agent provisions the
+    // replacement key. Defer, do not reject: the orchestrator must re-validate
+    // with the concrete replacement before any signer is touched.
+    checks.push({
+      name: "replacement_checks_deferred",
+      passed: true,
+      detail: "Replacement address not yet provisioned; replacement freshness checks must run again before rotation.",
+    });
     return checks;
   }
   checks.push({ name: "replacement_supplied", passed: true });

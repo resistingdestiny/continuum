@@ -10,9 +10,15 @@
  */
 import { nowIso, type EvmAddress, type SecurityIncident, type SecurityPosture } from "@continuum/shared";
 import { decide } from "../src/decide.ts";
+import { registerAtlasFromEnv } from "../src/registry.ts";
+import { readVaultState } from "../src/deps.ts";
 
-const EXECUTOR = "0x2222222222222222222222222222222222222222" as EvmAddress;
-const VAULT = "0x4444444444444444444444444444444444444444" as EvmAddress;
+// When the Atlas vault is deployed, register it so run 1 uses the real
+// registry, a real vault read and a real on-chain isRevoked check.
+const registered = await registerAtlasFromEnv().catch(() => null);
+
+const EXECUTOR = (registered?.executionAccount ?? "0x2222222222222222222222222222222222222222") as EvmAddress;
+const VAULT = (registered?.treasuryAddress ?? "0x4444444444444444444444444444444444444444") as EvmAddress;
 
 const incident: SecurityIncident = {
   incidentId: "inc_smoke",
@@ -63,7 +69,13 @@ const posture: SecurityPosture = {
   },
 };
 
-console.log("== 1. decide with default policy context (fails closed until deps land) ==");
+if (registered) {
+  // Real vault state for the posture the model sees.
+  const realVault = await readVaultState(VAULT).catch(() => undefined);
+  if (realVault) posture.vault = realVault;
+}
+
+console.log(`== 1. decide with default policy context (${registered ? "real registry + real vault reads" : "fails closed until Atlas is deployed"}) ==`);
 const d1 = await decide(incident, posture);
 console.log(JSON.stringify(d1, null, 2));
 

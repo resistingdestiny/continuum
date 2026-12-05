@@ -40,17 +40,22 @@ function missing(pkg: string, what: string): Error {
 
 async function loadGuardianVault(): Promise<GuardianVaultClient> {
   const mod = (await import("@continuum/contracts")) as Record<string, unknown>;
-  const client = (mod.guardianVault ?? mod.guardianClient) as GuardianVaultClient | undefined;
-  if (!client || typeof client.readState !== "function") throw missing("@continuum/contracts", "guardianVault client");
-  return client;
+  const ready = mod.guardianVault as GuardianVaultClient | undefined;
+  if (ready && typeof ready.readState === "function") return ready;
+  const factory = mod.createGuardianClient as ((pkHex: string) => GuardianVaultClient) | undefined;
+  if (factory) return factory(env.req("CONTINUUM_GUARDIAN_KEY"));
+  throw missing("@continuum/contracts", "guardianVault client or createGuardianClient");
 }
 
 export async function getGuardianVault(): Promise<GuardianVaultClient> {
   return overrides.guardianVault ?? loadGuardianVault();
 }
 
-/** Fresh on-chain vault state. Never cached across decisions. */
+/** Fresh on-chain vault state. Read-only; never cached across decisions. */
 export async function readVaultState(vault: EvmAddress): Promise<VaultState> {
+  const mod = (await import("@continuum/contracts")) as Record<string, unknown>;
+  const reader = mod.readVaultState as ((v: EvmAddress) => Promise<VaultState>) | undefined;
+  if (reader) return reader(vault);
   const client = await getGuardianVault();
   return client.readState(vault);
 }

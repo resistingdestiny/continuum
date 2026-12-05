@@ -21,7 +21,8 @@ import {
   getIdentity,
   getRecoveryVerifier,
 } from "./deps.ts";
-import { decide } from "./decide.ts";
+import { decide, buildDefaultPolicyContext } from "./decide.ts";
+import { validateAction } from "./policy.ts";
 import { signalToIncident, withEvidence } from "./monitor.ts";
 import { assessAgent } from "./assess.ts";
 import { requireAgent } from "./registry.ts";
@@ -97,6 +98,20 @@ export async function runRecoveryExercise(
     emit({ step: "exercise.provision", title: "Atlas provisions a fresh replacement executor key", status: "running" });
     const replacement = await atlas.provisionReplacementExecutor();
     emit({ step: "exercise.provision", title: `Replacement executor ${replacement.address} provisioned by Atlas`, status: "success", txRef: replacement.fundingTx });
+
+    // Decision-time policy deferred the replacement checks; re-validate now
+    // against the concrete address with a fresh vault read before any signer acts.
+    const ctxOrRejection = await buildDefaultPolicyContext(agentId, replacement.address);
+    const revalidation =
+      "agent" in ctxOrRejection
+        ? await validateAction("rotate_credentials", ctxOrRejection)
+        : ctxOrRejection;
+    if (!revalidation.allowed) {
+      emit({ step: "policy.revalidate", title: `Policy rejected the concrete rotation: ${revalidation.rejectedReason ?? "unknown"}`, status: "error" });
+      setIncidentStatus(incident, "escalated");
+      return { incidentId: incident.incidentId, decisionId: decision.decisionId };
+    }
+    emit({ step: "policy.revalidate", title: "Policy approved the concrete replacement key", status: "success" });
 
     // 7. Guardian rotates atomically (revoke old + authorise new, same limits).
     emit({ step: "guardian.rotate", title: "Guardian rotates the executor on the vault", status: "running" });
