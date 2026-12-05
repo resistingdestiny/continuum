@@ -112,38 +112,45 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
   if (!agent.treasuryAddress || !agent.executionAccount) {
     return res.status(503).json({ error: "registered agent has no vault or executor; not starting" });
   }
-  // Second in-flight request stops here, before the payment gate.
-  const token = reserveExercise(agentId);
-  if (!token) {
-    return res.status(409).json({ error: "an exercise is already running for this agent" });
+  // A request without a payment header never takes the hold: it runs the
+  // read-only checks and goes to the gate, which answers 402. Only a request
+  // carrying a payment reserves the slot, so free requests cannot block a payer.
+  const hasPayment = Boolean(req.header("PAYMENT-SIGNATURE") ?? req.header("X-PAYMENT"));
+  let token: string | undefined;
+  if (hasPayment) {
+    token = reserveExercise(agentId);
+    // Second in-flight paid request stops here, before the payment gate.
+    if (!token) {
+      return res.status(409).json({ error: "an exercise is already running for this agent" });
+    }
+    // The route releases with this token once the job exists.
+    if (res.locals) {
+      res.locals.exerciseHold = token;
+      res.locals.exerciseHoldAgent = agentId;
+    }
+    const release = () => {
+      // The route deadline keeps the hold: a settlement may still be in flight and
+      // the gate releases when it finishes (the 10 minute backstop covers a hang).
+      if (res.locals?.exerciseHoldKeep) return;
+      releaseExerciseReservation(agentId, token!);
+    };
+    // Node emits "finish" only when the response reaches a live socket, so a client that
+    // drops first would leave the hold behind. Release on res.end itself instead: the gate
+    // still ends the response (402, refusal, or 202 after the job) after a disconnect.
+    if (typeof res.end === "function") {
+      const end = res.end.bind(res) as (...args: unknown[]) => typeof res;
+      res.end = ((...args: unknown[]) => {
+        release();
+        return end(...args);
+      }) as typeof res.end;
+    }
+    res.once("finish", release);
   }
-  // The route releases with this token once the job exists.
-  if (res.locals) {
-    res.locals.exerciseHold = token;
-    res.locals.exerciseHoldAgent = agentId;
-  }
-  const release = () => {
-    // The route deadline keeps the hold: a settlement may still be in flight and
-    // the gate releases when it finishes (the 10 minute backstop covers a hang).
-    if (res.locals?.exerciseHoldKeep) return;
-    releaseExerciseReservation(agentId, token);
-  };
-  // Node emits "finish" only when the response reaches a live socket, so a client that
-  // drops first would leave the hold behind. Release on res.end itself instead: the gate
-  // still ends the response (402, refusal, or 202 after the job) after a disconnect.
-  if (typeof res.end === "function") {
-    const end = res.end.bind(res) as (...args: unknown[]) => typeof res;
-    res.end = ((...args: unknown[]) => {
-      release();
-      return end(...args);
-    }) as typeof res.end;
-  }
-  res.once("finish", release);
   void assertExerciseReady(agent.treasuryAddress, agent.executionAccount).then(
     () => {
       // The route deadline already answered while the chain read was in flight.
       if (res.headersSent || res.locals?.exerciseDeadlineFired) {
-        releaseExerciseReservation(agentId, token);
+        if (token) releaseExerciseReservation(agentId, token);
         return;
       }
       next();
@@ -151,7 +158,7 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
     (e: unknown) => {
       // The gate never started, so no settlement can be in flight: drop the hold
       // directly (the deadline's keep flag only protects an in-flight settle).
-      releaseExerciseReservation(agentId, token);
+      if (token) releaseExerciseReservation(agentId, token);
       const message = e instanceof Error ? e.message : String(e);
       // Fixed texts only: a raw RPC error carries the RPC URL and the request body.
       let status = 503;

@@ -84,10 +84,13 @@ function listen(): Promise<{ server: Server; port: number }> {
   });
 }
 
+/** A payment header marks a paying request; only those take the precheck hold. */
+const PAY_HEADER = { "PAYMENT-SIGNATURE": "test-payment-header" };
+
 function post(port: number): Promise<number> {
   return fetch(`http://127.0.0.1:${port}/api/recovery-exercises`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...PAY_HEADER },
     body: JSON.stringify({ agentId: "abortee" }),
   }).then((r) => r.status);
 }
@@ -95,7 +98,7 @@ function post(port: number): Promise<number> {
 /** Sends the request, then destroys the socket after `afterMs` without reading a response. */
 function postAndDrop(port: number, afterMs: number): Promise<void> {
   return new Promise((resolve) => {
-    const req = http.request({ host: "127.0.0.1", port, path: "/api/recovery-exercises", method: "POST", headers: { "content-type": "application/json" } });
+    const req = http.request({ host: "127.0.0.1", port, path: "/api/recovery-exercises", method: "POST", headers: { "content-type": "application/json", ...PAY_HEADER } });
     req.on("error", () => resolve());
     req.end(JSON.stringify({ agentId: "abortee" }));
     setTimeout(() => {
@@ -105,7 +108,7 @@ function postAndDrop(port: number, afterMs: number): Promise<void> {
   });
 }
 
-test("an unpaid request whose client drops does not block the next caller", async () => {
+test("a paid request whose client drops mid-gate does not block the next caller", async () => {
   const { server, port } = await listen();
   try {
     // The vault read is slow, so the client is gone before the gate answers.

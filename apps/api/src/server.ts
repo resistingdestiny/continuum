@@ -12,6 +12,7 @@ import { failInterruptedJobs, sanitize, startJob } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
 import { corsFor, tryOldKey } from "./old-key.ts";
 import { exercisePrecheck, exerciseRouteDeadline, releaseExerciseReservation } from "./exercise-precheck.ts";
+import { exerciseLockHeld } from "@continuum/security-agent";
 
 // Owner and deploy keys never live in the API process (they stay in .env.owner for scripts).
 assertNoOwnerKeys("continuum-api");
@@ -138,6 +139,20 @@ app.post("/api/recovery-exercises", exerciseRouteDeadline(), exercisePrecheck, p
     return;
   }
   const agentId = String(req.body?.agentId ?? "");
+  // Backstop: the slot may have been taken between the precheck and now (the
+  // precheck hold only covers paid requests). Never start a second run; free
+  // the payment so the same header can be retried.
+  const running = store
+    .list<Job>("job", { agentId, limit: 10 })
+    .find((j) => j.kind === "recovery_exercise" && (j.status === "queued" || j.status === "running"));
+  if (running || exerciseLockHeld(agentId)) {
+    const paid = res.locals.payment as { paymentId?: string } | undefined;
+    if (paid?.paymentId) {
+      getGate().releaseFulfillment(paid.paymentId, "an exercise was already running when the job would start");
+      console.warn(`[api] settled payment ${paid.paymentId} found an exercise already running; fulfilment released`);
+    }
+    return res.status(409).json({ error: "an exercise is already running for this agent" });
+  }
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
   // The job is queued now; the exercise lock covers the run. Drop the precheck hold.
   releaseExerciseReservation(agentId, res.locals.exerciseHold as string);

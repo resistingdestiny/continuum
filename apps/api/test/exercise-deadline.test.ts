@@ -93,7 +93,7 @@ function startSlowFacilitator(delayMs: number): Promise<{ server: Server; url: s
   });
 }
 
-test("a stuck gate is answered 503, the hold ends when the gate finishes, no job", async () => {
+test("a stuck gate is answered 503, an unpaid request takes no hold, no job", async () => {
   const stub = await startSlowFacilitator(600);
   process.env.X402_FACILITATOR_URL = stub.url;
   try {
@@ -102,10 +102,9 @@ test("a stuck gate is answered 503, the hold ends when the gate finishes, no job
       const first = await post(port, "slowlane");
       assert.equal(first.status, 503);
       assert.match(first.body, /could not be settled in time; retry with the same PAYMENT-SIGNATURE header/);
-      assert.equal(exerciseReservationActive("slowlane"), true, "the gate is still working: the hold stays");
+      assert.equal(exerciseReservationActive("slowlane"), false, "a request without a payment header never holds");
 
       await new Promise((r) => setTimeout(r, 1200));
-      assert.equal(exerciseReservationActive("slowlane"), false, "released once the gate finished");
       assert.equal(store.list("job", { agentId: "slowlane" }).length, 0, "no job created");
 
       const second = await post(port, "slowlane");
