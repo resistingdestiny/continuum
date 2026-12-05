@@ -50,8 +50,9 @@ chain data and lists every contract, transaction and attestation.
 5. Continuum's monitor turns the failed transaction and the leak report into an incident. An LLM classifies it
    and proposes a response. A deterministic policy engine decides whether that response is allowed.
 6. Continuum's guardian key rotates the vault's executor to a new key that Atlas generated itself.
-   Continuum's code never asks for Atlas's private keys (in this demo a harness plays Atlas on the same
-   host; see Limitations).
+   Continuum's security logic never asks for or uses Atlas's private keys. In this demo the harness that
+   plays Atlas runs inside the same API process, so that process does hold Atlas's executor, funder and
+   demo-customer keys next to Continuum's own (see Limitations).
 7. The old key tries again and is rejected. The new key makes a permitted payment and succeeds.
 8. A treasury step reads the market and an oracle, the model proposes a small swap, a deterministic guard
    checks it against the vault's limits and allowlists, and the new key executes it through the vault on
@@ -77,7 +78,7 @@ other agents over x402 and records it as an expense.
 ## Architecture
 
 ```
- customer agent ──ENS (Sepolia)──▶ discovers Continuum: endpoint, prices, payTo
+ customer agent ──ENS (Sepolia)──▶ finds Continuum's endpoint; its manifest gives prices and payTo
        │
        └──x402 (Hedera testnet)──▶ Continuum API ──▶ job runner
                                         │
@@ -173,15 +174,18 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
   rotation delay or an oracle-based floor is the next step.
 - The recovery authority is a single owner key held offline. A multisig or threshold key is the obvious next
   step. Recovering tokens with it costs about 1.6 HBAR of gas, so the owner account needs a little HBAR.
-- In this demo a harness plays Atlas: Atlas's executor keystore and post-quantum identity key live on the
-  same host as Continuum, and the harness signs Atlas's transactions. A real customer agent signs on its
-  own infrastructure.
+- In this demo a harness plays Atlas inside Continuum's API process: Atlas's executor keystore, post-quantum
+  identity key, funder and demo-customer keys sit in the same process and environment as Continuum's own
+  keys, and the harness signs Atlas's transactions. A real customer agent signs on its own infrastructure;
+  Continuum's security logic never asks for its keys.
 - An exercise covers the vault it names. Other vaults the same key controls are not checked.
 - `atlas.continuum-security.eth` is a subname of Continuum's own name. Continuum's ENS controller, as the
   parent, has given up on chain the power to reassign, remove or re-point it: it dropped every root role on
   the subregistry except registering new names ([tx](https://sepolia.etherscan.io/tx/0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d)), and its right to replace
   `continuum-security.eth`'s subregistry ([tx](https://sepolia.etherscan.io/tx/0x76fffc82a423e957b4d1908faf8337718e46765717151bb07626110d11a0bdad)). Only the ENS registry's own administrators sit above
-  it. The trade-off: Continuum's name keeps this subregistry until it expires in December 2027. A protected
+  it. The trade-off: Continuum's name keeps this subregistry until it expires in December 2027. The parent
+  kept only the right to register new names, so it could take `atlas` if Atlas ever let it expire; Atlas's
+  own controller holds the renew role. A protected
   agent can also use its own `.eth` name; the operator's per-record delegation works the same way there.
 - Failed paid jobs are not refunded automatically yet.
 - The HCS attestation topic's admin key is Continuum's business account key. Attestations stay verifiable
