@@ -117,9 +117,6 @@ importers:
 
   packages/recovery:
     dependencies:
-      '@continuum/customer-agent':
-        specifier: workspace:*
-        version: link:../customer-agent
       '@continuum/shared':
         specifier: workspace:*
         version: link:../shared
