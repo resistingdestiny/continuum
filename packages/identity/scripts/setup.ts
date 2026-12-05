@@ -8,7 +8,8 @@
  * Usage: pnpm exec tsx packages/identity/scripts/setup.ts
  */
 import { writeFileSync, readFileSync } from "node:fs";
-import { getAddress, type Address } from "viem";
+import { createPublicClient, getAddress, http, parseAbi, type Address } from "viem";
+import { hederaTestnet } from "viem/chains";
 import { ENS_KEYS, env, evmCoinType, HEDERA_TESTNET } from "@continuum/shared";
 import {
   encodePaymentPreference,
@@ -123,6 +124,16 @@ async function main() {
   // 6. Atlas records (set by Atlas's own controller key).
   const vault = env.opt("ATLAS_VAULT_ADDRESS") as Address | undefined;
   if (!vault) console.warn("ATLAS_VAULT_ADDRESS not set yet; skipping continuum.treasury (re-run later)");
+  // credential version mirrors the live vault, never a constant
+  const credentialVersion = vault
+    ? String(
+        await createPublicClient({ chain: hederaTestnet, transport: http(env.hederaRpcUrl()) }).readContract({
+          address: vault,
+          abi: parseAbi(["function credentialVersion() view returns (uint256)"]),
+          functionName: "credentialVersion",
+        }),
+      )
+    : "0";
   await ensureRecords({
     client,
     wallet: atlas,
@@ -134,7 +145,7 @@ async function main() {
       { key: ENS_KEYS.agentEndpointWeb, value: `${apiBase}/api/agents/atlas` },
       ...(vault ? [{ key: ENS_KEYS.treasury, value: getAddress(vault) }] : []),
       { key: ENS_KEYS.executionAccount, value: atlasExecutorHedera },
-      { key: ENS_KEYS.credentialVersion, value: "1" },
+      { key: ENS_KEYS.credentialVersion, value: credentialVersion },
       { key: ENS_KEYS.guardian, value: guardianHedera },
       { key: ENS_KEYS.securityStatus, value: "protected" },
     ],
