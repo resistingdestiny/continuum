@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   createPublicClient,
   createWalletClient,
+  decodeErrorResult,
   encodeFunctionData,
   http,
   type Address,
@@ -374,13 +375,13 @@ async function fetchMirrorResult(evmHash: string, attempts = 6): Promise<MirrorC
 
 function decodeErrorMessage(hexMessage: string | null | undefined): string | undefined {
   if (!hexMessage) return undefined;
-  const hex = hexMessage.startsWith("0x") ? hexMessage.slice(2) : hexMessage;
+  const data = (hexMessage.startsWith("0x") ? hexMessage : `0x${hexMessage}`) as Hex;
   try {
-    const bytes = Buffer.from(hex, "hex");
-    const text = bytes.toString("utf8").replace(/[^\x20-\x7e]/g, " ").trim();
-    return text || `0x${hex}`;
+    const decoded = decodeErrorResult({ abi: vaultAbi, data });
+    const args = decoded.args?.length ? `(${decoded.args.map(String).join(", ")})` : "";
+    return `${decoded.errorName}${args}`;
   } catch {
-    return `0x${hex}`;
+    return data;
   }
 }
 
