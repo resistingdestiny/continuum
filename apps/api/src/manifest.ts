@@ -1,13 +1,19 @@
-/** Service manifest. Prices come from env (base units). OWNER: lead; Kimi 4 may set prices/asset. */
+/**
+ * Service manifest. Prices come from env (base units). The advertised asset is
+ * the one the payment gate actually accepts (HBAR, tinybars), never a separate
+ * env override that the gate would reject. Display formatting is integer math.
+ */
 import { env, type ServiceManifest } from "@continuum/shared";
+import { HBAR_DECIMALS, formatBaseUnits } from "@continuum/payments";
 
 export async function buildManifest(): Promise<ServiceManifest> {
   const base = env.publicApiBase();
-  const asset = env.opt("X402_ASSET") ?? "HBAR";
-  const decimals = Number(env.opt("X402_ASSET_DECIMALS") ?? 8);
+  const asset = "HBAR";
+  const decimals = HBAR_DECIMALS;
   const price = (name: string, def: string) => {
-    const amount = env.opt(name) ?? def;
-    return { amount, asset, decimals, display: `${Number(amount) / 10 ** decimals} ${asset}` };
+    const raw = env.opt(name) ?? def;
+    const amount = /^\d+$/.test(raw) ? raw : def;
+    return { amount, asset, decimals, display: `${formatBaseUnits(amount, decimals)} ${asset}` };
   };
   return {
     name: "Continuum",

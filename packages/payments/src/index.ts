@@ -3,6 +3,7 @@
  * revenue/cost ledger, mirror-node reconciliation, autonomous input purchase.
  */
 export * from "./config.ts";
+export * from "./format.ts";
 export * from "./facilitator.ts";
 export * from "./mirror.ts";
 export * from "./classify.ts";
