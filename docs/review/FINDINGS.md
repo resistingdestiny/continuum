@@ -112,4 +112,79 @@ deterministic fallback that never picks monitor for critical signals, no keys in
 mode 600 and gitignored; Continuum paths never read Atlas keys; forceSend produces real reverted txs.
 Verifier re-reads vault/ENS/mirror itself. HCS message under 1024 bytes, ids/hashes only.
 
-## Round 4+ (pending)
+## Round 4 (2026-12-05, review of origin/main@d61c79f..7f0023f)
+
+Scope: only what landed after round 3. Merged origin/main first (fast-forward to
+7f0023f). Secret scan of tracked files: no `.env`, no keystore, no PEM, no
+`*.db` still tracked (F-045 fixed; `.gitignore` now has `data/` and `*.db`).
+64-hex hits are public tx hashes, addresses and event topic0s.
+
+Status updates verified against this tree:
+- F-001 still fixed (generic 500 body).
+- F-002 still fixed (replacement funding is ATLAS_FUNDER_*, not the recovery key).
+- F-005 still fixed on the HTTP path: `exercisePrecheck` runs before the payment
+  gate (active job 409, 3 min cooldown, unknown/ineligible agent 400/403).
+- F-010 strengthened: `sanitize` now also scrubs nested event `data`, and titles
+  are cut to the first line. Still open as a residual (below).
+- F-014 residual unchanged: demo route is public by default; cooldown and daily
+  cap are persisted. Not a regression.
+- F-015 still fixed (`InvalidLimits`).
+- F-016 still open (OpenZeppelin and forge-std vendored in full).
+- F-017 still open: README and docs/SPONSORS.md name a personal demo domain.
+- F-045 fixed: nested sqlite files untracked, ignore rules cover `*.db`.
+
+Reviewed and holding (no new finding):
+- Classification. A builder-controlled payer is not counted external. Env ids,
+  `BUILDER_ACCOUNT_IDS`, `KNOWN_BUILDER_ACCOUNTS` and `markBuilderAccount` are
+  checked before the cache. Provenance walks the first funder (hollow accounts
+  included) and fails closed on mirror errors, unresolvable ids and depth > 3.
+  A late mark on the payer flips the cached verdict to builder. A late mark on
+  the cached funder does not return the stale external verdict; the fresh
+  provenance pass fails closed (`unverified`) when that funder is not a live
+  account (PoC `docs/review/poc/classify-cache.ts`, both cases pass, offline). An outside payer is not blocked: a failed lookup is `unverified`
+  (`external=false`), never a hard reject, and a later call retries because
+  unverified results are not cached. Genesis/system accounts end the chain as
+  external, which is the documented rule.
+- Identity. `setExecutionRecords` writes only execution, credential version,
+  optional status and optional attestation. It no longer writes
+  `continuum.treasury`, and that key is not in `OPERATOR_DELEGATED_KEYS`.
+  Setup `initOnly` skips treasury, execution, version and status when the live
+  record is non-empty, so a setup re-run cannot roll a rotated executor or the
+  treasury record back. `ENS_SETUP_FORCE=1` is an explicit operator override.
+  Residual: the operator can still rewrite execution, version, status and the
+  attestation pointer, because that is the delegated job. The treasury record
+  itself is not on that path.
+- DeFi swap destination. `swapExactHbarForTokens` and `swapExactTokensForHbar`
+  pass `address(this)` as the router `to`. A swap to an outside address cannot
+  be expressed through the vault. Confirmed on the live vault
+  `0xaa371836...`: every contract log is from the vault address, and the three
+  token transfers are credits to the vault, not debits.
+- API assessment validation. `assessmentTarget` rejects a bad
+  `hederaAccountId` / `evmAddress` before `paymentGate`, so a malformed request
+  is not charged. `exercisePrecheck` likewise runs before the gate.
+- Demo payer. `DEMO_CUSTOMER_ACCOUNT_ID` is an `*_ACCOUNT_ID`, so the Atlas
+  operating account classifies as builder and its x402 payment is demo revenue.
+- Post-rotation. PQ statement publishes hashes only (under 1024 bytes), the
+  treasury cycle is non-fatal and skips non-DeFi vaults, the post-recovery
+  assessment syncs the registry from the vault first, and the ENS attestation
+  pointer is a second `setExecutionRecords` that does not touch treasury.
+
+New findings:
+
+| id | severity | component | file:line | issue | concrete fix | status |
+|---|---|---|---|---|---|---|
+| F-046 | high | recovery | packages/recovery/src/verify.ts:174-191 | DefiAction reconciliation starts at the permitted-payment timestamp (`timestamp=gte`) and never ends. A swap (or any HBAR credit) after that payment, including one that lands after verification has started, is subtracted or added. A later HBAR->token swap masks an unpermitted HBAR outflow of the same size: expected falls by `amountIn`, so `before - permitted - defiHbarOut == after` still holds. The mirror contract-logs route returns every log for the contract, so the window grows for as long as the vault lives | Bound the window to [permitted tx timestamp, verification start]. Reject the check when a DefiAction arrives with a timestamp after the bound. Do not treat post-window credits as inflows | open |
+| F-047 | high | recovery | packages/recovery/src/verify.ts:222-237 | `treasury_assets_retained` compares the vault's *current* token balance with swap output summed over the open window. It passes when `balance >= units bought`, so a later transfer of those tokens to an outside address still passes as long as an earlier balance remains. It also sums every buy since the payment and ignores sells, so a round trip (buy, then swap the tokens back out, sending the HBAR on) can still pass. The detail text says the output "landed in the vault" without checking the transfer recipient | Require the vault's token balance at the window end, minus balance at the window start, to equal swap output minus swap input for that token. Fail if any token debit in the window has a recipient other than the vault | open |
+| F-048 | medium | recovery | packages/recovery/src/verify.ts:199,193-217 | `permittedOutflows` is still taken from the caller (round 3 F-040). The new Defi terms are added on top, they are not a substitute. A caller who sets `permittedOutflows` to `realPayment + stolen` still reconciles an unpermitted HBAR `pay` or `sweep`. `sweep` emits `Swept`, not `DefiAction`, so the new check never sees it | Set expected outflows from the sum of Payment.amount (and Swept) in the window, not from the caller. Fail closed if that sum is below the caller's figure rather than trusting the larger number | open |
+| F-049 | medium | security-agent | packages/security-agent/src/post-rotation.ts:44-71, packages/security-agent/src/exercise.ts:240-245 | The post-rotation PQ statement is signed and its hash is published, but the signed statement is not stored or attached to the attestation. The exercise then appends `pq_credential_statement` with `passed: true` whenever a hash came back. A counterparty cannot verify the statement, and a publish of the right shape is treated as proof | Persist the signed statement (store or ENS data record) and point the attestation at it. Set `passed` only after `verifyCredentialStatement` against the committed public key and the vault's credential version | open |
+| F-050 | medium | security-agent | packages/security-agent/src/exercise.ts:169-172 | ENS credential version is written as `agent.credentialVersion + 1` from the registry snapshot taken before the rotation. A registry that was already ahead or behind the vault writes a stale version. The verifier then fails `identity_continuity` (`BigInt(versionRecord) === vault.credentialVersion()`), the exercise is marked failed, and the name stays wrong until a later run | Read `credentialVersion()` from the vault after `rotateExecutor` and pass that value to both `setExecutionRecords` calls | open |
+| F-051 | low | apps/api | apps/api/src/jobs.ts:56-61 | Timeline scrub still only redacts env values whose name matches KEY/PK/TOKEN/SECRET and whose value is at least 16 characters. An account id, a short token, or a key that appears only inside event `data` copied from a library error can still be served at `/api/jobs` and `/api/events` | Also redact every `*_KEY`/`*_PK` value regardless of length, and drop unknown object keys in event data instead of echoing them | open |
+| F-052 | low | apps/api | apps/api/src/server.ts:65-79 | Assessment precheck accepts any well-formed `0.0.N` or `0x` address and then charges. A payer can buy an assessment of an account the mirror node will 404, and the job fails after payment. Not a charge bypass; a paid failure | Resolve the account on the mirror node inside the precheck and return 400 before the gate when it does not exist | open |
+| F-053 | low | recovery | packages/recovery/src/verify.ts:181-187 | Unknown DefiAction ids are ignored. Today the vault only emits the two swap ids, so this does not hide a current outflow. A future action that moves HBAR under a new id would be invisible to reconciliation and would fail the balance check only by accident | Fail `treasury_reconciliation` on an unrecognised action id instead of skipping it | open |
+
+F-038, F-039, F-040, F-018 remain open. The new DefiAction accounting does not
+close them: log address is not filtered (the live mirror route happens to return
+only the vault's own logs, which is not a substitute for a check), and a failed
+tx from the old key is still accepted without decoding `NotExecutor`.
+
+## Round 5+ (pending)
