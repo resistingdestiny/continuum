@@ -90,7 +90,13 @@ export async function runDemoExercise(req: Request, res: Response) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[demo] failed:", msg);
-    res.status(502).json({ error: `The live exercise could not start: ${sanitize(msg).slice(0, 160)}`, steps: pre });
+    // Pass a refusal's own status through (429 cooling down or limit used up, 409 busy).
+    // Not 502: the edge proxy replaces a 502 body with its own error page.
+    const refused = /\((409|429)\)/.exec(msg);
+    const status = refused ? Number(refused[1]) : 503;
+    const retry = /retry in (\d+)s/.exec(msg);
+    if (retry) res.setHeader("Retry-After", retry[1]);
+    res.status(status).json({ error: `The live exercise could not start: ${sanitize(msg).slice(0, 160)}`, steps: pre });
   } finally {
     running = false;
   }
