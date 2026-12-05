@@ -22,6 +22,31 @@ wontfix.
 | F-011 | info | repo hygiene | .gitignore | `.env` (symlink), `data/*.db`, `keystore/` correctly ignored; no tracked secrets in this worktree today | Re-grep all branches every round | ok |
 | F-012 | medium | security-agent | apps/api/src/jobs.ts:12-33 | Exercise steps are not resumable or serialised: a crash after `rotateExecutor` leaves ENS stale and the funded replacement orphaned; two concurrent jobs for one agent race rotations | Idempotent steps keyed on observed chain state; per-agent job lock; re-verify/resume action | open |
 
-## Round 2+ (pending)
+## Round 2 (2026-12-05, review of origin/main@65a9342 and origin/ws/contracts@ebba1d2)
+
+Secret scan: no `.env`, keystore or PEM files tracked on origin/main, origin/ws/contracts or
+origin/ws/review; the only 64-hex literals in tracked files are public constants (EIP-712 domain
+separator, ERC-7930 encodings, sha256 hashes, tx hashes). Clean.
+
+Reviewed: `ContinuumVault.sol` (ws/contracts), `ts/index.ts` client, deploy/fund/smoke scripts,
+deployments JSON, `apps/api/src/demo.ts` + server wiring (main), `BUILD_STATUS.md`, `README.md`.
+
+Verified good: guardian surface is exactly freeze/revoke/rotate (no fund movement, confirmed by
+`test_GuardianCannotAdminister`); rotate rejects zero/current/guardian/RA/previously-revoked;
+`pay` uses nonReentrant + checks-effects-interactions; tinybar/weibar helpers exist and are used
+correctly in fund.ts (F-006 fixed for contracts; other packages must import them); 20 forge tests
+cover the boundary list from the brief.
+
+| id | severity | component | file:line | issue | concrete fix | status |
+|---|---|---|---|---|---|---|
+| F-003 | medium | contracts | packages/contracts/src/ContinuumVault.sol (`_consumeLimits`) | CONFIRMED by PoC `docs/review/poc/DailyWindowBoundary.t.sol` (passes on ws/contracts@ebba1d2): 2x dailyLimit (20 HBAR) leaves within 3 seconds across the UTC midnight boundary | Rolling 24h window, or document as known limitation in README/attestation limitations | confirmed |
+| F-013 | low | contracts | packages/contracts/src/ContinuumVault.sol (`spentToday` getter) | CONFIRMED by same PoC: `spentToday()` returns the previous day's spend after midnight until the first `pay` of the new day; `readVaultState` (ts/index.ts) passes it through, so posture checks read stale spend | Expose `_spentDay` or compute current-day spend in a view; consumers should treat spentToday as stale-safe | confirmed |
+| F-014 | medium | apps/api | apps/api/src/demo.ts:24-36, 78-81 | `/api/demo/run-exercise` is unauthenticated (admin token optional) and spends Atlas funds (5 HBAR x402) plus forces a real rotation per call; cooldown is 4 min, in-memory, resets on restart; error path returns raw `err.message` to the client (same pattern as F-001) | Require ADMIN_TOKEN by default (opt-in public), persist lastStart in store, raise cooldown, sanitise the 500 body | open |
+| F-015 | low | contracts | packages/contracts/src/ContinuumVault.sol (constructor, `setLimits`) | No `perTxLimit <= dailyLimit` sanity check on chain; a misconfigured vault allows less than intended or surprises the demo | Add `if (_perTxLimit > _dailyLimit) revert` in constructor and setLimits (or document off-chain posture check as the guard) | open |
+| F-016 | low | repo hygiene | packages/contracts/lib/ | Entire OpenZeppelin repo vendored including `.github/`, audits PDFs, `package-lock.json` (~11k lines), nested `.gitmodules`; bloat and reviewer noise, risk of accidental secret in upstream files later | Keep vendored code but strip docs/CI/locks, or gitignore `lib/` and document `forge install` in README | open |
+| F-017 | low | docs | README.md (main) | Live demo URL contains a personal domain name; AGENTS.md forbids personal names in tracked files | Move demo to a neutral domain or reference it via env/docs only | open |
+| F-001 | medium | apps/api | apps/api/src/server.ts:115-119 | Still present on origin/main@65a9342; same pattern now also in demo.ts catch (F-014) | Generic 500 body + sanitised server-side log | open |
+
+## Round 3+ (pending)
 
 Rounds poll `origin/main` and `origin/ws/*` for new code and append here.
