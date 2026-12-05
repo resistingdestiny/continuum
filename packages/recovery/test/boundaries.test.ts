@@ -66,13 +66,16 @@ test("revert 0xc32d1d76 decodes to NotExecutor and is accepted", () => {
   assert.equal(decoded?.accepted, true);
 });
 
-test("RecipientNotAllowed is accepted; any other failure is not", () => {
+test("only NotExecutor proves the retired key was refused", () => {
+  const notExecutor = encodeErrorResult({ abi: parseAbi(["error NotExecutor()"]), errorName: "NotExecutor" });
+  assert.equal(decodeVaultRevert(notExecutor)?.accepted, true);
+  // A recipient refusal says nothing about whether the key still has authority.
   const allowed = encodeErrorResult({
     abi: VAULT_ABI,
     errorName: "RecipientNotAllowed",
     args: [PAYEE],
   });
-  assert.equal(decodeVaultRevert(allowed)?.accepted, true);
+  assert.equal(decodeVaultRevert(allowed)?.accepted, false);
 
   const frozen = encodeErrorResult({ abi: parseAbi(["error VaultFrozen()"]), errorName: "VaultFrozen" });
   // VaultFrozen is a real revert, but not proof the old authority was rejected.
@@ -200,4 +203,12 @@ test("HCS read-back requires the anchored txs map to match the attestation refs"
 
   const absent = compareAnchoredTxs(undefined, a);
   assert.equal(absent.passed, false);
+});
+
+test("consensus timestamps order exactly and the next one closes a window inclusively", async () => {
+  const { timestampNanos, nextTimestamp } = await import("../src/boundaries.ts");
+  assert.ok(timestampNanos("1796468365.115242347") > timestampNanos("1796468361.170759104"));
+  assert.ok(timestampNanos("10.000000002") > timestampNanos("9.999999999"));
+  assert.equal(nextTimestamp("1796468365.115242347"), "1796468365.115242348");
+  assert.equal(nextTimestamp("9.999999999"), "10.000000000");
 });

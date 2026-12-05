@@ -9,7 +9,8 @@ import { VAULT_ABI } from "./vault-abi.ts";
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** Reverts the verifier accepts as proof the old authority was rejected by the vault. */
-export const ACCEPTED_REJECTION_ERRORS = ["NotExecutor", "RecipientNotAllowed"] as const;
+/** Only the vault refusing a non-executor proves the retired key lost its authority. */
+export const ACCEPTED_REJECTION_ERRORS = ["NotExecutor"] as const;
 
 export function addressesEqual(a: string, b: string): boolean {
   return eq(a, b);
@@ -30,7 +31,7 @@ export function toViemLogs(logs: { address: string; data: string; topics: string
 
 export interface DecodedRevert {
   errorName: string;
-  /** True only for NotExecutor or RecipientNotAllowed. Any other failure is not a rejection. */
+  /** True only for NotExecutor. Any other failure is not proof the key lost its authority. */
   accepted: boolean;
 }
 
@@ -157,4 +158,16 @@ export function compareAnchoredTxs(
 
 export function txIdOf(ref: Pick<TxRef, "id" | "evmHash">): string {
   return ref.evmHash ?? ref.id;
+}
+
+/** Mirror consensus timestamps ("seconds.nanos") as nanoseconds, for exact ordering. */
+export function timestampNanos(ts: string): bigint {
+  const [sec, nanos = "0"] = ts.split(".");
+  return BigInt(sec) * 1_000_000_000n + BigInt(nanos.padEnd(9, "0").slice(0, 9));
+}
+
+/** The next representable consensus timestamp: an inclusive end for "lt" mirror queries. */
+export function nextTimestamp(ts: string): string {
+  const n = timestampNanos(ts) + 1n;
+  return `${n / 1_000_000_000n}.${(n % 1_000_000_000n).toString().padStart(9, "0")}`;
 }

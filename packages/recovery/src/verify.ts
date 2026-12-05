@@ -9,15 +9,15 @@ import { normalize } from "viem/ens";
 import {
   ENS_KEYS,
   env,
-  formatHbar,
   type RecoveryVerificationInput,
   type RecoveryVerifier,
 } from "@continuum/shared";
 import {
   addressesEqual,
   balanceBeforeTimestamp,
+  nextTimestamp,
+  timestampNanos,
   decodeVaultRevert,
-  sumVaultFlows,
   toViemLogs,
   txIdOf,
   vaultLogs,
@@ -29,7 +29,6 @@ import {
   getAccountTransfers,
   getContractLogs,
   getContractResult,
-  getBalanceTinybars,
   getTokenInfo,
   type MirrorContractResult,
   type MirrorLog,
@@ -139,7 +138,7 @@ export const recoveryVerifier: RecoveryVerifier = {
     );
 
     // ---- rejected old-authority tx: sent to the vault, from the previous executor, and the
-    // revert decodes to NotExecutor or RecipientNotAllowed. Any other failure (out of gas,
+    // revert decodes to NotExecutor, after the rotation. Any other failure (out of gas,
     // a call to some other contract) is not proof the vault rejected the old key.
     // The mirror node's `from` is the account-num (long-zero) address, so read the sender
     // from the JSON-RPC transaction itself.
@@ -149,16 +148,22 @@ export const recoveryVerifier: RecoveryVerifier = {
       const rejTx = await client.getTransaction({ hash: (rejRes.hash ?? rejHash) as Hex });
       const sentToVault = addressesEqual(rejRes.to ?? "", vault) && addressesEqual(rejTx.to ?? "", vault);
       const decoded = decodeVaultRevert(rejRes.error_message);
+      // The refusal only proves something if it happened after the rotation.
+      const afterRotation =
+        !!rotationTimestamp && !!rejRes.timestamp && timestampNanos(rejRes.timestamp) > timestampNanos(rotationTimestamp);
       const ok =
         rejRes.result !== "SUCCESS" &&
         sentToVault &&
+        afterRotation &&
         addressesEqual(rejTx.from, input.previousExecutor) &&
         decoded?.accepted === true;
       const reason = !sentToVault
         ? `not sent to the vault (to=${rejRes.to}, tx.to=${rejTx.to})`
-        : decoded
-          ? `revert ${decoded.errorName}${decoded.accepted ? "" : " is not NotExecutor or RecipientNotAllowed"}`
-          : `revert data ${rejRes.error_message ?? "(none)"} did not decode to a vault rejection`;
+        : !afterRotation
+          ? `revert at ${rejRes.timestamp} is not after the rotation at ${rotationTimestamp}`
+          : decoded
+            ? `revert ${decoded.errorName}${decoded.accepted ? "" : " is not NotExecutor"}`
+            : `revert data ${rejRes.error_message ?? "(none)"} did not decode to a vault rejection`;
       push(
         "old_authority_rejected",
         ok,
@@ -171,7 +176,10 @@ export const recoveryVerifier: RecoveryVerifier = {
     }
 
     // ---- permitted tx: sent to the vault, success, from == replacement, vault Payment event
-    // to an allowlisted recipient.
+    // to an allowlisted recipient. Its consensus time closes the reconciliation window.
+    let permittedTimestamp: string | undefined;
+    let permittedHash: string | undefined;
+    let permittedAmount: bigint | undefined;
     try {
       const payHash = txIdOf(input.permittedActionTx) as Hex;
       const payRes = await getContractResult(payHash);
@@ -199,6 +207,11 @@ export const recoveryVerifier: RecoveryVerifier = {
         !!ev &&
         addressesEqual(ev.args.executor as string, input.replacementExecutor) &&
         recipientAllowed;
+      if (ok && ev) {
+        permittedTimestamp = payRes.timestamp;
+        permittedHash = (payRes.hash ?? payHash).toLowerCase();
+        permittedAmount = ev.args.amount as bigint;
+      }
       push(
         "permitted_payment",
         ok,
@@ -210,92 +223,84 @@ export const recoveryVerifier: RecoveryVerifier = {
       push("permitted_payment", false, `could not confirm permitted tx: ${(err as Error).message}`);
     }
 
-    // ---- Flows are read from the vault's own events since the rotation, never from the
-    // caller. Payments, sweeps and hbar->token swaps leave; deposits and token->hbar swaps
-    // enter. Later activity on the same vault moves the same balance, so it is included.
-    // Caller-supplied treasuryBalanceBefore and permittedOutflows are ignored.
+    // ---- Reconciliation window: from the rotation to the permitted payment, both read from
+    // the chain, never from the caller. Inside it the vault may show exactly one Payment (the
+    // permitted one) plus any deposits; no sweep and no swap. The balance at the end of the
+    // window comes from the mirror node's transfer history, so re-verifying later gives the
+    // same answer. Caller-supplied treasuryBalanceBefore and permittedOutflows are ignored.
     let paymentOut = 0n;
     let depositIn = 0n;
     let sweepOut = 0n;
     let defiHbarOut = 0n;
     let defiHbarIn = 0n;
+    let windowViolation: string | undefined;
     let flowsError: string | undefined;
     const tokensBought = new Map<string, { hbarIn: bigint; units: bigint }>();
     try {
-      if (!rotationTimestamp) throw new Error("rotation timestamp unknown, so the flow window cannot start");
-      const logs = await getContractLogs(vault, { timestampGte: rotationTimestamp });
-      const viemLogs = toViemLogs(vaultLogs(logs, vault));
-      const payments = parseEventLogs({ abi: VAULT_ABI, logs: viemLogs, eventName: "Payment" }).map((ev) => ({
-        amount: ev.args.amount as bigint,
-      }));
-      const deposits = parseEventLogs({ abi: VAULT_ABI, logs: viemLogs, eventName: "Deposit" }).map((ev) => ({
-        amount: ev.args.amount as bigint,
-      }));
-      const sweeps = parseEventLogs({ abi: VAULT_ABI, logs: viemLogs, eventName: "Swept" }).map((ev) => ({
-        amount: ev.args.amount as bigint,
-      }));
-      const defi = parseEventLogs({ abi: VAULT_ABI, logs: viemLogs, eventName: "DefiAction" }).map((ev) => ({
-        action: ev.args.action as Hex,
-        amountIn: ev.args.amountIn as bigint,
-        amountOut: ev.args.amountOut as bigint,
-        target: ev.args.target as string,
-      }));
-      const flows = sumVaultFlows({
-        payments,
-        deposits,
-        sweeps,
-        defi,
-        swapHbarForTokens: ACTION_SWAP_HBAR_FOR_TOKENS,
-        swapTokensForHbar: ACTION_SWAP_TOKENS_FOR_HBAR,
-      });
-      paymentOut = flows.paymentOut;
-      depositIn = flows.depositIn;
-      sweepOut = flows.sweepOut;
-      defiHbarOut = flows.defiHbarOut;
-      defiHbarIn = flows.defiHbarIn;
-      for (const [k, v] of flows.tokensBought) tokensBought.set(k, v);
+      if (!rotationTimestamp) throw new Error("rotation timestamp unknown, so the window cannot start");
+      if (!permittedTimestamp || !permittedHash) throw new Error("permitted payment not confirmed, so the window cannot close");
+      const end = timestampNanos(permittedTimestamp);
+      const all = await getContractLogs(vault, { timestampGte: rotationTimestamp });
+      const inWindow = vaultLogs(all, vault).filter((l) => timestampNanos(l.timestamp) <= end);
+      const byKind = (name: "Payment" | "Deposit" | "Swept" | "DefiAction") =>
+        inWindow.flatMap((l) => {
+          const parsed = parseEventLogs({ abi: VAULT_ABI, logs: toViemLogs([l]), eventName: name });
+          return parsed.map((ev) => ({ args: ev.args as unknown as Record<string, unknown>, hash: (l.transaction_hash ?? "").toLowerCase() }));
+        });
+      const payments = byKind("Payment");
+      const deposits = byKind("Deposit");
+      const sweeps = byKind("Swept");
+      const defi = byKind("DefiAction");
+      for (const p of payments) paymentOut += p.args.amount as bigint;
+      for (const d of deposits) depositIn += d.args.amount as bigint;
+      for (const w of sweeps) sweepOut += w.args.amount as bigint;
+      for (const d of defi) {
+        const amountIn = d.args.amountIn as bigint;
+        const amountOut = d.args.amountOut as bigint;
+        const action = (d.args.action as Hex).toLowerCase();
+        if (action === ACTION_SWAP_HBAR_FOR_TOKENS.toLowerCase()) {
+          defiHbarOut += amountIn;
+          const t = (d.args.target as string).toLowerCase();
+          const cur = tokensBought.get(t) ?? { hbarIn: 0n, units: 0n };
+          tokensBought.set(t, { hbarIn: cur.hbarIn + amountIn, units: cur.units + amountOut });
+        } else if (action === ACTION_SWAP_TOKENS_FOR_HBAR.toLowerCase()) {
+          defiHbarIn += amountOut;
+        }
+      }
+      const onlyPermitted =
+        payments.length === 1 && payments[0].hash === permittedHash && (payments[0].args.amount as bigint) === permittedAmount;
+      if (!onlyPermitted) windowViolation = `${payments.length} Payment event(s) in the window; expected only the permitted payment`;
+      else if (sweeps.length > 0) windowViolation = `${sweeps.length} sweep(s) in the window`;
+      else if (defi.length > 0) windowViolation = `${defi.length} swap(s) in the window`;
     } catch (err) {
       flowsError = (err as Error).message;
     }
 
-    // ---- treasury reconciliation. Balance before is the sum of the vault's own mirror-node
-    // transfers strictly before the rotation timestamp, not the caller's figure. Expected
-    // after = that balance - Payment outflows - swap outflows + swap inflows. Exact.
     let treasuryBalanceAfter = 0n;
     try {
-      if (flowsError) throw new Error(`could not read vault flow events: ${flowsError}`);
-      if (!rotationTimestamp) throw new Error("rotation timestamp unknown");
+      if (flowsError) throw new Error(`could not read the vault's window: ${flowsError}`);
       const accountId = await getAccountId(vault);
-      const transfers = await getAccountTransfers(accountId, { timestampLt: rotationTimestamp });
-      const balanceBefore = balanceBeforeTimestamp(transfers, rotationTimestamp);
-      treasuryBalanceAfter = await getBalanceTinybars(vault);
-      const expected = balanceBefore - paymentOut - sweepOut - defiHbarOut + depositIn + defiHbarIn;
+      const windowEnd = nextTimestamp(permittedTimestamp!);
+      const transfers = await getAccountTransfers(accountId, { timestampLt: windowEnd });
+      const balanceBefore = balanceBeforeTimestamp(transfers, rotationTimestamp!);
+      treasuryBalanceAfter = balanceBeforeTimestamp(transfers, windowEnd);
+      const expected = balanceBefore - paymentOut + depositIn - sweepOut - defiHbarOut + defiHbarIn;
       const diff = treasuryBalanceAfter - expected;
-      const notes: string[] = [];
-      for (const [token, t] of tokensBought) {
-        const info = await getTokenInfo(tokenIdFromAddress(token));
-        const label = info?.symbol ?? "token";
-        notes.push(`${formatHbar(t.hbarIn)} swapped to ${t.units} ${label} units, held by the vault`);
-      }
-      if (defiHbarIn > 0n) notes.push(`${formatHbar(defiHbarIn)} received from token-to-HBAR swaps`);
-      if (depositIn > 0n) notes.push(`${formatHbar(depositIn)} deposited since the rotation`);
-      if (sweepOut > 0n) notes.push(`${formatHbar(sweepOut)} swept since the rotation`);
       const callerNote =
         input.treasuryBalanceBefore !== balanceBefore || input.permittedOutflows !== paymentOut
           ? ` (caller supplied before ${input.treasuryBalanceBefore} / outflows ${input.permittedOutflows}; ignored)`
           : "";
+      const passed = diff === 0n && !windowViolation;
       push(
         "treasury_reconciliation",
-        diff === 0n,
-        diff === 0n
-          ? `vault balance ${treasuryBalanceAfter} tinybars = mirror before ${balanceBefore} - payments ${paymentOut}` +
-            (sweepOut > 0n ? ` - sweeps ${sweepOut}` : "") +
-            (defiHbarOut > 0n ? ` - swap outflows ${defiHbarOut}` : "") +
-            (depositIn > 0n ? ` + deposits ${depositIn}` : "") +
-            (defiHbarIn > 0n ? ` + swap inflows ${defiHbarIn}` : "") +
-            (notes.length ? ` (${notes.join("; ")})` : "") +
-            callerNote
-          : `expected ${expected} tinybars from mirror transfers before ${rotationTimestamp} (${balanceBefore}) and vault events since, mirror node reports ${treasuryBalanceAfter} (diff ${diff})`,
+        passed,
+        passed
+          ? `from the rotation to the permitted payment the vault moved only that payment: ` +
+            `${balanceBefore} - ${paymentOut}` + (depositIn > 0n ? ` + deposits ${depositIn}` : "") +
+            ` = ${treasuryBalanceAfter} tinybars at ${permittedTimestamp} (mirror node history)` + callerNote
+          : windowViolation
+            ? `window ${rotationTimestamp} to ${permittedTimestamp}: ${windowViolation}`
+            : `expected ${expected} tinybars at ${permittedTimestamp}, mirror history shows ${treasuryBalanceAfter} (diff ${diff})`,
       );
     } catch (err) {
       push("treasury_reconciliation", false, `could not reconcile treasury: ${(err as Error).message}`);
