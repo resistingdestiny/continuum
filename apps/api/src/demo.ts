@@ -61,7 +61,11 @@ export async function runDemoExercise(req: Request, res: Response) {
 
     const offer = manifest.services.find((s) => s.id === "recovery_exercise");
     if (!offer) throw new Error("Continuum's manifest does not offer recovery_exercise");
-    const payer = await atlasPayer();
+    // Atlas pays from its own operating account, not its vault executor key: the executor is
+    // the credential the exercise treats as compromised, and it is replaced on every run.
+    const opId = env.opt("DEMO_CUSTOMER_ACCOUNT_ID");
+    const opKey = env.opt("DEMO_CUSTOMER_KEY");
+    const payer = opId && opKey ? { accountId: opId, privateKey: opKey } : await atlasPayer();
     const paidFetch = createPaidFetch({ accountId: payer.accountId, privateKey: payer.privateKey, maxPerRequest: BigInt(offer.price.amount) });
     const url = new URL(offer.path, manifest.apiBase).toString();
     const { response, payment } = await paidFetch(url, {
