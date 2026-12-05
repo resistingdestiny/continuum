@@ -27,17 +27,21 @@ const RESERVATION_TTL_MS = 10 * 60_000;
 const reserved = new Map<string, { token: string; at: number }>();
 
 /**
- * Drops the hold. With a token, only the hold that token took: a late release from an
+ * Drops the hold, but only the hold this token took: a late release from an
  * expired request never drops a newer request's hold.
  */
-export function releaseExerciseReservation(agentId: string, token?: string): void {
+export function releaseExerciseReservation(agentId: string, token: string): void {
   const held = reserved.get(agentId);
-  if (!held) return;
-  if (token !== undefined && held.token !== token) return;
+  if (!held || held.token !== token) return;
   reserved.delete(agentId);
 }
 
-/** True while a hold taken within the last 3 minutes is still in the map. */
+/** Test-only: drop every outstanding hold. */
+export function resetExerciseReservationsForTests(): void {
+  reserved.clear();
+}
+
+/** True while a hold taken within the last 10 minutes is still in the map. */
 export function exerciseReservationActive(agentId: string, now = Date.now()): boolean {
   const held = reserved.get(agentId);
   if (held === undefined) return false;
@@ -53,6 +57,30 @@ function reserveExercise(agentId: string, now = Date.now()): string | undefined 
   const token = randomUUID();
   reserved.set(agentId, { token, at: now });
   return token;
+}
+
+const ROUTE_DEADLINE_MS = Number(env.opt("EXERCISE_ROUTE_DEADLINE_MS") ?? 5 * 60_000);
+
+/**
+ * One overall deadline for the precheck plus payment gate. Past it the caller gets
+ * a 503 instead of waiting on a stuck read or facilitator. The 503 ends the
+ * response, so the precheck hold is released with it; the late gate answer that
+ * follows finds headers already sent and changes nothing the caller sees.
+ */
+export function exerciseRouteDeadline(ms = ROUTE_DEADLINE_MS): RequestHandler {
+  return (_req, res, next) => {
+    const timer = setTimeout(() => {
+      if (res.locals) res.locals.exerciseDeadlineFired = true;
+      if (!res.headersSent) {
+        res
+          .status(503)
+          .json({ error: "the payment could not be settled in time; check the ledger before retrying" });
+      }
+    }, ms);
+    timer.unref?.();
+    res.once("finish", () => clearTimeout(timer));
+    next();
+  };
 }
 
 export const exercisePrecheck: RequestHandler = (req, res, next) => {

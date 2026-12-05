@@ -1,6 +1,11 @@
 /**
  * The exercise hold on the real Express stack. A client that drops an unpaid request must
  * not leave a hold that refuses the next caller. Port 0, nothing is signed or paid.
+ *
+ * Hermetic: the 402 challenge path reads CONTINUUM_ACCOUNT_ID and asks the facilitator
+ * for its supported kinds. Both are stubbed here: a dummy account id (never used to
+ * sign, the settle path is never reached) and a local stub facilitator that only
+ * answers GET /supported. Set before the imports so no repo .env value wins.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -10,6 +15,37 @@ import type { AddressInfo } from "node:net";
 
 process.env.CONTINUUM_API_NO_LISTEN = "1";
 process.env.CONTINUUM_DB = `/tmp/continuum-api-abort-${process.pid}.db`;
+process.env.CONTINUUM_ACCOUNT_ID = "0.0.1234"; // dummy id; the challenge path never signs
+
+/** Stub facilitator: answers GET /supported the way the gate expects, nothing else. */
+function startStubFacilitator(): Promise<{ server: Server; url: string }> {
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/supported") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          kinds: [{ x402Version: 2, scheme: "exact", network: "hedera:testnet", extra: { feePayer: "0.0.1234" } }],
+          extensions: [],
+          signers: {},
+        }),
+      );
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "stub facilitator only answers /supported" }));
+  });
+  return new Promise((resolve, reject) => {
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({ server, url: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+const stub = await startStubFacilitator();
+process.env.X402_FACILITATOR_URL = stub.url;
+test.after(() => stub.server.close());
 
 const { store } = await import("@continuum/shared");
 const { setExerciseChainProbeForTests } = await import("@continuum/security-agent");

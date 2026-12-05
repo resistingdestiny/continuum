@@ -10,7 +10,7 @@ import { buildManifest } from "./manifest.ts";
 import { failInterruptedJobs, runJob, sanitize } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
 import { corsFor, tryOldKey } from "./old-key.ts";
-import { exercisePrecheck, releaseExerciseReservation } from "./exercise-precheck.ts";
+import { exercisePrecheck, exerciseRouteDeadline, releaseExerciseReservation } from "./exercise-precheck.ts";
 
 // Owner and deploy keys never live in the API process (they stay in .env.owner for scripts).
 assertNoOwnerKeys("continuum-api");
@@ -125,11 +125,13 @@ app.post("/api/assessments", paymentGate("security_assessment", (req) => {
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
 
-app.post("/api/recovery-exercises", exercisePrecheck, paymentGate("recovery_exercise"), (req, res) => {
+app.post("/api/recovery-exercises", exerciseRouteDeadline(), exercisePrecheck, paymentGate("recovery_exercise"), (req, res) => {
+  // The route deadline already answered: no job, whatever the gate settled.
+  if (res.headersSent || res.locals.exerciseDeadlineFired) return;
   const agentId = String(req.body?.agentId ?? "");
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
   // The job is queued now; the exercise lock covers the run. Drop the precheck hold.
-  releaseExerciseReservation(agentId, res.locals.exerciseHold as string | undefined);
+  releaseExerciseReservation(agentId, res.locals.exerciseHold as string);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
@@ -208,6 +210,11 @@ app.get("/api/events", (_req, res) => {
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const msg = err instanceof Error ? err.message : String(err);
   console.error("[api] error:", msg);
+  // A late answer after the route deadline finds the response already ended.
+  if (res.headersSent) {
+    res.socket?.end();
+    return;
+  }
   res.status(500).json({ error: "internal error" });
 });
 
