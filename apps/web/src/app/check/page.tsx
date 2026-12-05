@@ -8,11 +8,12 @@ import { Panel } from "@/components/panel";
 import {
   PUBLIC_API_ORIGIN,
   PUBLIC_HOSTS,
+  createHostLog,
+  ensNameAfterTouch,
   ensNameOnDocument,
+  fetchEnsSuggestion,
   parseAttestation,
   runBrowserCheck,
-  suggestEnsName,
-  type AgentRow,
   type BrowserCheckResult,
   type CheckStep,
   type StepStatus,
@@ -64,6 +65,8 @@ function CheckPageInner() {
   const [ensName, setEnsName] = useState("");
   const [ensSource, setEnsSource] = useState<"document" | "api" | "typed" | "empty">("empty");
   const ensTouched = useRef(false);
+  const hostLog = useRef(createHostLog());
+  const [hosts, setHosts] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BrowserCheckResult | null>(null);
@@ -73,31 +76,42 @@ function CheckPageInner() {
     [id],
   );
 
-  /** Prefill the name box. A name the user typed is left alone. */
-  async function prefillEns(raw: unknown): Promise<string> {
-    if (ensTouched.current && ensName.trim()) return ensName;
+  function rememberHosts() {
+    setHosts([...hostLog.current.hosts]);
+  }
+
+  /** Name from the document only. Never calls the API, and never overwrites a box the user touched. */
+  function nameFromDocument(raw: unknown): string {
+    if (ensTouched.current) return ensName;
     const parsed = parseAttestation(raw);
     if (!parsed.ok) return ensName;
     const onDoc = ensNameOnDocument(parsed.att);
-    if (onDoc) {
-      setEnsName(onDoc);
-      setEnsSource("document");
-      return onDoc;
+    if (!onDoc) return ensName;
+    setEnsName(onDoc);
+    setEnsSource("document");
+    return onDoc;
+  }
+
+  async function suggestFromApi(raw: unknown): Promise<string> {
+    const parsed = parseAttestation(raw);
+    if (!parsed.ok) return ensName;
+    const suggestion = await fetchEnsSuggestion(
+      parsed.att,
+      async (url) => {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+        return res.json();
+      },
+      PUBLIC_API_ORIGIN,
+      hostLog.current,
+    );
+    rememberHosts();
+    const next = ensNameAfterTouch(ensName, ensTouched.current, suggestion.ensName);
+    if (!ensTouched.current && suggestion.ensName) {
+      setEnsName(suggestion.ensName);
+      setEnsSource("api");
     }
-    try {
-      const res = await fetch(`${PUBLIC_API_ORIGIN}/api/agents`, { cache: "no-store" });
-      if (!res.ok) return ensName;
-      const rows = (await res.json()) as AgentRow[];
-      const suggested = suggestEnsName(parsed.att, Array.isArray(rows) ? rows : []);
-      if (suggested) {
-        setEnsName(suggested);
-        setEnsSource("api");
-        return suggested;
-      }
-    } catch {
-      // The suggestion is optional. The check still runs with whatever is typed.
-    }
-    return ensName;
+    return next;
   }
 
   async function runFrom(raw: unknown, source: { kind: "api"; url: string } | { kind: "paste" }, name: string) {
@@ -110,7 +124,8 @@ function CheckPageInner() {
     }
     setRunning(true);
     try {
-      const out = await runBrowserCheck({ att: parsed.att, source, ensName: name });
+      const out = await runBrowserCheck({ att: parsed.att, source, ensName: name, log: hostLog.current });
+      rememberHosts();
       setResult(out);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -133,8 +148,9 @@ function CheckPageInner() {
         setError(parsed.reason);
         return;
       }
-      const name = await prefillEns(raw);
-      const out = await runBrowserCheck({ att: parsed.att, source: { kind: "api", url: apiUrl }, ensName: name });
+      const name = nameFromDocument(raw);
+      const out = await runBrowserCheck({ att: parsed.att, source: { kind: "api", url: apiUrl }, ensName: name, log: hostLog.current });
+      rememberHosts();
       setResult(out);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -152,15 +168,14 @@ function CheckPageInner() {
       setResult(null);
       return;
     }
-    void (async () => {
-      const name = await prefillEns(raw);
-      await runFrom(raw, { kind: "paste" }, name);
-    })();
+    void runFrom(raw, { kind: "paste" }, nameFromDocument(raw));
   }
 
   useEffect(() => {
     if (!id) return;
     ensTouched.current = false;
+    hostLog.current = createHostLog();
+    setHosts([]);
     void fetchAndCheck();
     // Run once when the id in the URL changes. The button repeats it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -178,8 +193,7 @@ function CheckPageInner() {
         <h1 className="text-3xl font-semibold tracking-tight text-ink">Check an attestation</h1>
         <p className="mt-2 max-w-3xl text-sm text-ink-2">
           This page re-reads the signature, the HCS anchor and the recovery evidence in your browser.
-          Continuum's API is used for the document, when you fetch by id, and to suggest an ENS name.
-          Everything else is read from Hedera's mirror node and Sepolia directly. The paid Verify
+          Continuum's API is used for the document, when you fetch by id. An ENS name is suggested from that API only if you ask. Everything else is read from Hedera's mirror node and Sepolia directly. The paid Verify
           button on the attestation page is a different check, and it still calls our API.
         </p>
       </div>
@@ -242,6 +256,35 @@ function CheckPageInner() {
               placeholder="atlas.continuum-security.eth"
               className="mono mt-1 w-full max-w-md rounded-md border border-line bg-wash px-3 py-2 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
             />
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  let raw: unknown = null;
+                  if (paste.trim()) {
+                    try {
+                      raw = JSON.parse(paste);
+                    } catch {
+                      setError("That is not valid JSON.");
+                      return;
+                    }
+                  } else if (apiUrl) {
+                    hostLog.current.note(PUBLIC_HOSTS.api);
+                    rememberHosts();
+                    const res = await fetch(apiUrl, { cache: "no-store" });
+                    if (!res.ok) {
+                      setError(`${res.status} ${res.statusText} from ${apiUrl}`);
+                      return;
+                    }
+                    raw = await res.json();
+                  }
+                  if (raw) await suggestFromApi(raw);
+                })();
+              }}
+              className="mt-2 rounded-lg border border-line-2 px-3 py-1.5 text-sm text-ink hover:bg-wash"
+            >
+              Suggest from Continuum's API
+            </button>
             {ensSource === "api" && (
               <p className="mt-1 text-xs text-ink-3">filled in from Continuum's API; change it to check another name</p>
             )}
@@ -321,15 +364,15 @@ function CheckPageInner() {
             <StepList steps={result.steps} />
           </Panel>
 
-          <Panel title="Hosts this page contacted" subtitle="Recorded as each request was made. Nothing else.">
-            {result.hosts.length === 0 ? (
+          <Panel title="Hosts this page contacted" subtitle="Every host a request on this page went to. Nothing else.">
+            {hosts.length === 0 ? (
               <p className="text-sm text-ink-3">No host was contacted.</p>
             ) : (
               <ul className="space-y-1">
-                {result.hosts.map((h) => (
+                {hosts.map((h) => (
                   <li key={h} className="mono text-sm text-ink-2">
                     {h}
-                    {h === PUBLIC_HOSTS.api ? " (document, when fetched by id, and the suggested ENS name)" : ""}
+                    {h === PUBLIC_HOSTS.api ? " (the document, when fetched by id, and the ENS name only if you asked for a suggestion)" : ""}
                   </li>
                 ))}
               </ul>

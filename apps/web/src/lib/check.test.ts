@@ -11,6 +11,8 @@ import {
   checkAnchor,
   createHostLog,
   decodeHcsBody,
+  ensNameAfterTouch,
+  fetchEnsSuggestion,
   planChainChecks,
   resolveVault,
   runBrowserCheck,
@@ -213,13 +215,23 @@ test("a failed attestation and a missing attack tx are reported, not passed", as
 });
 
 test("a failed agent lookup does not run identity_continuity as a pass", async () => {
-  // The page calls /api/agents only to suggest a name. If that throws, the name
-  // stays empty and the check must skip identity_continuity, not pass it.
-  const fetchJson = async () => {
-    throw new Error("agent list unavailable");
-  };
-  await assert.rejects(fetchJson, /agent list unavailable/);
-  const planned = planChainChecks(baseAtt({ vault: VAULT }), undefined);
+  const log = createHostLog();
+  const suggestion = await fetchEnsSuggestion(
+    { agentId: "atlas", vault: VAULT },
+    async () => {
+      throw new Error("agent list unavailable");
+    },
+    "https://continuum.benedictaltier.com",
+    log,
+  );
+  assert.equal(suggestion.ensName, undefined);
+  assert.match(suggestion.note, /agent list unavailable/);
+  assert.equal(log.hosts.includes("continuum.benedictaltier.com"), true);
+  // A failed suggestion leaves the box empty. The check then skips identity, even if
+  // the verifier returns passed:true for that name.
+  const name = ensNameAfterTouch("", false, suggestion.ensName);
+  assert.equal(name, "");
+  const planned = planChainChecks(baseAtt({ vault: VAULT }), name || undefined);
   assert.equal(planned.skipped.find((s) => s.name === "identity_continuity")?.reason.includes("no ENS name"), true);
 
   const rendered = chainStep(
@@ -285,6 +297,24 @@ test("a failed agent lookup does not run identity_continuity as a pass", async (
   const line = `${result.passed} of ${result.ran} checks passed in your browser. ${result.skipped} skipped.`;
   assert.match(line, /skipped/);
   assert.equal(result.hosts.includes("continuum.benedictaltier.com"), false);
+});
+
+test("a planned skip stays skipped when the verifier returns a plain pass", () => {
+  const rendered = chainStep(
+    "identity_continuity",
+    "ENS records updated",
+    { name: "identity_continuity", passed: true, detail: "skipped: no ENS name configured" },
+    "no ENS name was entered, so identity continuity was not checked",
+    ["testnet.mirrornode.hedera.com"],
+  );
+  assert.equal(rendered.status, "skipped");
+  assert.match(rendered.read, /no ENS name was entered/);
+});
+
+test("a cleared ENS box is not refilled from a suggestion", () => {
+  assert.equal(ensNameAfterTouch("", true, "atlas.continuum-security.eth"), "");
+  assert.equal(ensNameAfterTouch("other.eth", true, "atlas.continuum-security.eth"), "other.eth");
+  assert.equal(ensNameAfterTouch("", false, "atlas.continuum-security.eth"), "atlas.continuum-security.eth");
 });
 
 test("a verifier skip is never shown as a pass", () => {

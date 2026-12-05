@@ -354,9 +354,7 @@ export interface AgentRow {
 }
 
 /**
- * Suggest an ENS name from Continuum's agent list. The check itself does not call
- * this: the page may, and it must say the name was filled in from the API.
- * Returns undefined when the list has no match.
+ * Pick an ENS name from an agent list. Returns undefined when the list has no match.
  */
 export function suggestEnsName(att: Pick<RecoveryAttestation, "agentId" | "vault">, rows: AgentRow[]): string | undefined {
   const byVault = att.vault
@@ -373,6 +371,47 @@ export function ensNameOnDocument(att: RecoveryAttestation): string | undefined 
     if (typeof value === "string" && value.trim().toLowerCase().endsWith(".eth")) return value.trim();
   }
   return undefined;
+}
+
+export interface EnsSuggestion {
+  ensName?: string;
+  /** Host the list was fetched from. Always set when a fetch was attempted. */
+  host: string;
+  note: string;
+}
+
+/**
+ * Fetch Continuum's agent list and suggest a name. Records the host on `log`
+ * before the request, so a failed fetch is still listed. The page calls this
+ * only when the user asks for a suggestion.
+ */
+export async function fetchEnsSuggestion(
+  att: Pick<RecoveryAttestation, "agentId" | "vault">,
+  fetchJson: (url: string) => Promise<unknown>,
+  apiOrigin: string,
+  log: HostLog,
+): Promise<EnsSuggestion> {
+  const host = hostOf(apiOrigin);
+  log.note(host);
+  const url = `${apiOrigin.replace(/\/$/, "")}/api/agents`;
+  try {
+    const raw = await fetchJson(url);
+    const rows = Array.isArray(raw) ? (raw as AgentRow[]) : [];
+    const ensName = suggestEnsName(att, rows);
+    if (ensName) return { ensName, host, note: `suggested ${ensName} from ${host}` };
+    return { host, note: `${host} listed no ENS name for this vault or agent id` };
+  } catch (err) {
+    return { host, note: `agent list could not be read from ${host}: ${(err as Error).message}` };
+  }
+}
+
+/**
+ * Keep a name the user typed or cleared. A suggestion may fill the box only
+ * when the user has not touched it.
+ */
+export function ensNameAfterTouch(current: string, touched: boolean, suggestion: string | undefined): string {
+  if (touched) return current;
+  return suggestion ?? current;
 }
 
 /** A name the page may use. Empty or non-ENS input is treated as absent. */
