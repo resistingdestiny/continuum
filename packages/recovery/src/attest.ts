@@ -44,6 +44,7 @@ function hashablePayload(att: Partial<RecoveryAttestation>): string {
   delete clone.evidenceHash;
   delete clone.signature;
   delete clone.hcsReference;
+  delete clone.erc8004FeedbackTx; // post-hoc metadata, like hcsReference: never part of the hash
   return canonicalJson(clone);
 }
 
@@ -181,6 +182,8 @@ export const attestationService: AttestationService = {
     ];
     if (attestation.rejectedOldAuthorityTransaction) refs.push(["rejected_old_authority_tx", attestation.rejectedOldAuthorityTransaction]);
     if (attestation.ensUpdateTransaction) refs.push(["ens_update_tx", attestation.ensUpdateTransaction]);
+    const erc8004Tx = (attestation as RecoveryAttestation & { erc8004FeedbackTx?: TxRef }).erc8004FeedbackTx;
+    if (erc8004Tx) refs.push(["erc8004_feedback_tx", erc8004Tx]);
     for (const [name, ref] of refs) {
       const r = await checkTxRef(ref);
       push(name, r.passed, r.detail);

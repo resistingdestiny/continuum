@@ -9,11 +9,12 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Vault contract + deploy + TS client | Kimi 1 | done: vault 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 funded 40 HBAR, smoke passed, 20 forge tests green | none | ws/contracts |
 | Security agent (LLM + policy + orchestration) | Kimi 2 | core done: assess/decide/policy/exercise; decide+policy verified against real vault; awaiting identity+payments deps for full e2e | ATLAS_ENS_NAME unset; @continuum/identity and @continuum/payments still stubs | ws/security-agent |
 | ENS identity | Kimi 3 | running since 09:43Z | none: Sepolia ETH received 09:48Z, ENS keys funded 0.1 each | ws/identity |
-| x402 payments + ledger + purchase | Kimi 4 | running since 09:43Z | | ws/payments |
+| x402 payments + ledger + purchase | Kimi 4 | done 10:15Z: gate live (remote+local facilitator), 402/settle/replay verified on testnet, ledger + mirror reconcile green, external input bought via bazaar, docs/INTEGRATION.md | none | ws/payments |
 | Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
 | Frontend + deploy | Kimi 6 | in progress: all pages live, build passes | waiting on API integration (ledger, demo endpoint) | ws/web |
 | DeFi execution | Kimi 7 | done: final vault 0x8eea840badea6049e5161079515c22669c5356a9 live, swaps both directions + HCS audit confirmed, runTreasuryCycle exported for the recovery flow, 23 forge tests green | none | ws/defi |
 | Independent security review | Kimi 8 | running since 09:43Z | | ws/review |
+| PQ identity statements (optional) | Kimi 9 | done 10:00Z: ML-DSA-65 statements + verify + tests; hashes published to HCS topic 0.0.11743343 seq 2 | | ws/pq |
 
 ## Integration checklist (definition of done)
 

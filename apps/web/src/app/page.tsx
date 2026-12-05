@@ -4,6 +4,9 @@ import Link from "next/link";
 import { useMemo } from "react";
 import { api } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
+import { erc8004IdOf, ensAppUrl } from "@/lib/ens";
+import { EnsCompact } from "@/components/ens-panel";
+import { Panel } from "@/components/panel";
 import { StatusBadge } from "@/components/primitives";
 import { formatHbar } from "@/lib/format";
 
@@ -117,6 +120,34 @@ export default function LandingPage() {
           </p>
         )}
       </section>
+
+      {manifest.state === "ready" && manifest.data.ensName !== "unset" && (
+        <Panel
+          title={`Continuum on ENS: ${manifest.data.ensName}`}
+          subtitle="resolved live from Sepolia in your browser, the same way any customer discovers us"
+          action={
+            <a
+              href={ensAppUrl(manifest.data.ensName)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sm text-accent hover:underline"
+            >
+              app.ens.domains ↗
+            </a>
+          }
+        >
+          <EnsCompact
+            ensName={manifest.data.ensName}
+            agentIds={erc8004IdOf(manifest.data) ? [erc8004IdOf(manifest.data)!] : []}
+            keys={["agent.endpoint", "payment", "continuum.status"]}
+          />
+          {erc8004IdOf(manifest.data) && (
+            <p className="mt-2 text-sm text-ink-3">
+              ERC-8004 agent id: <span className="mono">{erc8004IdOf(manifest.data)}</span>
+            </p>
+          )}
+        </Panel>
+      )}
     </div>
   );
 }
