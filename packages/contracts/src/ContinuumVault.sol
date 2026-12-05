@@ -11,11 +11,15 @@ import {IContinuumVault} from "./IContinuumVault.sol";
 /// @dev Guardian-compromise bound: the guardian cannot move funds itself, but it can
 /// rotate the executor to an attacker-controlled key. That executor can still only pay
 /// allowlisted recipients, at most perTxLimit per payment and dailyLimit per UTC day
-/// window (in ContinuumVaultDefi it can also swap within the same limits, see there).
-/// The recovery authority (an offline owner key) can freeze, rotate to a fresh executor,
-/// replace the guardian and sweep the treasury at any time; the guardian cannot lift a
-/// freeze the recovery authority set. Until the owner acts, the exposure is capped
-/// payments to pre-approved recipients, up to dailyLimit per day.
+/// window. In ContinuumVaultDefi it can also swap: HBAR->token swaps share those HBAR
+/// limits, token->HBAR swaps are capped only by each token's own daily limit (no
+/// per-transaction cap), and a bad-price swap leaks value to whoever moved the pool.
+/// The recovery authority (an offline owner key) can at any time freeze, rotate to a
+/// fresh executor and sweep the treasury, and can nominate a new guardian, which takes
+/// effect when the nominee accepts; the guardian cannot lift a freeze the recovery
+/// authority set. Until the owner acts, the exposure per UTC day is up to dailyLimit of
+/// HBAR (payments plus HBAR->token swaps) plus up to tokenDailyLimit of each allowlisted
+/// token sold at a bad price.
 ///
 /// @dev Known limitation: the daily window is a fixed UTC day (block.timestamp / 1 days),
 /// not a rolling 24h window. Up to 2x dailyLimit can leave the vault across a midnight
