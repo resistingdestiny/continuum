@@ -15,7 +15,7 @@ import { exercisePrecheck, releaseExerciseReservation } from "./exercise-prechec
 // Owner and deploy keys never live in the API process (they stay in .env.owner for scripts).
 assertNoOwnerKeys("continuum-api");
 
-const app = express();
+export const app = express();
 // The public site is reached through a reverse proxy. Trust the first hop so
 // req.ip is the client address from X-Forwarded-For, not the proxy itself.
 app.set("trust proxy", 1);
