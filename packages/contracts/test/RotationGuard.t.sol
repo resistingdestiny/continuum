@@ -428,27 +428,34 @@ contract RotationGuardTest is Test {
     function test_AcceptsRefusePendingKey() public {
         address gNominee = makeAddr("gNominee");
         address rNominee = makeAddr("rNominee");
-        vm.prank(recovery);
+        vm.startPrank(recovery);
         vault.setGuardian(gNominee);
-        vm.prank(guardian);
-        vault.rotateExecutor(gNominee, "r");
+        vault.setRecoveryAuthority(rNominee);
+        vm.stopPrank();
+        // rotateExecutor refuses a nominee, so put each nominee in pendingExecutor directly
+        // to check that the accept functions refuse a pending key on their own.
+        _schedule(replacement, "r");
+        _forcePending(gNominee);
         vm.prank(gNominee);
         vm.expectRevert(IContinuumVault.InvalidRole.selector);
         vault.acceptGuardian();
         assertEq(vault.guardian(), guardian);
-        assertEq(vault.pendingExecutor(), gNominee);
 
-        vm.prank(guardian);
-        vault.revokeExecutor("clear");
-        vm.prank(recovery);
-        vault.setRecoveryAuthority(rNominee);
-        vm.prank(guardian);
-        vault.rotateExecutor(rNominee, "r");
+        _forcePending(rNominee);
         vm.prank(rNominee);
         vm.expectRevert(IContinuumVault.InvalidRole.selector);
         vault.acceptRecoveryAuthority();
         assertEq(vault.recoveryAuthority(), recovery);
         assertEq(vault.pendingExecutor(), rNominee);
+    }
+
+    /// @dev Overwrite the address half of the slot shared by pendingExecutor and activationTime.
+    function _forcePending(address key) internal {
+        bytes32 slot = bytes32(stdstore.target(address(vault)).sig("pendingExecutor()").enable_packed_slots().find());
+        uint256 word = uint256(vm.load(address(vault), slot));
+        word = (word & ~uint256(type(uint160).max)) | uint256(uint160(key));
+        vm.store(address(vault), slot, bytes32(word));
+        assertEq(vault.pendingExecutor(), key);
     }
 
     function test_AcceptGuardianCancelsPending() public {
@@ -666,6 +673,54 @@ contract RotationGuardTest is Test {
             vault.pay(payable(payee), 1, "f");
         }
         assertEq(vault.credentialVersion(), 1);
+    }
+
+    function test_NomineesCannotBeRotatedOntoAndHandoversComplete() public {
+        address gNominee = makeAddr("gNominee");
+        address rNominee = makeAddr("rNominee");
+        vm.startPrank(recovery);
+        vault.freeze("owner");
+        vault.setGuardian(gNominee);
+        vault.setRecoveryAuthority(rNominee);
+        vm.stopPrank();
+
+        address[2] memory callers = [guardian, recovery];
+        for (uint256 i; i < 2; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
+            vault.rotateExecutor(gNominee, "onto guardian nominee");
+            vm.prank(callers[i]);
+            vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
+            vault.rotateExecutor(rNominee, "onto recovery nominee");
+        }
+        assertEq(vault.executor(), executor);
+        assertEq(vault.pendingExecutor(), address(0));
+        assertFalse(vault.isRevoked(gNominee));
+        assertFalse(vault.isRevoked(rNominee));
+
+        // a guardian revoke and a fresh proposal elsewhere do not stop the handovers
+        vm.startPrank(guardian);
+        vault.revokeExecutor("r");
+        vault.rotateExecutor(replacement, "elsewhere");
+        vm.stopPrank();
+        vm.prank(gNominee);
+        vault.acceptGuardian();
+        assertEq(vault.guardian(), gNominee);
+        assertTrue(vault.isRevoked(replacement));
+        vm.prank(rNominee);
+        vault.acceptRecoveryAuthority();
+        assertEq(vault.recoveryAuthority(), rNominee);
+        assertTrue(vault.frozenByRecovery());
+
+        // once a nomination is withdrawn the address is an ordinary key again
+        address other = makeAddr("other");
+        vm.prank(rNominee);
+        vault.setGuardian(other);
+        vm.prank(rNominee);
+        vault.setGuardian(address(0));
+        vm.prank(gNominee);
+        vault.rotateExecutor(other, "after withdrawal");
+        assertEq(vault.pendingExecutor(), other);
     }
 }
 

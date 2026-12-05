@@ -29,6 +29,8 @@ plus a typed viem client and deploy/fund/smoke/state scripts.
   cannot rotate again while a key is pending; its `revokeExecutor` revokes the pending key,
   and so does a new guardian accepting its nomination. A recovery-authority rotation is never delayed and
   overrides a pending key. A freeze set during the window still holds after activation.
+  Nobody can rotate the executor onto a pending guardian or recovery-authority nominee, so the
+  guardian cannot stop a nominee from accepting.
 - Freeze attribution: a freeze set by the recovery authority (`frozenByRecovery`) can only
   be lifted by the recovery authority. A guardian cannot lift it, including via
   `rotateExecutor`. A guardian freeze set on top of a recovery freeze does not downgrade

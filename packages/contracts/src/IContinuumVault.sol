@@ -103,7 +103,8 @@ interface IContinuumVault {
     function revokeExecutor(string calldata reason) external;
     /// @notice Revoke the current executor and name `replacement`. Limits unchanged.
     /// Reverts if replacement is zero, the current executor, the guardian, the recovery
-    /// authority, or any previously revoked account (including a cancelled pending key).
+    /// authority, a pending guardian or recovery-authority nominee, or any previously
+    /// revoked account (including a cancelled pending key).
     /// The recovery authority rotates immediately, lifts any freeze, and overrides a pending
     /// executor: that key is burned unless it is `replacement`. A guardian rotation reverts
     /// with `ExecutorActivationPending` while one is already pending. Otherwise, if

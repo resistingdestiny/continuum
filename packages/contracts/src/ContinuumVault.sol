@@ -185,9 +185,12 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         external
         onlyGuardianOrRecovery
     {
+        // A nominee for guardian or recovery authority cannot be made executor: that would
+        // stop it from accepting, so roles stay separate and handovers cannot be blocked.
         if (
             replacement == address(0) || replacement == executor || replacement == guardian
-                || replacement == recoveryAuthority || _revoked[replacement]
+                || replacement == recoveryAuthority || replacement == pendingGuardian
+                || replacement == pendingRecoveryAuthority || _revoked[replacement]
         ) {
             revert InvalidExecutor();
         }

@@ -335,18 +335,18 @@ contract ContinuumVaultTest is Test {
         assertEq(vault.recoveryAuthority(), recovery);
     }
 
-    function test_RevertWhen_NomineeBecameExecutorBeforeAccepting() public {
+    function test_RevertWhen_RotatingOntoANominee() public {
         address nominee = makeAddr("nominee");
         vm.prank(recovery);
         vault.setGuardian(nominee);
         vm.prank(guardian);
+        vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
         vault.rotateExecutor(nominee, "rotated onto the nominee");
-        _activatePending();
-        assertEq(vault.executor(), nominee);
+        assertEq(vault.executor(), executor);
+        assertEq(vault.pendingExecutor(), address(0));
         vm.prank(nominee);
-        vm.expectRevert(IContinuumVault.InvalidRole.selector);
         vault.acceptGuardian();
-        assertEq(vault.guardian(), guardian);
+        assertEq(vault.guardian(), nominee);
     }
 
     function test_RevertWhen_RetiredExecutorAcceptsRole() public {
