@@ -8,10 +8,16 @@
  */
 import type { Request, Response } from "express";
 import { env, nowIso, store, type Job, type TimelineEvent } from "@continuum/shared";
+import { sanitize } from "./jobs.ts";
 
-const COOLDOWN_MS = Number(env.opt("DEMO_COOLDOWN_MS") ?? 4 * 60_000);
+const COOLDOWN_MS = Number(env.opt("DEMO_COOLDOWN_MS") ?? 5 * 60_000);
+const DAILY_CAP = Number(env.opt("DEMO_DAILY_CAP") ?? 24);
 let running = false;
-let lastStart = 0;
+
+/** Cooldown and daily cap persist in the store, so a restart does not reset them. */
+function demoState(): { lastStart: number; day: string; count: number } {
+  return store.get("kv", "demo-state") ?? { lastStart: 0, day: "", count: 0 };
+}
 
 function prepend(jobId: string, events: TimelineEvent[]) {
   store.update<Job>("job", jobId, (j) => ({ ...j, timeline: [...events, ...j.timeline] }));
@@ -24,12 +30,18 @@ export async function runDemoExercise(req: Request, res: Response) {
   if (running || activeJob) {
     return res.status(409).json({ error: "An exercise is already running", jobId: activeJob?.jobId });
   }
-  const wait = lastStart + COOLDOWN_MS - Date.now();
+  const st = demoState();
+  const today = new Date().toISOString().slice(0, 10);
+  const countToday = st.day === today ? st.count : 0;
+  const wait = st.lastStart + COOLDOWN_MS - Date.now();
   if (!isAdmin && wait > 0) {
     return res.status(429).json({ error: `Cooling down, try again in ${Math.ceil(wait / 1000)}s`, retryAfterSeconds: Math.ceil(wait / 1000) });
   }
+  if (!isAdmin && countToday >= DAILY_CAP) {
+    return res.status(429).json({ error: "Today's live exercise budget is used up. Past runs and their evidence are below." });
+  }
   running = true;
-  lastStart = Date.now();
+  store.put("kv", "demo-state", { lastStart: Date.now(), day: today, count: countToday + 1 });
   const pre: TimelineEvent[] = [];
   try {
     const continuumName = env.req("CONTINUUM_ENS_NAME");
@@ -74,7 +86,7 @@ export async function runDemoExercise(req: Request, res: Response) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[demo] failed:", msg);
-    res.status(500).json({ error: msg, steps: pre });
+    res.status(502).json({ error: `The live exercise could not start: ${sanitize(msg).slice(0, 160)}`, steps: pre });
   } finally {
     running = false;
   }
