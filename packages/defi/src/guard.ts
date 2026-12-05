@@ -7,7 +7,7 @@
 import type { PublicClient } from "viem";
 import type { EvmAddress } from "@continuum/shared";
 import type { DefiProposal } from "./decision.ts";
-import type { DefiVaultState } from "./vault.ts";
+import { readTokenLimit, type DefiVaultState } from "./vault.ts";
 import { getPairReserves, priceImpactBps, quote, tokenBalance, tinybarsToHbar } from "./market.ts";
 import { SAUCERSWAP_V1_ROUTER, WHBAR_TOKEN } from "./constants.ts";
 
@@ -89,13 +89,20 @@ export async function guardProposal(
     `~${tinybarsToHbar(hbarValue)} HBAR, allowed ${tinybarsToHbar(cfg.minSwapTinybars)}..${tinybarsToHbar(cfg.maxSwapTinybars)}`,
   );
 
-  // Mirror the on-chain limit accounting exactly (charge = amountIn for both directions).
-  check("limits.per_tx", amountIn <= vault.perTxLimit, `${amountIn} <= ${vault.perTxLimit}`);
-  check("limits.daily", vault.spentToday + amountIn <= vault.dailyLimit, `${vault.spentToday + amountIn} <= ${vault.dailyLimit}`);
-
+  // Mirror the on-chain limit accounting exactly: tinybar limits for hbar->token,
+  // the per-token daily limit (token units) for token->hbar.
   if (isHbarIn) {
+    check("limits.per_tx", amountIn <= vault.perTxLimit, `${amountIn} <= ${vault.perTxLimit}`);
+    check("limits.daily", vault.spentToday + amountIn <= vault.dailyLimit, `${vault.spentToday + amountIn} <= ${vault.dailyLimit}`);
     check("balance.hbar", vault.balance >= amountIn, `vault holds ${tinybarsToHbar(vault.balance)} HBAR`);
   } else {
+    const tokenLimit = await readTokenLimit(client, vault.address, token);
+    check("limits.token_set", tokenLimit.limit > 0n, `daily token limit is ${tokenLimit.limit}`);
+    check(
+      "limits.token_daily",
+      tokenLimit.spentToday + amountIn <= tokenLimit.limit,
+      `${tokenLimit.spentToday + amountIn} <= ${tokenLimit.limit} token units`,
+    );
     const held = await tokenBalance(client, token, vault.address);
     check("balance.token", held >= amountIn, `vault holds ${held} token units`);
   }

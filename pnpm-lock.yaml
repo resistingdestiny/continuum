@@ -124,6 +124,9 @@ importers:
       '@continuum/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@continuum/customer-agent':
+        specifier: workspace:*
+        version: link:../customer-agent
       '@continuum/recovery':
         specifier: workspace:*
         version: link:../recovery

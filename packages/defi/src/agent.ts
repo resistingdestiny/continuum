@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { env, store, type EvmAddress, type TxRef } from "@continuum/shared";
+import { env, store, type EmitFn, type EvmAddress, type TxRef } from "@continuum/shared";
 import { publishTopicMessage } from "@continuum/recovery";
 
 type HcsPublishResult = Awaited<ReturnType<typeof publishTopicMessage>>;
@@ -16,14 +16,17 @@ import { readDefiVault, type DefiVaultState } from "./vault.ts";
 import { decide, type DecisionContext, type DefiDecision, type PostureContext } from "./decision.ts";
 import { guardProposal, DEFAULT_GUARD_CONFIG, type GuardConfig, type GuardResult } from "./guard.ts";
 import { associateToken, executeSwap } from "./executor.ts";
-import { SAUCE_TOKEN, USDC_TOKEN, WHBAR_TOKEN } from "./constants.ts";
+import { WHBAR_TOKEN } from "./constants.ts";
 
 export interface DefiCycleOptions {
   vault?: EvmAddress;
+  agentId?: string;
   posture?: PostureContext;
   guard?: Partial<GuardConfig>;
-  /** tokens to quote markets for (must be allowlisted to be actionable) */
+  /** tokens to quote markets for; defaults to the vault's allowlisted tokens (minus WHBAR) */
   candidateTokens?: EvmAddress[];
+  /** timeline emitter for the calling job runner */
+  emit?: EmitFn;
   /** skip execution (decision + guard only) */
   dryRun?: boolean;
 }
@@ -45,31 +48,40 @@ const DEFAULT_POSTURE: PostureContext = {
   summary: "No active incident; normal treasury management.",
 };
 
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+
+function readDeployment(path: string): EvmAddress | undefined {
+  try {
+    return (JSON.parse(readFileSync(path, "utf8")) as { vault: EvmAddress }).vault;
+  } catch {
+    return undefined;
+  }
+}
+
 function defaultVault(): EvmAddress {
   const explicit = env.opt("DEFI_VAULT_ADDRESS");
   if (explicit) return explicit as EvmAddress;
-  // the deployments record wins over ATLAS_VAULT_ADDRESS, which points at the base
+  // deployment records win over ATLAS_VAULT_ADDRESS, which points at the base
   // (non-DeFi) vault deployed by the contracts workstream
-  try {
-    const record = JSON.parse(
-      readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../deployments/defi-vault.json"), "utf8"),
-    ) as { vault: EvmAddress };
-    return record.vault;
-  } catch {
-    const fallback = env.opt("ATLAS_VAULT_ADDRESS");
-    if (fallback) return fallback as EvmAddress;
-    throw new Error("Set DEFI_VAULT_ADDRESS (or ATLAS_VAULT_ADDRESS) to the deployed DeFi vault");
-  }
+  const fromContracts = readDeployment(resolve(MODULE_DIR, "../../contracts/deployments/hedera-testnet-defi.json"));
+  if (fromContracts) return fromContracts;
+  const local = readDeployment(resolve(MODULE_DIR, "../deployments/defi-vault.json"));
+  if (local) return local;
+  const fallback = env.opt("ATLAS_VAULT_ADDRESS");
+  if (fallback) return fallback as EvmAddress;
+  throw new Error("Set DEFI_VAULT_ADDRESS (or ATLAS_VAULT_ADDRESS) to the deployed DeFi vault");
 }
 
 export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCycleResult> {
   const client = publicClient();
   const vaultAddress = opts.vault ?? defaultVault();
+  const agentId = opts.agentId ?? "atlas";
   const guardCfg: GuardConfig = { ...DEFAULT_GUARD_CONFIG, ...opts.guard };
   const posture = opts.posture ?? DEFAULT_POSTURE;
-  const candidates = opts.candidateTokens ?? [SAUCE_TOKEN, USDC_TOKEN];
+  const emit: EmitFn = opts.emit ?? (() => {});
 
   const vault = await readDefiVault(client, vaultAddress);
+  const candidates = opts.candidateTokens ?? vault.allowedTokens.filter((t) => t.toLowerCase() !== WHBAR_TOKEN.toLowerCase());
   const [usd, ...markets] = await Promise.all([
     hbarUsd(client),
     ...candidates.map((t) => readMarket(client, t, guardCfg.maxSwapTinybars)),
@@ -78,6 +90,12 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
     candidates.map(async (t) => [t.toLowerCase(), (await tokenBalance(client, t, vaultAddress)).toString()] as const),
   );
   const tokenHoldings = Object.fromEntries(holdingsEntries);
+  emit({
+    step: "defi.read-market",
+    title: `Read vault, ${candidates.length} pool(s) and the HBAR/USD oracle`,
+    status: "success",
+    data: { vault: vaultAddress, oracleAgeSeconds: usd.ageSeconds, oracleStale: usd.stale },
+  });
 
   const ctx: DecisionContext = {
     vault,
@@ -88,7 +106,24 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
     bounds: { minSwapTinybars: guardCfg.minSwapTinybars, maxSwapTinybars: guardCfg.maxSwapTinybars },
   };
   const decision = await decide(ctx);
+  emit({
+    step: "defi.decide",
+    title: `LLM proposed ${decision.proposal.action} (confidence ${decision.proposal.confidence})`,
+    status: "success",
+    data: { model: decision.model, rationale: decision.proposal.rationale },
+  });
+
   const guard = await guardProposal(client, vault, decision.proposal, guardCfg);
+  emit({
+    step: "defi.guard",
+    title: guard.ok
+      ? guard.execution
+        ? "Guard approved the swap"
+        : "Guard approved holding"
+      : `Guard rejected the proposal: ${guard.rejectedReason}`,
+    status: guard.ok ? "success" : "warning",
+    data: { checks: guard.checks },
+  });
 
   const decisionId = `defi-${randomUUID()}`;
   let tx: TxRef | undefined;
@@ -105,6 +140,18 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
     const out = await executeSwap(client, vaultAddress, guard.execution);
     tx = out.ref;
     amountOut = out.amountOut;
+    emit({
+      step: "defi.execute",
+      title:
+        tx.status === "success"
+          ? `Swap executed through the vault (${guard.execution.kind})`
+          : `Swap transaction ${tx.status}`,
+      status: tx.status === "success" ? "success" : "error",
+      txRef: tx,
+      data: { amountOut: amountOut?.toString() },
+    });
+  } else {
+    emit({ step: "defi.execute", title: "No execution (hold, guard rejection or dry run)", status: "info" });
   }
 
   // HCS audit trail for an executed swap: one short line, confirmed by the
@@ -118,6 +165,7 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
           JSON.stringify({
             kind: "continuum.defi",
             decisionId,
+            agentId,
             vault: vaultAddress,
             action: guard.execution.kind,
             path: guard.execution.path,
@@ -155,10 +203,35 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
       hcsError,
       dryRun: opts.dryRun ?? false,
     },
-    "atlas",
+    agentId,
   );
 
   return { decisionId, vault, hbarUsd: usd, decision, guard, tx, amountOut, hcs, hcsError };
 }
 
-export { WHBAR_TOKEN };
+/**
+ * Entry point for the recovery flow: called by the security agent right after a
+ * credential rotation, with postureStatus "recovering", so the treasury de-risks
+ * (or holds) based on live market data. Also usable for routine cycles.
+ */
+export async function runTreasuryCycle(input: {
+  agentId: string;
+  postureStatus: string;
+  postureSummary: string;
+  emit?: EmitFn;
+  vault?: EvmAddress;
+  dryRun?: boolean;
+}): Promise<{ decision: DefiDecision; txRef?: TxRef; hcs?: HcsPublishResult }> {
+  const result = await runDefiCycle({
+    agentId: input.agentId,
+    vault: input.vault,
+    posture: {
+      status: input.postureStatus,
+      summary: input.postureSummary,
+      recentCredentialIncident: input.postureStatus !== "protected",
+    },
+    emit: input.emit,
+    dryRun: input.dryRun,
+  });
+  return { decision: result.decision, txRef: result.tx, hcs: result.hcs };
+}

@@ -59,3 +59,16 @@ export async function readDefiVault(client: PublicClient, vault: EvmAddress): Pr
     readAt: new Date().toISOString(),
   };
 }
+
+/** Per-token swap-out budget state (token smallest units, current UTC day). */
+export async function readTokenLimit(
+  client: PublicClient,
+  vault: EvmAddress,
+  token: EvmAddress,
+): Promise<{ limit: bigint; spentToday: bigint }> {
+  const [limit, spentToday] = await Promise.all([
+    client.readContract({ address: asAddress(vault), abi: DEFI_VAULT_ABI, functionName: "tokenDailyLimit", args: [asAddress(token)] }) as Promise<bigint>,
+    client.readContract({ address: asAddress(vault), abi: DEFI_VAULT_ABI, functionName: "currentTokenSpent", args: [asAddress(token)] }) as Promise<bigint>,
+  ]);
+  return { limit, spentToday };
+}
