@@ -9,6 +9,7 @@
  * balance and the outflows from the mirror node itself.
  */
 import { loadEnv, type EvmAddress, type TxRef } from "@continuum/shared";
+import "../src/server-env.ts";
 import { recoveryVerifier } from "../src/verify.ts";
 
 loadEnv();
