@@ -1,22 +1,29 @@
 /**
  * Executor-side client: signs vault calls with Atlas's current executor key and
  * confirms every action via the transaction receipt before reporting success.
- * The key comes from env (ATLAS_EXECUTOR_KEY) until @continuum/customer-agent
- * exposes Atlas's keystore; the LLM never sees it.
+ * The key comes from Atlas's keystore (@continuum/customer-agent), so a key that
+ * Continuum rotated is picked up automatically; ATLAS_EXECUTOR_KEY is only a
+ * fallback. The LLM never sees the key.
  */
 import { createWalletClient, http, parseEventLogs, type PublicClient } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { hederaTestnet } from "viem/chains";
+import { Keystore } from "@continuum/customer-agent";
 import { env, hashscanTxUrl, type EvmAddress, type TxRef } from "@continuum/shared";
 import { DEFI_VAULT_ABI } from "./abi.ts";
 import { asAddress } from "./evm.ts";
 import { GAS } from "./constants.ts";
 import type { SwapExecution } from "./guard.ts";
 
-function executorAccount() {
-  const raw = env.req("ATLAS_EXECUTOR_KEY");
-  const hex = raw.startsWith("0x") ? raw : `0x${raw}`;
-  return privateKeyToAccount(hex as `0x${string}`);
+function executorAccount(): PrivateKeyAccount {
+  try {
+    const keystore = new Keystore();
+    return privateKeyToAccount(keystore.privateKeyOf(keystore.current()));
+  } catch {
+    const raw = env.req("ATLAS_EXECUTOR_KEY");
+    const hex = raw.startsWith("0x") ? raw : `0x${raw}`;
+    return privateKeyToAccount(hex as `0x${string}`);
+  }
 }
 
 function walletClient() {

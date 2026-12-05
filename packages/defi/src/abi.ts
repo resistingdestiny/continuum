@@ -24,6 +24,9 @@ export const DEFI_VAULT_ABI = parseAbi([
   // defi admin (recovery authority)
   "function setRouterAllowed(address router, bool allowed)",
   "function setTokenAllowed(address token, bool allowed)",
+  "function setTokenLimit(address token, uint256 perDay)",
+  "function tokenDailyLimit(address token) view returns (uint256)",
+  "function currentTokenSpent(address token) view returns (uint256)",
   // defi actions
   "function associateToken(address token)",
   "function swapExactHbarForTokens(address router, uint256 amountIn, uint256 minOut, address[] path, uint256 deadline) returns (uint256 amountOut)",
@@ -32,4 +35,5 @@ export const DEFI_VAULT_ABI = parseAbi([
   "event DefiAction(address indexed executor, bytes32 indexed action, address indexed target, uint256 amountIn, uint256 amountOut)",
   "event RouterAllowed(address indexed router, bool allowed)",
   "event TokenAllowed(address indexed token, bool allowed)",
+  "event TokenLimitChanged(address indexed token, uint256 perDay)",
 ]);
