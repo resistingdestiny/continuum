@@ -45,6 +45,20 @@ export async function runJob(jobId: string): Promise<void> {
       store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: { posture }, updatedAt: nowIso() }));
     } else {
       const r = await sa.runRecoveryExercise(job.agentId, emit);
+      // A recovery job succeeds only with a passed attestation; anything else is a failure.
+      const attestationId = (r as { attestationId?: string } | undefined)?.attestationId;
+      const att = attestationId ? store.get<{ testResult?: string; checks?: { name: string; passed: boolean }[] }>("attestation", attestationId) : undefined;
+      if (!att || att.testResult !== "passed") {
+        const failed = att?.checks?.filter((c) => !c.passed).map((c) => c.name).join(", ");
+        const msg = !attestationId
+          ? "the exercise ended without an attestation"
+          : !att
+            ? `attestation ${attestationId} was not stored`
+            : `attestation ${attestationId} did not pass${failed ? `: ${failed}` : ""}`;
+        emit({ step: "job.failed", title: `Job failed: ${msg}`, status: "error" });
+        store.update<Job>("job", jobId, (j) => ({ ...j, status: "failed", result: r, error: msg, updatedAt: nowIso() }));
+        return;
+      }
       store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: r, updatedAt: nowIso() }));
     }
   } catch (e) {

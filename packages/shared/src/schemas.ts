@@ -200,7 +200,12 @@ export const RecoveryAttestation = z.object({
   agentId: z.string(),
   incidentId: z.string(),
   testScenario: z.string(),
+  /** hash of the vault configuration and policy read before the exercise */
   configurationHash: z.string(),
+  /** the vault this exercise ran on and verified (absent on attestations issued before it was added) */
+  vault: EvmAddress.optional(),
+  /** same hash, read from the vault after recovery */
+  postRecoveryConfigurationHash: z.string().optional(),
   previousExecutionAccount: EvmAddress,
   replacementExecutionAccount: EvmAddress,
   revocationTransaction: TxRef,
@@ -209,6 +214,8 @@ export const RecoveryAttestation = z.object({
   verificationTransaction: TxRef,
   /** the attempt by the old account that the vault rejected */
   rejectedOldAuthorityTransaction: TxRef.optional(),
+  /** the leaked key's attempt to pay a non-allowlisted address, refused before the rotation */
+  attackTransaction: TxRef.optional(),
   ensUpdateTransaction: TxRef.optional(),
   treasuryBalanceBefore: BaseUnits,
   treasuryBalanceAfter: BaseUnits,
@@ -216,6 +223,21 @@ export const RecoveryAttestation = z.object({
   identityContinuityVerified: z.boolean(),
   testResult: z.enum(["passed", "failed", "partial"]),
   checks: z.array(z.object({ name: z.string(), passed: z.boolean(), detail: z.string() })),
+  /**
+   * Experimental post-quantum credential statement for the new executor. Its hashes are on HCS
+   * and the statement is served by the API; its signature and fields are checked against the
+   * rotation, but the signing key is not anchored anywhere yet, so it is not part of testResult.
+   */
+  pqStatement: z
+    .object({
+      statementHash: z.string(),
+      publicKeyHash: z.string(),
+      url: z.string().optional(),
+      hcsUrl: z.string().optional(),
+      signatureValid: z.boolean(),
+      matchesRotation: z.boolean(),
+    })
+    .optional(),
   evidenceHash: z.string(),
   issuer: z.object({ ensName: z.string(), signer: EvmAddress, hederaAccount: HederaId.optional() }),
   signature: z.string().optional(),

@@ -13,7 +13,7 @@ Continuum is an autonomous security agent that other agents hire. It separates a
 | `packages/security-agent` | posture assessment, incident state machine, LLM decision + deterministic policy, recovery orchestration | Kimi 2 |
 | `packages/identity` | ENS registration/config scripts, live resolution, discovery, record updates, continuity checks | Kimi 3 |
 | `packages/payments` | x402 server middleware + payer client on Hedera, ledger, autonomous purchase of an input | Kimi 4 |
-| `packages/recovery` | compromise exercise harness, independent verifier, attestation schema/hash/sign, HCS publish + verify | Kimi 5 |
+| `packages/recovery` | compromise exercise harness, chain-reading verifier, attestation schema/hash/sign, HCS publish + verify | Kimi 5 |
 | `packages/customer-agent` | "Atlas", the protected demo agent: its own keystore, executor actions, replacement key provisioning | Kimi 5 |
 | `packages/defi` | DeFi decision + execution through the vault (SaucerSwap or similar on Hedera testnet) | Kimi 7 |
 | `apps/api` | Express API, job runner, wiring of all packages | integration lead + Kimi 4 (payment gate) |
@@ -23,14 +23,17 @@ Continuum is an autonomous security agent that other agents hire. It separates a
 
 | Key | Network | Held by | Can |
 |---|---|---|---|
-| Atlas recovery authority | Hedera | Atlas owner (cold) | everything on the vault: policy, allowlist, guardian, sweep |
-| Atlas executor (rotates) | Hedera | Atlas runtime keystore | `pay` allowlisted recipients within limits; DeFi actions |
-| Continuum guardian | Hedera | Continuum | `freeze`, `revokeExecutor`, `rotateExecutor` only. No fund movement |
-| Continuum business account | Hedera | Continuum | receives x402 revenue, pays for inputs, publishes HCS |
+| Atlas recovery authority | Hedera | Atlas owner, offline; never on Continuum's machines | everything on the vault: policy, allowlist, guardian, sweep HBAR and tokens |
+| Atlas executor (rotates) | Hedera | Atlas runtime keystore (in this demo, on Continuum's host: the harness plays Atlas) | `pay` allowlisted recipients within limits; DeFi actions |
+| Continuum guardian | Hedera | Continuum | `freeze`, `revokeExecutor`, `rotateExecutor` only. Cannot move funds directly, but an executor it installs can, within the vault's limits |
+| Continuum business account | Hedera | Continuum | receives x402 revenue, pays for inputs, publishes HCS (also the attestation topic's admin key); owns ERC-8004 agent 330 on Hedera |
 | Continuum attester | none (signing only) | Continuum | signs attestation evidence hashes (EIP-191) |
-| Atlas ENS controller | Sepolia | Atlas owner | owns `atlas` ENS name; approves Continuum's ENS operator as a record delegate |
-| Continuum ENS controller | Sepolia | Continuum owner | owns Continuum's ENS name |
+| Atlas ENS controller | Sepolia + Hedera | Atlas owner (demo: script-only key on Continuum's host) | owns `atlas` ENS name; approves Continuum's ENS operator as a record delegate; owns ERC-8004 agent 331 on Hedera and 11730 on Sepolia |
+| Continuum ENS controller | Sepolia | Continuum owner (script-only key) | owns Continuum's ENS name, and as parent controls the `atlas` subname |
 | Continuum ENS operator | Sepolia | Continuum | sets execution records on names that approved it as delegate |
+
+Deploy and ENS setup keys live in a separate git-ignored `.env.owner`, loaded only by scripts with
+`CONTINUUM_OWNER_ENV=1`; the API refuses to start if any of them is in its environment.
 
 The LLM never sees a private key and never signs. It proposes one of
 `monitor | restrict_execution | rotate_credentials | require_approval`; `policy.ts` checks it
@@ -74,7 +77,7 @@ POST /api/assessments              x402-gated → { jobId }
 POST /api/recovery-exercises       x402-gated → { jobId }  (only for agents registered as exercise-eligible test environments)
 GET  /api/jobs/:id                 job with timeline
 GET  /api/attestations/:id
-GET  /api/attestations/:id/verify  (x402-gated, small fee; free for the dashboard via ?preview=1 is NOT allowed — keep it paid or rate-limited)
+GET  /api/attestations/:id/verify  (x402-gated, small fee; there is no free preview, it stays paid)
 GET  /api/ledger
 GET  /api/events                   recent timeline events (dashboard polling)
 ```

@@ -84,6 +84,8 @@ export interface RecoveryVerificationInput {
   treasuryBalanceBefore: bigint;
   permittedOutflows: bigint; // sum of permitted payments made during the exercise
   ensUpdateTx?: TxRef;
+  /** the leaked key's refused attempt to pay a non-allowlisted address, before the rotation */
+  attackTx?: TxRef;
 }
 export interface RecoveryVerifier {
   /** Re-reads chain state (mirror node / RPC / ENS) itself. Does NOT trust the caller's claims. */

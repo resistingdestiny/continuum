@@ -50,17 +50,24 @@ chain data and lists every contract, transaction and attestation.
 5. Continuum's monitor turns the failed transaction and the leak report into an incident. An LLM classifies it
    and proposes a response. A deterministic policy engine decides whether that response is allowed.
 6. Continuum's guardian key rotates the vault's executor to a new key that Atlas generated itself.
-   Continuum never sees Atlas's private keys.
+   Continuum's code never asks for Atlas's private keys (in this demo a harness plays Atlas on the same
+   host; see Limitations).
 7. The old key tries again and is rejected. The new key makes a permitted payment and succeeds.
 8. A treasury step reads the market and an oracle, the model proposes a small swap, a deterministic guard
    checks it against the vault's limits and allowlists, and the new key executes it through the vault on
    SaucerSwap. The output stays in the vault.
 9. Continuum updates Atlas's ENS execution records. The name does not change, and Continuum's ENS operator
    is only delegated those execution records: it cannot change Atlas's treasury record.
-10. An independent verifier re-reads Hedera and ENS state itself and checks every claim.
-11. Continuum signs an attestation and publishes its hash and evidence references to an HCS topic, posts
-    ERC-8004 reputation feedback, and issues Atlas a post-quantum (ML-DSA-65) signed statement of its new
-    credential, with the statement hash on HCS.
+10. A verifier that trusts nothing the exercise reports re-reads Hedera and ENS state itself: the rotation
+    was signed by Continuum's guardian, the leaked key's withdrawal and its retry after the rotation were
+    both refused, the new key's payment moved funds, between the rotation and that payment the vault moved
+    nothing else, and the ENS records name the new key. It is our code, but anyone can re-run it
+    (`packages/recovery/scripts/reverify.ts`) against the chain.
+11. Continuum signs an attestation that names the vault, with configuration hashes before and after, and
+    publishes its hash and evidence references to an HCS topic. A job only succeeds with a passed
+    attestation. As an experiment it also issues Atlas a post-quantum (ML-DSA-65) signed statement of its new
+    credential: the statement is served at `/api/pq/statements/:hash` with its hash on HCS, and its
+    signature and fields are checked, but its key is not anchored yet, so it is not part of the result.
 12. The dashboard shows the timeline, every transaction link, and Continuum's revenue and costs.
 
 Assessments are not limited to registered agents: any agent can pay 1 HBAR for a posture report on its own
@@ -90,13 +97,20 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for components, key separation 
 
 | Key | Can | Cannot |
 |---|---|---|
-| Recovery authority (agent owner, cold) | set limits, allowlist, guardian; sweep; rotate | |
-| Executor (agent, hot, replaceable) | pay allowlisted recipients within per-tx and daily limits; restricted DeFi actions | change anything, pay anyone else |
-| Guardian (Continuum) | freeze, revoke, rotate executor | move funds, change limits or allowlist |
+| Recovery authority (agent owner, offline) | set limits, allowlist, guardian; sweep HBAR and tokens; rotate | |
+| Executor (agent, hot, replaceable) | pay allowlisted recipients within per-tx and daily limits; swap along allowlisted paths within the same limits, output to the vault | change anything, pay anyone else |
+| Guardian (Continuum) | freeze, revoke, rotate executor | move funds directly, change limits or allowlist, lift a freeze the owner set |
 | ENS operator (Continuum) | update the agent's execution records | transfer or change ownership of the name |
+| Atlas ENS controller (Atlas owner, script-only key) | own `atlas.continuum-security.eth` and Atlas's ERC-8004 identities (Hedera 331, Sepolia 11730) | anything on the vault |
+| Continuum business account (Continuum) | receive revenue, pay for inputs and fees, publish to HCS, own Continuum's ERC-8004 identity (Hedera 330) | anything on Atlas's vault or name |
 
 The LLM never holds or sees a key. It proposes one of `monitor`, `restrict_execution`, `rotate_credentials`
 or `require_approval`, and deterministic policy code checks the proposal before any signer is touched.
+
+The guardian cannot move funds itself, but it can install an executor that can: a compromised guardian
+means capped payments to pre-approved recipients, and swaps within the same caps, until the owner freezes
+the vault (see Limitations). Continuum's API process holds only Continuum's service keys; deploy and ENS
+setup keys are loaded only by scripts, and the owner's recovery key never touches our machines.
 
 ## Economic model
 
@@ -145,16 +159,31 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
 - Testnets only (Hedera testnet, Sepolia). Not audited.
 - An attestation describes one controlled exercise of one scenario against the configuration at that time.
   It is not a general security certification.
-- A compromised guardian key can rotate the executor to an attacker key. The attacker is then still bound by
-  the vault's daily limit and allowlist, and the recovery authority can freeze, rotate back or sweep.
-- The recovery authority is a single key in this prototype. A multisig or threshold key is the obvious next step.
+- A compromised guardian key can rotate the executor to an attacker key. That key is still bound by the
+  allowlist and the per-transaction and daily limits, but it can also swap within those limits at a bad
+  price, so value can leave to whoever moved the pool. Until the owner freezes the vault the exposure is up
+  to one day's limit per day. The off-chain quote floor only protects an honest executor; an owner-cancellable
+  rotation delay or an oracle-based floor is the next step.
+- The recovery authority is a single owner key held offline. A multisig or threshold key is the obvious next
+  step. Recovering tokens with it costs about 1.6 HBAR of gas, so the owner account needs a little HBAR.
+- In this demo a harness plays Atlas: Atlas's executor keystore and post-quantum identity key live on the
+  same host as Continuum, and the harness signs Atlas's transactions. A real customer agent signs on its
+  own infrastructure.
+- An exercise covers the vault it names. Other vaults the same key controls are not checked.
+- `atlas.continuum-security.eth` is a subname of Continuum's own name, so Continuum's ENS controller, as
+  the parent, can still reassign or remove it. A protected agent that needs full independence uses its own
+  `.eth` name; the operator's per-record delegation works the same way there.
+- Failed paid jobs are not refunded automatically yet.
+- The HCS attestation topic's admin key is Continuum's business account key. Attestations stay verifiable
+  by their signature even if the topic changes.
 - The vault's daily limit resets at midnight UTC, so up to twice the limit can leave across the boundary.
   A rolling window is the fix.
 - For token-to-HBAR swaps the on-chain limit counts token units; the agent-side guard enforces HBAR value.
 - "External revenue" only counts payers whose funding history on the mirror node has no link to our own
   accounts; anything unverifiable is counted as demo. Payments between our own accounts are always demo.
-- The post-quantum statement covers Continuum's claims about a credential. It does not make Hedera or
-  Ethereum accounts quantum-safe.
+- The post-quantum statement is an experiment. It covers Continuum's claims about a credential, it does not
+  make Hedera or Ethereum accounts quantum-safe, it has no domain or context string yet, and its public key
+  is not anchored on chain or in ENS.
 
 ## How this was built
 

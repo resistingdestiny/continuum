@@ -99,6 +99,20 @@ export const recoveryVerifier: RecoveryVerifier = {
         addressesEqual(ev.args.previous as string, input.previousExecutor) &&
         addressesEqual(ev.args.replacement as string, input.replacementExecutor);
       rotationVersion = ev?.args.credentialVersion as bigint | undefined;
+      // Continuum's guardian must be the signer of record. Pinned from config, not read
+      // from the vault, so a later guardian handover does not change the answer.
+      const pinnedGuardian = env.opt("CONTINUUM_GUARDIAN_ADDRESS");
+      const by = (ev?.args.by as string | undefined) ?? "";
+      const byGuardian = !!pinnedGuardian && addressesEqual(by, pinnedGuardian) && addressesEqual(rotTx.from, pinnedGuardian);
+      push(
+        "rotation_by_guardian",
+        byGuardian,
+        byGuardian
+          ? `rotation signed by Continuum's guardian ${pinnedGuardian} (event by=${by})`
+          : pinnedGuardian
+            ? `rotation by=${by || "(none)"}, tx from=${rotTx.from}; expected the guardian ${pinnedGuardian}`
+            : "no guardian address pinned (CONTINUUM_GUARDIAN_ADDRESS), so the rotation's signer cannot be checked",
+      );
       push(
         "rotation_event",
         ok,
@@ -136,6 +150,34 @@ export const recoveryVerifier: RecoveryVerifier = {
       `vault.credentialVersion() = ${credentialVersion}` +
         (rotationVersion !== undefined ? ` (rotation event reports ${rotationVersion})` : ""),
     );
+
+    // ---- attack: the leaked key's attempt to pay a non-allowlisted address, refused by the
+    // vault with RecipientNotAllowed, before the rotation. Checked only when supplied.
+    if (input.attackTx) {
+      try {
+        const atkRes = await getContractResult(txIdOf(input.attackTx));
+        const atkTx = await client.getTransaction({ hash: (atkRes.hash ?? txIdOf(input.attackTx)) as Hex });
+        const toVault = addressesEqual(atkRes.to ?? "", vault) && addressesEqual(atkTx.to ?? "", vault);
+        const decoded = decodeVaultRevert(atkRes.error_message);
+        const beforeRotation =
+          !!rotationTimestamp && !!atkRes.timestamp && timestampNanos(atkRes.timestamp) < timestampNanos(rotationTimestamp);
+        const ok =
+          atkRes.result !== "SUCCESS" &&
+          toVault &&
+          beforeRotation &&
+          addressesEqual(atkTx.from, input.previousExecutor) &&
+          decoded?.errorName === "RecipientNotAllowed";
+        push(
+          "attack_refused",
+          ok,
+          ok
+            ? `tx ${atkRes.hash}: the vault refused the leaked key ${atkTx.from} paying a non-allowlisted address (RecipientNotAllowed), before the rotation`
+            : `attack tx result=${atkRes.result}, to=${atkRes.to}, from=${atkTx.from}, revert=${decoded?.errorName ?? atkRes.error_message ?? "none"}, before rotation=${beforeRotation}`,
+        );
+      } catch (err) {
+        push("attack_refused", false, `could not confirm the attack tx: ${(err as Error).message}`);
+      }
+    }
 
     // ---- rejected old-authority tx: sent to the vault, from the previous executor, and the
     // revert decodes to NotExecutor, after the rotation. Any other failure (out of gas,

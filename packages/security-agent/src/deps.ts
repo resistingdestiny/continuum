@@ -28,10 +28,13 @@ export interface Deps {
 }
 
 let overrides: Partial<Deps> = {};
+/** Set once a test installs fakes: from then on nothing may spend real money by default. */
+let testMode = false;
 
 /** Test hook: replace any dependency with a fake. Pass {} to reset. */
 export function setDepsForTests(partial: Partial<Deps>): void {
   overrides = partial;
+  testMode = true;
 }
 
 function missing(pkg: string, what: string): Error {
@@ -100,6 +103,8 @@ export async function getCustomerAgent(agentId: string): Promise<CustomerAgent> 
 /** Optional: present only when the payments workstream exposes externalInput. */
 export async function getExternalInput(): Promise<ExternalInputPurchase | undefined> {
   if (overrides.externalInput) return overrides.externalInput;
+  // Tests never buy from the live seller with the business account's key.
+  if (testMode || process.env.NODE_TEST_CONTEXT) return undefined;
   try {
     const mod = (await import("@continuum/payments")) as Record<string, unknown>;
     const ready = mod.externalInput as ExternalInputPurchase | undefined;

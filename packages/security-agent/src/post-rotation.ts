@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createPublicClient, http } from "viem";
 import { hederaTestnet } from "viem/chains";
-import { env, type EvmAddress, type EmitFn, type TxRef } from "@continuum/shared";
+import { env, store, type EvmAddress, type EmitFn, type TxRef } from "@continuum/shared";
 
 const flagOn = (name: string): boolean => {
   const v = env.opt(name)?.toLowerCase();
@@ -17,7 +17,12 @@ const flagOn = (name: string): boolean => {
 
 export interface PqStatementResult {
   statementHash?: string;
+  publicKeyHash?: string;
   publishTxRef?: TxRef;
+  /** ML-DSA-65 signature verifies under the statement's own key (the key is not anchored yet) */
+  signatureValid?: boolean;
+  /** statement names this vault, the new executor and the new credential version */
+  matchesRotation?: boolean;
 }
 
 /**
@@ -62,13 +67,26 @@ export async function maybeIssuePqStatement(args: {
       statementHash: sHash,
       credentialVersion: args.credentialVersion,
     });
+    // Keep the signed statement so anyone can fetch and re-check it (GET /api/pq/statements/:hash).
+    store.put("pq_statement", sHash, signed, args.agentId);
+    const check = pq.verify(signed, {
+      trustedPublicKey: publicKey,
+      expectedVault: args.vault,
+      expectedNetwork: "hedera-testnet",
+      minCredentialVersion: args.credentialVersion,
+    });
+    const st = signed.statement;
+    const matchesRotation =
+      st.vault.toLowerCase() === args.vault.toLowerCase() &&
+      st.executionAccount.toLowerCase() === args.executionAccount.toLowerCase() &&
+      st.credentialVersion === args.credentialVersion;
     emit({
       step: "pq.statement",
       title: `PQ credential statement issued for the new executor; hashes on HCS (seq ${published.sequenceNumber})`,
       status: "success",
       txRef: published.txRef,
     });
-    return { statementHash: sHash, publishTxRef: published.txRef };
+    return { statementHash: sHash, publicKeyHash: pHash, publishTxRef: published.txRef, signatureValid: check.valid, matchesRotation };
   } catch (e) {
     emit({ step: "pq.statement", title: `PQ credential statement skipped: ${(e as Error).message}`, status: "warning" });
     return {};
