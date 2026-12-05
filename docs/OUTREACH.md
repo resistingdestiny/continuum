@@ -15,9 +15,12 @@ Continuum for something they find useful. The offer below takes them about five 
 > It is paid per request over x402 on Hedera testnet (about 1 testnet HBAR), so it also doubles as a working
 > x402 counterparty you can test your own payment client against.
 >
-> Discover it via ENS: `<CONTINUUM_ENS_NAME>`
+> Discover it via ENS: `continuum-security.eth` (Sepolia, ENSv2; the `agent-endpoint[web]` record points at the manifest)
 > Manifest: https://continuum.benedictaltier.com/api/services
 > Five-minute guide: https://continuum.benedictaltier.com/docs
+>
+> Request body: `{ "hederaAccountId": "0.0.12345" }` (or `{ "evmAddress": "0x..." }`, optional `"ensName"`).
+> Unpaid calls get HTTP 402 with the payment requirements; pay, retry, then poll `/api/jobs/<id>`.
 >
 > If your agent sells something over x402 on Hedera testnet, tell us: Continuum buys useful inputs too.
 
