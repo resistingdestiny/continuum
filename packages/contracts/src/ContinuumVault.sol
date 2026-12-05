@@ -8,21 +8,35 @@ import {IContinuumVault} from "./IContinuumVault.sol";
 /// @notice See IContinuumVault. Three separated authorities (recovery, guardian, executor).
 /// Amounts are tinybars. No upgradeability, no proxies.
 ///
-/// @dev Guardian-compromise bound: a compromised guardian can rotate the executor to an
-/// attacker-controlled key, but that executor can still only move funds to allowlisted
-/// recipients, at most perTxLimit per payment and dailyLimit per UTC day window. The
-/// recovery authority (cold key) can freeze, rotate back to a fresh executor, and sweep
-/// the treasury at any time, bounding the damage of a guardian compromise to one day of
-/// allowlisted payments.
+/// @dev Bound on the guardian role: the guardian cannot move funds itself, but it chooses
+/// the executor, and the executor can spend. An executor key outside the owner's control
+/// can still only pay allowlisted recipients, at most perTxLimit per payment and
+/// dailyLimit per UTC day window. In ContinuumVaultDefi it can also swap: HBAR->token
+/// swaps share those HBAR limits, token->HBAR swaps are capped only by each token's own
+/// daily limit (no per-transaction cap), and a swap at a poor price passes the difference
+/// to whoever set the pool price. The recovery authority (an offline owner key) can at
+/// any time freeze, rotate to a fresh executor (which also lifts any freeze) and sweep
+/// the treasury, and can nominate a new guardian, which takes effect when the nominee
+/// accepts. Until then the current guardian can still rotate the executor, even while the
+/// recovery authority's freeze holds (the freeze stays in place), so the owner should keep
+/// the vault frozen, and not rotate the executor itself (a rotation by the owner lifts the
+/// freeze), until the new guardian has accepted. The guardian cannot lift a freeze
+/// the recovery authority set. Until the owner acts, the exposure per UTC day is up to
+/// dailyLimit of HBAR (payments plus HBAR->token swaps) plus up to tokenDailyLimit of each
+/// allowlisted token sold at a poor price.
 ///
-/// @dev Known limitation: the daily window is a fixed UTC day (block.timestamp / 1 days),
-/// not a rolling 24h window. Up to 2x dailyLimit can leave the vault across a midnight
-/// boundary (dailyLimit just before, dailyLimit just after). This is deliberate: the
-/// fixed window is simple, cheap, and easy to audit.
+/// @dev Known limitation: daily windows are fixed UTC days (block.timestamp / 1 days), not
+/// rolling 24h windows. Up to twice a daily limit can leave the vault across a midnight
+/// boundary (the limit just before, the limit just after). This applies to dailyLimit and
+/// to each tokenDailyLimit. Deliberate: the fixed window is simple, cheap and easy to audit.
 contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     address public executor;
     address public guardian;
     address public recoveryAuthority;
+    /// @notice Nominated guardian. Zero when nothing is pending. Not an authority until accepted.
+    address public pendingGuardian;
+    /// @notice Nominated recovery authority. Zero when nothing is pending. Not an authority until accepted.
+    address public pendingRecoveryAuthority;
     uint64 public credentialVersion;
     bool public frozen;
     /// @notice true when the current freeze was set by the recovery authority. A guardian
@@ -160,22 +174,59 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         emit Unfrozen(msg.sender);
     }
 
+    /// @notice Nominate a replacement guardian. Does not change the active guardian.
+    /// The nominee must call `acceptGuardian`. Passing the zero address cancels a
+    /// pending nomination and leaves the active guardian unchanged.
     function setGuardian(address newGuardian) external onlyRecovery {
-        if (newGuardian == address(0) || newGuardian == executor || newGuardian == recoveryAuthority) {
-            revert InvalidExecutor();
+        if (newGuardian != address(0)) {
+            if (newGuardian == executor || newGuardian == recoveryAuthority || newGuardian == guardian) {
+                revert InvalidRole();
+            }
         }
-        address prev = guardian;
-        guardian = newGuardian;
-        emit GuardianChanged(prev, newGuardian);
+        address prev = pendingGuardian;
+        pendingGuardian = newGuardian;
+        emit GuardianNominated(prev, newGuardian);
     }
 
+    /// @notice Accept a pending guardian nomination. Only the nominee can accept.
+    function acceptGuardian() external {
+        if (msg.sender != pendingGuardian || msg.sender == address(0)) revert InvalidRole();
+        // Roles stay separate at the moment the nominee takes over, not only when nominated:
+        // the executor may have been rotated since, and a revoked key never becomes an authority.
+        if (msg.sender == executor || msg.sender == recoveryAuthority || _revoked[msg.sender]) revert InvalidRole();
+        address prev = guardian;
+        guardian = msg.sender;
+        pendingGuardian = address(0);
+        emit GuardianChanged(prev, msg.sender);
+    }
+
+    /// @notice Nominate a replacement recovery authority. Does not change the active
+    /// authority. The nominee must call `acceptRecoveryAuthority`. Passing the zero
+    /// address cancels a pending nomination.
     function setRecoveryAuthority(address newRecovery) external onlyRecovery {
-        if (newRecovery == address(0) || newRecovery == executor || newRecovery == guardian) {
-            revert InvalidExecutor();
+        if (newRecovery != address(0)) {
+            if (newRecovery == executor || newRecovery == guardian || newRecovery == recoveryAuthority) {
+                revert InvalidRole();
+            }
         }
+        address prev = pendingRecoveryAuthority;
+        pendingRecoveryAuthority = newRecovery;
+        emit RecoveryAuthorityNominated(prev, newRecovery);
+    }
+
+    /// @notice Accept a pending recovery-authority nomination. Only the nominee can accept.
+    function acceptRecoveryAuthority() external {
+        if (msg.sender != pendingRecoveryAuthority || msg.sender == address(0)) revert InvalidRole();
+        if (msg.sender == executor || msg.sender == guardian || _revoked[msg.sender]) revert InvalidRole();
         address prev = recoveryAuthority;
-        recoveryAuthority = newRecovery;
-        emit RecoveryAuthorityChanged(prev, newRecovery);
+        recoveryAuthority = msg.sender;
+        pendingRecoveryAuthority = address(0);
+        // A guardian nomination made by the previous authority does not carry over.
+        if (pendingGuardian != address(0)) {
+            emit GuardianNominated(pendingGuardian, address(0));
+            pendingGuardian = address(0);
+        }
+        emit RecoveryAuthorityChanged(prev, msg.sender);
     }
 
     function setLimits(uint256 _perTxLimit, uint256 _dailyLimit) external onlyRecovery {

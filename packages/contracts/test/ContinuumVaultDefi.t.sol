@@ -109,7 +109,7 @@ contract ContinuumVaultDefiTest is Test {
         address[] memory tokens = new address[](2);
         tokens[0] = address(whbar);
         tokens[1] = address(sauce);
-        vault = new ContinuumVaultDefi(recovery, guardian, executor, PER_TX, DAILY, allowed, routers, tokens);
+        vault = new ContinuumVaultDefi(recovery, guardian, executor, PER_TX, DAILY, allowed, routers, tokens, new uint256[](2));
         vm.deal(address(vault), 1_000e8);
     }
 
@@ -364,5 +364,106 @@ contract ContinuumVaultDefiTest is Test {
         vm.prank(executor);
         vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.RouterNotAllowed.selector, address(router)));
         vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
+    }
+
+    // ---------- constructor token limits ----------
+
+    function testConstructorSetsTokenLimits() public {
+        address[] memory allowed = new address[](1);
+        allowed[0] = payee;
+        address[] memory routers = new address[](1);
+        routers[0] = address(router);
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(whbar);
+        tokens[1] = address(sauce);
+        uint256[] memory limits = new uint256[](2);
+        limits[1] = 60e8;
+        ContinuumVaultDefi v = new ContinuumVaultDefi(recovery, guardian, executor, PER_TX, DAILY, allowed, routers, tokens, limits);
+        assertEq(v.tokenDailyLimit(address(sauce)), 60e8);
+        assertEq(v.tokenDailyLimit(address(whbar)), 0);
+    }
+
+    function testRevertConstructorDuplicateToken() public {
+        address[] memory allowed = new address[](1);
+        allowed[0] = payee;
+        address[] memory routers = new address[](0);
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(sauce);
+        tokens[1] = address(sauce);
+        uint256[] memory limits = new uint256[](2);
+        limits[0] = 5;
+        vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.DuplicateToken.selector, address(sauce)));
+        new ContinuumVaultDefi(recovery, guardian, executor, PER_TX, DAILY, allowed, routers, tokens, limits);
+    }
+
+    function testRevertConstructorTokenLimitsLength() public {
+        address[] memory allowed = new address[](1);
+        allowed[0] = payee;
+        address[] memory routers = new address[](0);
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(whbar);
+        tokens[1] = address(sauce);
+        vm.expectRevert(ContinuumVaultDefi.TokenLimitsLength.selector);
+        new ContinuumVaultDefi(recovery, guardian, executor, PER_TX, DAILY, allowed, routers, tokens, new uint256[](1));
+    }
+
+    // ---------- token recovery ----------
+
+    function _vaultHoldsSauce() internal returns (uint256 held) {
+        vm.prank(executor);
+        vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 60);
+        held = sauce.balanceOf(address(vault));
+        assertGt(held, 0);
+    }
+
+    function testRecoveryCanSweepTokens() public {
+        uint256 held = _vaultHoldsSauce();
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit ContinuumVaultDefi.TokenSwept(address(sauce), recovery, held);
+        vm.prank(recovery);
+        vault.sweepToken(address(sauce), recovery, held);
+        assertEq(sauce.balanceOf(address(vault)), 0);
+        assertEq(sauce.balanceOf(recovery), held);
+    }
+
+    function testRecoveryCanSweepTokensWhileFrozen() public {
+        uint256 held = _vaultHoldsSauce();
+        vm.prank(guardian);
+        vault.freeze("incident");
+        vm.prank(recovery);
+        vault.sweepToken(address(sauce), recovery, held);
+        assertEq(sauce.balanceOf(recovery), held);
+    }
+
+    function testOnlyRecoveryCanSweepTokens() public {
+        uint256 held = _vaultHoldsSauce();
+        address[3] memory others = [guardian, executor, address(0xBAD)];
+        for (uint256 i = 0; i < others.length; i++) {
+            vm.prank(others[i]);
+            vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+            vault.sweepToken(address(sauce), others[i], held);
+        }
+        assertEq(sauce.balanceOf(address(vault)), held);
+    }
+
+    function testRevertSweepTokensToZeroAddress() public {
+        uint256 held = _vaultHoldsSauce();
+        vm.prank(recovery);
+        vm.expectRevert(IContinuumVault.TransferFailed.selector);
+        vault.sweepToken(address(sauce), address(0), held);
+    }
+
+    function testRevertSweepTokensMoreThanHeld() public {
+        uint256 held = _vaultHoldsSauce();
+        vm.prank(recovery);
+        vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.TokenTransferFailed.selector, address(sauce)));
+        vault.sweepToken(address(sauce), recovery, held + 1);
+    }
+
+    function testRevertSweepTokenWithoutCode() public {
+        address notAToken = address(0xBEEF);
+        vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.TokenTransferFailed.selector, notAToken));
+        vm.prank(recovery);
+        vault.sweepToken(notAToken, recovery, 1);
     }
 }
