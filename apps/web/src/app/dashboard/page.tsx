@@ -15,8 +15,8 @@ import type { AgentIdentity, Job, SecurityPosture } from "@continuum/shared";
 function FindingList({ findings }: { findings: SecurityPosture["findings"] }) {
   return (
     <ul className="space-y-1.5">
-      {findings.map((f) => (
-        <li key={f.id} className="flex items-start gap-2 text-sm">
+      {findings.map((f, i) => (
+        <li key={`${f.id}-${i}`} className="flex items-start gap-2 text-sm">
           <span
             className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-bold ${
               f.passed ? "bg-green-soft text-green" : "bg-amber-soft text-amber"
@@ -270,7 +270,7 @@ function JobStepper({ job }: { job: Job }) {
             const durMs = prev ? new Date(s.firstAt).getTime() - new Date(prev.firstAt).getTime() : null;
             const spinning = ev.status === "running";
             return (
-              <li key={s.step} className="relative flex gap-3 pb-5">
+              <li key={`${s.step}-${i}`} className="relative flex gap-3 pb-5">
                 <div className="flex flex-col items-center">
                   <span
                     className={`mt-1.5 h-3 w-3 rounded-full ${
