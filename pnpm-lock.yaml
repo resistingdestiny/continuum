@@ -124,6 +124,9 @@ importers:
       '@continuum/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@continuum/recovery':
+        specifier: workspace:*
+        version: link:../recovery
       '@continuum/shared':
         specifier: workspace:*
         version: link:../shared

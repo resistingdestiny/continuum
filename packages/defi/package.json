@@ -13,6 +13,7 @@
     "@continuum/shared": "workspace:*",
     "viem": "^2.21.0",
     "@continuum/contracts": "workspace:*",
-    "zod": "^3.24.1"
+    "zod": "^3.24.1",
+    "@continuum/recovery": "workspace:*"
   }
 }
