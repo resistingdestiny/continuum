@@ -37,7 +37,7 @@ const steps = [
   },
   {
     title: "Treasury is separated",
-    body: "Capital sits in a vault contract on Hedera. A guardian contract can freeze or rotate access, but can never move funds itself.",
+    body: "Capital sits in a vault contract on Hedera. A guardian key can freeze the vault or replace its execution key. It cannot move funds itself, and any key it installs is still bound by the vault's allowlists and limits.",
   },
   {
     title: "Execution is replaceable",

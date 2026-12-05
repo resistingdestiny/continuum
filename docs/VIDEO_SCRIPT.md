@@ -19,7 +19,8 @@ section is narrated over the live timeline as it fills in.
 ## 0:20 The idea (landing page, three cards)
 
 > It separates three things. Identity lives on ENS and never moves. Capital sits in a vault contract on
-> Hedera, where a guardian can freeze or swap keys but can never move funds. And the execution key, the
+> Hedera. Continuum holds a guardian key that can freeze it or replace its execution key. It can't move
+> funds itself, and any key it puts in is still bound by the vault's allowlists and limits. And the execution key, the
 > one that does daily work, is replaceable. If it leaks, Continuum swaps in a new one and proves it.
 
 ## 0:40 Discovery and payment (dashboard, press "Run live recovery exercise")
@@ -65,9 +66,9 @@ section is narrated over the live timeline as it fills in.
 
 ## 2:30 Proof (open the attestation, press Verify)
 
-> Finally the attestation: every transaction, the checks an independent verifier ran, signed and
-> anchored on Hedera Consensus Service. Anyone can re-verify it, and Atlas also gets a post-quantum
-> signed statement of its new credential.
+> Finally the attestation: every transaction and the checks our verifier ran against the chain, signed
+> and anchored on Hedera Consensus Service. Anyone can re-verify it. As an experiment, Atlas also gets a
+> post-quantum signed statement of its new credential, which is not part of the result yet.
 
 ## 2:45 Economics (economics page)
 
