@@ -18,7 +18,15 @@ import {
 } from "@continuum/shared";
 import { HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
 import { classifyCounterparty } from "./classify.ts";
-import { getTransaction, mirrorTxId, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
+import {
+  createAccountHistoryWalk,
+  getTransaction,
+  mirrorTxId,
+  networkFeesPaidBy,
+  txPayerAccount,
+  type AccountHistorySource,
+  type MirrorTransaction,
+} from "./mirror.ts";
 import {
   combineAccountExpenses,
   feesByAccount,
@@ -116,7 +124,7 @@ function expenseStart(override?: string): string | undefined {
  */
 export async function chainExpenseView(
   entries: PaymentRecord[],
-  opts: { fromTimestamp?: string } = {},
+  opts: { fromTimestamp?: string; history?: AccountHistorySource } = {},
 ): Promise<ChainExpenses | undefined> {
   const accountId = env.opt("CONTINUUM_ACCOUNT_ID");
   if (!accountId) return undefined;
@@ -126,10 +134,10 @@ export async function chainExpenseView(
       .filter((p) => p.direction === "expense" && p.serviceType === "external_input")
       .map((p) => p.serviceProviderAccount),
   );
-  const business = await loadChainExpenses(accountId, { fromTimestamp, sellers });
+  const business = await loadChainExpenses(accountId, { fromTimestamp, sellers, history: opts.history });
   const guardianId = env.opt("CONTINUUM_GUARDIAN_ACCOUNT_ID");
   if (!guardianId || guardianId === accountId) return business;
-  const guardian = await loadChainExpenses(guardianId, { fromTimestamp, sellers });
+  const guardian = await loadChainExpenses(guardianId, { fromTimestamp, sellers, history: opts.history });
   return combineAccountExpenses(business, guardian);
 }
 
@@ -154,6 +162,7 @@ function outflowPayees(entries: PaymentRecord[], guardianId: string | undefined)
 export async function chainRevenueView(
   entries: PaymentRecord[],
   extraPayees?: Iterable<string>,
+  history?: AccountHistorySource,
 ): Promise<ChainRevenue | undefined> {
   const accountId = env.opt("CONTINUUM_ACCOUNT_ID");
   if (!accountId) return undefined;
@@ -168,6 +177,7 @@ export async function chainRevenueView(
     recordedExternalIds: revenue
       .filter((p) => p.externalCounterparty)
       .flatMap((p) => [p.transactionId, p.paymentId]),
+    history,
   });
 }
 
@@ -177,8 +187,10 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
   let incoming: ChainRevenue | undefined;
   let feesNote: string | undefined;
   let source: "chain" | "recorded" = "recorded";
+  // One walk for this request, so revenue and expenses classify the same pages.
+  const history = createAccountHistoryWalk();
   try {
-    chain = await chainExpenseView(entries);
+    chain = await chainExpenseView(entries, { history });
     if (chain) source = "chain";
   } catch {
     feesNote = "mirror node unreachable; expenses taken from recorded entries only";
@@ -187,7 +199,7 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
     const paidTo = chain
       ? [...chain.paidInputs, ...chain.otherOutflows].map((item) => item.counterparty).filter((id): id is string => !!id)
       : [];
-    incoming = await chainRevenueView(entries, paidTo);
+    incoming = await chainRevenueView(entries, paidTo, history);
   } catch {
     feesNote = feesNote ? `${feesNote}; incoming HBAR could not be read` : "incoming HBAR could not be read";
   }
@@ -417,7 +429,7 @@ export async function reconcile(): Promise<ReconcileReport> {
   let chain: ChainExpenses | undefined;
   if (continuum) {
     try {
-      chain = await chainExpenseView(entries);
+      chain = await chainExpenseView(entries, { history: createAccountHistoryWalk() });
       if (chain) {
         chainRead = { ok: true, truncated: chain.truncated };
         const known = recordedKeys(entries.flatMap((p) => [p.transactionId, p.paymentId]));
