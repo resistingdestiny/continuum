@@ -79,9 +79,12 @@ export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["sta
   const succeeded = jobStatus === "succeeded";
   return steps.map((s, i) => {
     if (s.latest.status !== "running") return s;
-    // A later step that is not an error means the run continued, so this row
-    // only ever emitted running. Stopped is reserved for the step the job cut off.
-    const continued = succeeded || steps.slice(i + 1).some((next) => next.latest.status !== "error");
+    // Only rows before the next error count as the run continuing. A sync or
+    // cleanup step after the failure must not turn the cut-off step into a success.
+    const rest = steps.slice(i + 1);
+    const cut = rest.findIndex((next) => next.latest.status === "error");
+    const beforeError = cut < 0 ? rest : rest.slice(0, cut);
+    const continued = succeeded || beforeError.length > 0;
     return {
       ...s,
       stopped: !continued,
@@ -90,11 +93,13 @@ export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["sta
   });
 }
 
-/** Skip stays skip. A missing status falls back to the boolean. */
-export function checkRowKind(check: CheckRow): "pass" | "fail" | "skip" {
+/**
+ * How a check is shown. "skip" is the only status that wins over `passed`.
+ * Any other status, including "pass" with passed false, follows `passed`.
+ */
+export function checkRowKind(check: { passed: boolean; status?: string; name?: string; detail?: string }): "pass" | "fail" | "skip" {
   if (check.status === "skip") return "skip";
-  if (check.status === "fail" || !check.passed) return "fail";
-  return "pass";
+  return check.passed ? "pass" : "fail";
 }
 
 export function isPosture(v: unknown): v is SecurityPosture {
