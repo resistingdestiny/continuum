@@ -41,8 +41,9 @@ app.get("/api/security/:id", (req, res) => {
   res.json(p);
 });
 
-function createJob(kind: Job["kind"], agentId: string, paymentId?: string): Job {
-  const job: Job = {
+function createJob(kind: Job["kind"], agentId: string, paymentId?: string, target?: Record<string, string>): Job {
+  const job: Job & { target?: Record<string, string> } = {
+    ...(target ? { target } : {}),
     jobId: newId("job"),
     kind,
     agentId,
@@ -56,19 +57,57 @@ function createJob(kind: Job["kind"], agentId: string, paymentId?: string): Job 
   return job;
 }
 
-app.post("/api/assessments", paymentGate("security_assessment"), (req, res) => {
-  const agentId = String(req.body?.agentId ?? "");
-  if (!agentId || !store.get("agent", agentId)) return res.status(400).json({ error: "agentId must be a registered agent" });
-  const job = createJob("security_assessment", agentId, res.locals.paymentId);
+/**
+ * Assessments work for any Hedera agent, not only registered ones: body is
+ * { agentId } for a protected agent, or { hederaAccountId } / { evmAddress } (+ optional ensName)
+ * for any other agent's account. Validated before payment so a bad request is never charged.
+ */
+function assessmentTarget(body: Record<string, unknown> | undefined): { agentId: string; target?: Record<string, string> } | string {
+  const b = body ?? {};
+  const agentId = typeof b.agentId === "string" ? b.agentId : "";
+  if (agentId) return store.get("agent", agentId) ? { agentId } : "unknown agentId; for any other agent send hederaAccountId or evmAddress";
+  const hederaAccountId = typeof b.hederaAccountId === "string" ? b.hederaAccountId.trim() : "";
+  const evmAddress = typeof b.evmAddress === "string" ? b.evmAddress.trim() : "";
+  const ensName = typeof b.ensName === "string" ? b.ensName.trim().slice(0, 255) : "";
+  if (hederaAccountId && !/^0\.0\.\d{1,12}$/.test(hederaAccountId)) return "hederaAccountId must look like 0.0.12345";
+  if (evmAddress && !/^0x[0-9a-fA-F]{40}$/.test(evmAddress)) return "evmAddress must be a 0x-prefixed 20-byte address";
+  if (!hederaAccountId && !evmAddress) return "send agentId, hederaAccountId or evmAddress";
+  const target: Record<string, string> = {};
+  if (hederaAccountId) target.hederaAccountId = hederaAccountId;
+  if (evmAddress) target.evmAddress = evmAddress;
+  if (ensName) target.ensName = ensName;
+  return { agentId: `account:${hederaAccountId || evmAddress.toLowerCase()}`, target };
+}
+
+app.post("/api/assessments", paymentGate("security_assessment", (req) => {
+  const t = assessmentTarget(req.body);
+  return typeof t === "string" ? t : null;
+}), (req, res) => {
+  const t = assessmentTarget(req.body);
+  if (typeof t === "string") return res.status(400).json({ error: t });
+  const job = createJob("security_assessment", t.agentId, res.locals.paymentId, t.target);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
 
-app.post("/api/recovery-exercises", paymentGate("recovery_exercise"), (req, res) => {
+const EXERCISE_COOLDOWN_MS = Number(env.opt("EXERCISE_COOLDOWN_MS") ?? 3 * 60_000);
+/** Runs BEFORE the payment gate, so a refused request is never charged. */
+const exercisePrecheck: express.RequestHandler = (req, res, next) => {
   const agentId = String(req.body?.agentId ?? "");
   const agent = store.get<{ exerciseEligible?: boolean }>("agent", agentId);
   if (!agent) return res.status(400).json({ error: "agentId must be a registered agent" });
   if (!agent.exerciseEligible) return res.status(403).json({ error: "recovery exercises only run on agents registered as isolated test environments" });
+  const recent = store.list<Job>("job", { agentId, limit: 10 }).filter((j) => j.kind === "recovery_exercise");
+  const active = recent.find((j) => j.status === "queued" || j.status === "running");
+  if (active) return res.status(409).json({ error: "an exercise is already running for this agent", jobId: active.jobId });
+  const last = recent[0];
+  const wait = last ? Date.parse(last.createdAt) + EXERCISE_COOLDOWN_MS - Date.now() : 0;
+  if (wait > 0) return res.status(429).json({ error: `cooling down, retry in ${Math.ceil(wait / 1000)}s`, retryAfterSeconds: Math.ceil(wait / 1000) });
+  next();
+};
+
+app.post("/api/recovery-exercises", exercisePrecheck, paymentGate("recovery_exercise"), (req, res) => {
+  const agentId = String(req.body?.agentId ?? "");
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
@@ -91,7 +130,10 @@ app.get("/api/attestations/:id", (req, res) => {
   if (!a) return res.status(404).json({ error: "unknown attestation" });
   res.json(a);
 });
-app.get("/api/attestations/:id/verify", paymentGate("attestation_verification"), async (req, res, next) => {
+app.get("/api/attestations/:id/verify", (req, res, next) => {
+  if (!store.get("attestation", req.params.id)) return res.status(404).json({ error: "unknown attestation" });
+  next();
+}, paymentGate("attestation_verification"), async (req, res, next) => {
   try {
     const { verifyAttestationById } = await import("./verify.ts");
     res.json(await verifyAttestationById(req.params.id));
@@ -118,7 +160,7 @@ app.get("/api/events", (_req, res) => {
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const msg = err instanceof Error ? err.message : String(err);
   console.error("[api] error:", msg);
-  res.status(500).json({ error: msg });
+  res.status(500).json({ error: "internal error" });
 });
 
 const port = env.apiPort();

@@ -1,0 +1,30 @@
+{
+  "name": "@continuum/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 3790",
+    "build": "next build",
+    "start": "next start -p 3790",
+    "typecheck": "tsc --noEmit",
+    "seed:dev": "tsx scripts/seed-dev.ts",
+    "record:demo": "tsx scripts/record-demo.ts"
+  },
+  "dependencies": {
+    "@continuum/shared": "workspace:*",
+    "next": "^15.5.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "viem": "^2.35"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.13",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "playwright": "^1.65.2",
+    "tailwindcss": "^4.1.13",
+    "typescript": "^5.7.2"
+  }
+}

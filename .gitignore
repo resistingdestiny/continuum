@@ -6,8 +6,10 @@ node_modules/
 .next/
 dist/
 out/
-data/*.db
-data/*.db-*
+*.db
+*.db-*
+*.tsbuildinfo
+apps/web/recordings/
 packages/contracts/out/
 packages/contracts/cache/
 packages/contracts/broadcast/*/31337/
@@ -16,3 +18,11 @@ coverage/
 *.log
 .kimi/
 keystore/
+packages/defi/data/
+.local/
+
+# local stores and keystores
+data/
+*.db
+*.db-wal
+*.db-shm
