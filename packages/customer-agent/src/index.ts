@@ -29,7 +29,7 @@ function replacementFundingTinybars(): bigint {
 }
 
 /**
- * F-002 guard: the recovery authority key stays cold. Replacement executors are funded from
+ * The recovery authority key stays cold. Replacement executors are funded from
  * ATLAS_FUNDER_ACCOUNT_ID (hot float) instead. Call this before an exercise so a low float
  * surfaces as a clear error instead of a silent mid-exercise failure.
  */
@@ -70,7 +70,7 @@ class Atlas implements CustomerAgent {
     const privateKey = generatePrivateKey();
     const address = this.keystore.add(privateKey, "active");
 
-    // F-002: fund from Atlas's hot float (ATLAS_FUNDER_ACCOUNT_ID), never the cold recovery key.
+    // Fund from Atlas's hot float (ATLAS_FUNDER_ACCOUNT_ID), never the cold recovery key.
     // A transfer to an EVM alias auto-creates a hollow account; it completes on the first signed tx.
     const amountTinybars = replacementFundingTinybars();
     const amount = Hbar.fromTinybars(amountTinybars.toString());

@@ -23,6 +23,7 @@ no simulated payment confirmations, no hard-coded results in anything the demo s
 - Testnet HBAR is limited: keep each smoke run under ~5 HBAR unless your brief says otherwise.
 - Public repo: no personal names, no chat or brief references, no local machine paths in tracked files.
 - Commit messages: one short line, `area: what changed` in plain words (e.g. `contracts: limit checks`, `web: dashboard layout`, `payments: tests`). Never include review finding IDs, descriptions of weaknesses or attacks, key/account/tx details, or mentions of agents, briefs or chats. Keep committing often.
+- No finding IDs, review references or descriptions of weaknesses in code, comments, docs or commit messages. Security rules in code stay; describe what they enforce, not what they defend against. Review notes live in a separate private notes repository, never in this repo.
 - Push your branch when you finish a working slice.
 - Update `BUILD_STATUS.md` only in your own row (status / blocker / branch).
 

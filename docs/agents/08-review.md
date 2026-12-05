@@ -1,5 +1,7 @@
 # Workstream 8: independent security reviewer and QA (branch ws/review)
 
+Note: review output is kept in a separate private notes repository, not in this repo.
+
 You do NOT implement core components. You own `docs/review/**` only. You review other agents' work as an
 independent engineer and produce a prioritised issue list with concrete fixes.
 

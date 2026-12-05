@@ -17,6 +17,7 @@ Hard deadline: working code merged by **2026-12-06 10:00 UTC**. Work fast. Ship 
 - You are in your own git worktree on branch `ws/<name>`. Commit small and often (judges penalise
   giant single commits).
   Commit messages: one short line, `area: what changed` in plain words (e.g. `contracts: limit checks`, `web: dashboard layout`, `payments: tests`). Never include review finding IDs, descriptions of weaknesses or attacks, key/account/tx details, or mentions of agents, briefs or chats. Keep committing often. Push with `git push -u origin HEAD` after each working slice.
+- No finding IDs, review references or descriptions of weaknesses in code, comments, docs or commit messages. Security rules in code stay; describe what they enforce, not what they defend against. Review notes live in a separate private notes repository, never in this repo.
 - To pick up others' merged work: `git fetch origin && git merge origin/main` (do this at least hourly).
 - Install deps: `pnpm install` from the worktree root (store is warm, fast). Add deps only to your own package.
 - Run TS with `pnpm exec tsx <file>`. Type-check your package: `pnpm --filter <pkg> typecheck`.

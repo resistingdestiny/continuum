@@ -154,5 +154,6 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
 Built during ETHGlobal Agentic Markets. The design and decisions are the team's; the code was written
 with AI coding agents: Claude Code as integration lead and reviewer, and Kimi K3 agents for the parallel
 workstreams (contracts, security agent, identity, payments, recovery, web, DeFi, post-quantum statements,
-independent security review). The briefs each agent worked from are in [docs/agents](docs/agents),
-research notes in [docs/research](docs/research), and the internal review in [docs/review](docs/review).
+independent QA). When Kimi's usage quota ran out, xAI Grok agents (grok-4.7) continued the same
+workstreams from the same briefs, and the lead reviewed their commits before merging. The briefs each agent worked from are in [docs/agents](docs/agents) and
+research notes in [docs/research](docs/research).

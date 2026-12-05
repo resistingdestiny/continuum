@@ -13,7 +13,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
 | Frontend + deploy | Kimi 6 | live: recovery timeline split from paid assessments, live vault read, external revenue label | none | ws/web |
 | DeFi execution | Kimi 7 | done: final vault 0x8eea840badea6049e5161079515c22669c5356a9 live, swaps both directions + HCS audit confirmed, runTreasuryCycle exported for the recovery flow, 23 forge tests green | none | ws/defi |
-| Independent security review | Kimi 8 | running since 09:43Z | | ws/review |
+| Independent QA | Kimi 8 | running since 09:43Z | | ws/review |
 | PQ identity statements (optional) | Kimi 9 | done 10:00Z: ML-DSA-65 statements + verify + tests; hashes published to HCS topic 0.0.11743343 seq 2 | | ws/pq |
 
 ## Integration checklist (definition of done)
