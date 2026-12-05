@@ -181,6 +181,9 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     /// @notice Accept a pending guardian nomination. Only the nominee can accept.
     function acceptGuardian() external {
         if (msg.sender != pendingGuardian || msg.sender == address(0)) revert InvalidRole();
+        // Roles stay separate at the moment the nominee takes over, not only when nominated:
+        // the executor may have been rotated since, and a revoked key never becomes an authority.
+        if (msg.sender == executor || msg.sender == recoveryAuthority || _revoked[msg.sender]) revert InvalidRole();
         address prev = guardian;
         guardian = msg.sender;
         pendingGuardian = address(0);
@@ -204,9 +207,15 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     /// @notice Accept a pending recovery-authority nomination. Only the nominee can accept.
     function acceptRecoveryAuthority() external {
         if (msg.sender != pendingRecoveryAuthority || msg.sender == address(0)) revert InvalidRole();
+        if (msg.sender == executor || msg.sender == guardian || _revoked[msg.sender]) revert InvalidRole();
         address prev = recoveryAuthority;
         recoveryAuthority = msg.sender;
         pendingRecoveryAuthority = address(0);
+        // A guardian nomination made by the previous authority does not carry over.
+        if (pendingGuardian != address(0)) {
+            emit GuardianNominated(pendingGuardian, address(0));
+            pendingGuardian = address(0);
+        }
         emit RecoveryAuthorityChanged(prev, msg.sender);
     }
 

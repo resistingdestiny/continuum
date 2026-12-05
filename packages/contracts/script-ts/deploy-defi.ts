@@ -17,7 +17,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createPublicClient, createWalletClient, http, parseAbi, type Address, type Hex } from "viem";
+import { createPublicClient, createWalletClient, getAddress, http, parseAbi, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { hederaTestnet } from "viem/chains";
 import { env, hashscanContractUrl, hashscanTxUrl, HEDERA_TESTNET } from "@continuum/shared";
@@ -71,7 +71,10 @@ async function main() {
   );
   const recoveryAuthority = recovery.address;
   const guardian = addressFromKey("CONTINUUM_GUARDIAN_KEY");
-  const executor = addressFromKey("ATLAS_EXECUTOR_KEY");
+  // DEFI_VAULT_EXECUTOR_ADDRESS starts a replacement vault on the executor Atlas already runs,
+  // so the agent's live key carries over; otherwise the original executor key from env.
+  const executorOverride = env.opt("DEFI_VAULT_EXECUTOR_ADDRESS");
+  const executor = executorOverride ? getAddress(executorOverride) : addressFromKey("ATLAS_EXECUTOR_KEY");
   const payee = env.req("ATLAS_PAYEE_ADDRESS") as Address;
   const fundingHbar = BigInt(env.opt("DEFI_VAULT_FUNDING_HBAR") ?? "30");
 

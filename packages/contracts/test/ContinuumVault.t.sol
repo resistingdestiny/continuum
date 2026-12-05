@@ -327,6 +327,45 @@ contract ContinuumVaultTest is Test {
         assertEq(vault.recoveryAuthority(), recovery);
     }
 
+    function test_RevertWhen_NomineeBecameExecutorBeforeAccepting() public {
+        address nominee = makeAddr("nominee");
+        vm.prank(recovery);
+        vault.setGuardian(nominee);
+        vm.prank(guardian);
+        vault.rotateExecutor(nominee, "rotated onto the nominee");
+        vm.prank(nominee);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptGuardian();
+        assertEq(vault.guardian(), guardian);
+    }
+
+    function test_RevertWhen_RetiredExecutorAcceptsRole() public {
+        vm.prank(guardian);
+        vault.rotateExecutor(replacement, "rotate");
+        // executor is now revoked; nominate it as guardian and try to accept
+        vm.prank(recovery);
+        vault.setGuardian(executor);
+        vm.prank(executor);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptGuardian();
+    }
+
+    function test_NewRecoveryAuthorityDropsOldGuardianNomination() public {
+        address newRecovery = makeAddr("newRecovery");
+        address nominee = makeAddr("nominee");
+        vm.startPrank(recovery);
+        vault.setGuardian(nominee);
+        vault.setRecoveryAuthority(newRecovery);
+        vm.stopPrank();
+        vm.prank(newRecovery);
+        vault.acceptRecoveryAuthority();
+        assertEq(vault.pendingGuardian(), address(0));
+        vm.prank(nominee);
+        vm.expectRevert(IContinuumVault.InvalidRole.selector);
+        vault.acceptGuardian();
+        assertEq(vault.guardian(), guardian);
+    }
+
     function test_RenominationReplacesPendingRole() public {
         address first = makeAddr("firstNominee");
         address second = makeAddr("secondNominee");
