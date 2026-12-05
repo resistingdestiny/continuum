@@ -3,6 +3,7 @@
  * Chain id comes from eth_chainId (must be 296). The vault executor is read
  * from the contract and compared with the registered executor.
  */
+import { randomUUID } from "node:crypto";
 import type { RequestHandler } from "express";
 import { env, store, type EvmAddress, type Job } from "@continuum/shared";
 import { sanitize } from "./jobs.ts";
@@ -10,31 +11,48 @@ import { assertExerciseReady, countRotationsToday, exerciseLockHeld, getAgent } 
 
 const EXERCISE_COOLDOWN_MS = Number(env.opt("EXERCISE_COOLDOWN_MS") ?? 3 * 60_000);
 
-/** How long a precheck hold lasts if the response never finishes. */
-const RESERVATION_TTL_MS = 3 * 60_000;
+/**
+ * Backstop: how long a hold lasts if nothing ever ends the response. Above the payment
+ * gate's worst case (vault reads, verify 45 s, settle 45 s, confirm 20 s, counterparty
+ * mirror reads), so a hold never lapses while its own request is still settling.
+ */
+const RESERVATION_TTL_MS = 10 * 60_000;
 
-/** Taken at precheck, released on finish or when the job is created. A client disconnect does not release it. */
-const reserved = new Map<string, number>();
+/**
+ * Taken at precheck. Released when the response is ended (the payment gate's own 402 or
+ * error, a refusal, or the 202 once the job exists), whether or not the client is still
+ * connected. A client that drops while the gate is settling a payment keeps the hold until
+ * the gate finishes, so a second request cannot pay for the same slot.
+ */
+const reserved = new Map<string, { token: string; at: number }>();
 
-export function releaseExerciseReservation(agentId: string): void {
+/**
+ * Drops the hold. With a token, only the hold that token took: a late release from an
+ * expired request never drops a newer request's hold.
+ */
+export function releaseExerciseReservation(agentId: string, token?: string): void {
+  const held = reserved.get(agentId);
+  if (!held) return;
+  if (token !== undefined && held.token !== token) return;
   reserved.delete(agentId);
 }
 
 /** True while a hold taken within the last 3 minutes is still in the map. */
 export function exerciseReservationActive(agentId: string, now = Date.now()): boolean {
-  const takenAt = reserved.get(agentId);
-  if (takenAt === undefined) return false;
-  if (now - takenAt >= RESERVATION_TTL_MS) {
+  const held = reserved.get(agentId);
+  if (held === undefined) return false;
+  if (now - held.at >= RESERVATION_TTL_MS) {
     reserved.delete(agentId);
     return false;
   }
   return true;
 }
 
-function reserveExercise(agentId: string, now = Date.now()): boolean {
-  if (exerciseReservationActive(agentId, now)) return false;
-  reserved.set(agentId, now);
-  return true;
+function reserveExercise(agentId: string, now = Date.now()): string | undefined {
+  if (exerciseReservationActive(agentId, now)) return undefined;
+  const token = randomUUID();
+  reserved.set(agentId, { token, at: now });
+  return token;
 }
 
 export const exercisePrecheck: RequestHandler = (req, res, next) => {
@@ -62,12 +80,23 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
     return res.status(503).json({ error: "registered agent has no vault or executor; not starting" });
   }
   // Second in-flight request stops here, before the payment gate.
-  if (!reserveExercise(agentId)) {
+  const token = reserveExercise(agentId);
+  if (!token) {
     return res.status(409).json({ error: "an exercise is already running for this agent" });
   }
-  const release = () => releaseExerciseReservation(agentId);
-  // finish covers a payment-gate rejection and a response that ends without a job.
-  // close is not used: a client disconnect while the gate is still settling must keep the hold.
+  // The route releases with this token once the job exists.
+  if (res.locals) res.locals.exerciseHold = token;
+  const release = () => releaseExerciseReservation(agentId, token);
+  // Node emits "finish" only when the response reaches a live socket, so a client that
+  // drops first would leave the hold behind. Release on res.end itself instead: the gate
+  // still ends the response (402, refusal, or 202 after the job) after a disconnect.
+  if (typeof res.end === "function") {
+    const end = res.end.bind(res) as (...args: unknown[]) => typeof res;
+    res.end = ((...args: unknown[]) => {
+      release();
+      return end(...args);
+    }) as typeof res.end;
+  }
   res.once("finish", release);
   void assertExerciseReady(agent.treasuryAddress, agent.executionAccount).then(
     () => next(),

@@ -129,7 +129,7 @@ app.post("/api/recovery-exercises", exercisePrecheck, paymentGate("recovery_exer
   const agentId = String(req.body?.agentId ?? "");
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
   // The job is queued now; the exercise lock covers the run. Drop the precheck hold.
-  releaseExerciseReservation(agentId);
+  releaseExerciseReservation(agentId, res.locals.exerciseHold as string | undefined);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });

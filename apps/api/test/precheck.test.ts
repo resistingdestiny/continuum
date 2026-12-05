@@ -174,11 +174,25 @@ test("a client abort mid-gate keeps the reservation until it expires", async () 
   assert.equal(second.status, 409);
   assert.match(JSON.stringify(second.body), /already running/);
   assert.equal(second.payments, 0);
-  assert.equal(exerciseReservationActive("atlas", Date.now() + 3 * 60_000), false);
+  assert.equal(exerciseReservationActive("atlas", Date.now() + 10 * 60_000), false);
   const after = await run({ agentId: "atlas" });
   assert.equal(after.status, 202);
   assert.equal(after.payments, 1);
   releaseExerciseReservation("atlas");
+});
+
+test("a late release from an expired hold does not drop a newer hold", async () => {
+  setExerciseChainProbeForTests(async () => ({ chainId: 296, executor: EXECUTOR }));
+  const a = await run({ agentId: "atlas" }, { hold: true });
+  assert.equal(a.status, 202);
+  // A's hold lapses (backstop), and B takes the slot.
+  assert.equal(exerciseReservationActive("atlas", Date.now() + 10 * 60_000), false);
+  const b = await run({ agentId: "atlas" }, { hold: true });
+  assert.equal(b.status, 202);
+  a.finish();
+  assert.equal(exerciseReservationActive("atlas"), true, "A's late finish must not release B's hold");
+  b.finish();
+  assert.equal(exerciseReservationActive("atlas"), false);
 });
 
 test("an RPC failure refuses with 503 and a fixed message, never the raw error", async () => {

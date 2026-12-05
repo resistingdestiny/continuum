@@ -1,0 +1,98 @@
+/**
+ * The exercise hold on the real Express stack. A client that drops an unpaid request must
+ * not leave a hold that refuses the next caller. Port 0, nothing is signed or paid.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+process.env.CONTINUUM_API_NO_LISTEN = "1";
+process.env.CONTINUUM_DB = `/tmp/continuum-api-abort-${process.pid}.db`;
+
+const { store } = await import("@continuum/shared");
+const { setExerciseChainProbeForTests } = await import("@continuum/security-agent");
+const { exerciseReservationActive } = await import("../src/exercise-precheck.ts");
+const { app } = await import("../src/server.ts");
+
+const EXECUTOR = "0x2222222222222222222222222222222222222222";
+store.put("agent", "abortee", {
+  agentId: "abortee",
+  exerciseEligible: true,
+  treasuryAddress: "0x4444444444444444444444444444444444444444",
+  executionAccount: EXECUTOR,
+  network: "hedera-testnet",
+});
+
+/** Waits until the hold is gone, or gives up after `ms`. Returns whether it is still held. */
+async function heldAfter(agentId: string, ms: number): Promise<boolean> {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (!exerciseReservationActive(agentId)) return false;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return exerciseReservationActive(agentId);
+}
+
+function listen(): Promise<{ server: Server; port: number }> {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, "127.0.0.1", () => resolve({ server, port: (server.address() as AddressInfo).port }));
+    server.on("error", reject);
+  });
+}
+
+function post(port: number): Promise<number> {
+  return fetch(`http://127.0.0.1:${port}/api/recovery-exercises`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ agentId: "abortee" }),
+  }).then((r) => r.status);
+}
+
+/** Sends the request, then destroys the socket after `afterMs` without reading a response. */
+function postAndDrop(port: number, afterMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const req = http.request({ host: "127.0.0.1", port, path: "/api/recovery-exercises", method: "POST", headers: { "content-type": "application/json" } });
+    req.on("error", () => resolve());
+    req.end(JSON.stringify({ agentId: "abortee" }));
+    setTimeout(() => {
+      req.destroy();
+      resolve();
+    }, afterMs);
+  });
+}
+
+test("an unpaid request whose client drops does not block the next caller", async () => {
+  const { server, port } = await listen();
+  try {
+    // The vault read is slow, so the client is gone before the gate answers.
+    setExerciseChainProbeForTests(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      return { chainId: 296, executor: EXECUTOR as `0x${string}` };
+    });
+    await postAndDrop(port, 50);
+    assert.equal(exerciseReservationActive("abortee"), true, "held while the dropped request is still being processed");
+    assert.equal(await heldAfter("abortee", 10_000), false, "the gate ended the response, so the hold is released");
+    setExerciseChainProbeForTests(async () => ({ chainId: 296, executor: EXECUTOR as `0x${string}` }));
+    const status = await post(port);
+    assert.notEqual(status, 409, "the next caller is not refused as already running");
+    assert.equal(status, 402);
+  } finally {
+    server.close();
+  }
+});
+
+test("a dropped client during the vault read still releases when that read is refused", async () => {
+  const { server, port } = await listen();
+  try {
+    setExerciseChainProbeForTests(async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      throw new Error("rpc down");
+    });
+    await postAndDrop(port, 30);
+    assert.equal(await heldAfter("abortee", 10_000), false);
+  } finally {
+    server.close();
+  }
+});
