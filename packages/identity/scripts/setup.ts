@@ -120,6 +120,7 @@ async function main() {
       { key: ENS_KEYS.agentContext, value: "Continuum is an autonomous security agent that other AI agents hire. Services (x402-paid on Hedera testnet): security_assessment, recovery_exercise, attestation_verification. Fetch the service manifest at the agent-endpoint[web] URL, then POST the offer paths. Payment asset: HBAR on hedera:testnet." },
       { key: ENS_KEYS.agentEndpointWeb, value: `${apiBase}/api/services` },
       { key: ENS_KEYS.attestationSigner, value: attester },
+      { key: ENS_KEYS.attestationTopic, value: `hedera:testnet:${env.req("CONTINUUM_HCS_TOPIC_ID")}` },
     ],
     report,
   });

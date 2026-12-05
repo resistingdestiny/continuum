@@ -88,6 +88,7 @@ const LABELS: Record<string, string> = {
   [ENS_KEYS.attestation]: "attestation",
   [ENS_KEYS.guardian]: "guardian",
   [ENS_KEYS.attestationSigner]: "attestation signer",
+  [ENS_KEYS.attestationTopic]: "attestation topic (HCS)",
 };
 
 export function ensAppUrl(name: string): string {

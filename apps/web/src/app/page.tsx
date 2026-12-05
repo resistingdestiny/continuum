@@ -16,6 +16,7 @@ const CONTINUUM_TEXT_KEYS = [
   ENS_KEYS.agentContext,
   ENS_KEYS.agentEndpointWeb,
   ENS_KEYS.attestationSigner,
+  ENS_KEYS.attestationTopic,
 ] as const;
 const CONTINUUM_DATA_KEYS = [ENS_KEYS.paymentPreference] as const;
 

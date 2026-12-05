@@ -50,6 +50,8 @@ export const ENS_KEYS = {
   guardian: "continuum.guardian",
   /** EIP-191 attestation signer address (Continuum attester) */
   attestationSigner: "continuum.attestation-signer",
+  /** HCS topic that carries Continuum's attestations, as `hedera:testnet:0.0.x` */
+  attestationTopic: "continuum.attestation-topic",
   /** ENSIP-31 payment preferences. DATA record (bytes), not text. */
   paymentPreference: ENSIP31.paymentPreference,
   /** Companion to the ENSIP-25 key: the ERC-8004 agent id, as text. */
