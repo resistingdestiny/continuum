@@ -210,6 +210,11 @@ app.get("/api/events", (_req, res) => {
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const msg = err instanceof Error ? err.message : String(err);
   console.error("[api] error:", msg);
+  // A late answer after the route deadline finds the response already ended.
+  if (res.headersSent) {
+    res.socket?.end();
+    return;
+  }
   res.status(500).json({ error: "internal error" });
 });
 
