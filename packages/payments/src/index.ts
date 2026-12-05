@@ -5,6 +5,7 @@
 export * from "./config.ts";
 export * from "./facilitator.ts";
 export * from "./mirror.ts";
+export * from "./classify.ts";
 export * from "./ledger.ts";
 export * from "./payer.ts";
 export * from "./gate-core.ts";
