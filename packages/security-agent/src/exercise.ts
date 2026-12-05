@@ -297,13 +297,27 @@ async function runRecoveryExerciseLocked(
       attackTx: attackerTx,
       pqStatement: pq.statement,
     });
-    const failedChecks = verification.checks.filter((c) => !c.passed).map((c) => c.name);
+    // A skipped check did not run; it is not a failure and must not be listed as one.
+    const namedChecks = verification.checks as { name: string; passed: boolean; status?: "pass" | "fail" | "skip"; detail: string }[];
+    const failedChecks = namedChecks.filter((c) => c.status === "fail" || (!c.passed && c.status !== "skip")).map((c) => c.name);
+    const skippedChecks = namedChecks.filter((c) => c.status === "skip").map((c) => c.name);
+    const outcomeText = (verification as { outcome?: string }).outcome;
+    let verifyTitle: string;
+    let verifyStatus: "success" | "warning" | "error";
+    if (failedChecks.length > 0) {
+      verifyTitle = `Verification failed: ${failedChecks.join(", ")}${skippedChecks.length ? `; skipped: ${skippedChecks.join(", ")}` : ""}`;
+      verifyStatus = "error";
+    } else if (verification.passed) {
+      verifyTitle = `Verification passed${skippedChecks.length ? `; skipped: ${skippedChecks.join(", ")}` : ""}`;
+      verifyStatus = "success";
+    } else {
+      verifyTitle = outcomeText ?? `Verification did not pass; skipped: ${skippedChecks.join(", ") || "unknown"}`;
+      verifyStatus = "warning";
+    }
     emit({
       step: "verify",
-      title: verification.passed
-        ? "Verification passed"
-        : `Verification failed: ${failedChecks.join(", ") || "unknown check"}`,
-      status: verification.passed ? "success" : "error",
+      title: verifyTitle,
+      status: verifyStatus,
       data: { checks: verification.checks },
     });
 

@@ -89,7 +89,8 @@ interface FakeWorld {
   rotateThrows?: Error;
   verifyResult: {
     passed: boolean;
-    checks: { name: string; passed: boolean; detail: string }[];
+    outcome?: string;
+    checks: { name: string; passed: boolean; status?: "pass" | "fail" | "skip"; detail: string }[];
     treasuryBalanceAfter: bigint;
     identityContinuityVerified: boolean;
   };
@@ -245,6 +246,47 @@ test("verification failure names the failed checks and escalates", async () => {
   assert.equal(incident?.status, "escalated");
   // post-recovery assessment still runs on the failure path
   assert.ok(events.some((e) => e.step === "assess.after"));
+});
+
+test("verification failure lists failed checks separately from skipped ones", async () => {
+  upsertAgent(agent);
+  setupDeps(fakeAtlas(), {
+    verifyResult: {
+      passed: false,
+      checks: [
+        { name: "treasury_reconciliation", passed: false, status: "fail", detail: "balance mismatch" },
+        { name: "attack_refused", passed: false, status: "skip", detail: "not read" },
+      ],
+      treasuryBalanceAfter: 900_000_000n,
+      identityContinuityVerified: true,
+    },
+  });
+  const { events, emit } = collect();
+  await runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx });
+  const verifyEvent = events.find((e) => e.step === "verify" && e.status === "error");
+  assert.equal(verifyEvent?.title, "Verification failed: treasury_reconciliation; skipped: attack_refused");
+});
+
+test("skipped checks with no failure warn with the verifier's outcome text", async () => {
+  upsertAgent(agent);
+  setupDeps(fakeAtlas(), {
+    verifyResult: {
+      passed: false,
+      outcome: "not a pass and not a failure: the document predates the refused-call check",
+      checks: [
+        { name: "old_rejected", passed: true, status: "pass", detail: "ok" },
+        { name: "attack_refused", passed: false, status: "skip", detail: "document predates the refused-call field" },
+      ],
+      treasuryBalanceAfter: 990_000_000n,
+      identityContinuityVerified: true,
+    },
+  });
+  const { events, emit } = collect();
+  await runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx });
+  const verifyEvent = events.find((e) => e.step === "verify" && e.status !== "running");
+  assert.equal(verifyEvent?.status, "warning");
+  assert.match(verifyEvent?.title ?? "", /predates the refused-call check/);
+  assert.doesNotMatch(verifyEvent?.title ?? "", /Verification failed/);
 });
 
 test("ENS attestation pointer failure is non-fatal", async () => {
