@@ -10,7 +10,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Security agent (LLM + policy + orchestration) | Kimi 2 | running since 09:43Z | | ws/security-agent |
 | ENS identity | Kimi 3 | running since 09:43Z | none: Sepolia ETH received 09:48Z, ENS keys funded 0.1 each | ws/identity |
 | x402 payments + ledger + purchase | Kimi 4 | running since 09:43Z | | ws/payments |
-| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
+| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | working end-to-end on testnet (exercise + verifier + HCS attestation all pass) | identity continuity untested: ENS names not yet in .env | ws/recovery |
 | Frontend + deploy | Kimi 6 | running since 09:43Z | | ws/web |
 | DeFi execution | Kimi 7 | running since 09:43Z | | ws/defi |
 | Independent security review | Kimi 8 | running since 09:43Z | | ws/review |
