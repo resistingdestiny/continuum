@@ -31,6 +31,45 @@ export interface MirrorTopicMessage {
   payer_account_id?: string;
 }
 
+export interface MirrorContractLog extends MirrorLog {
+  timestamp: string;
+  transaction_hash: string;
+}
+
+/** All logs for a contract, optionally from a consensus timestamp onward (paginated). */
+export async function getContractLogs(idOrEvm: string, opts: { timestampGte?: string } = {}): Promise<MirrorContractLog[]> {
+  let path = `/api/v1/contracts/${encodeURIComponent(idOrEvm)}/results/logs?order=asc&limit=100` +
+    (opts.timestampGte ? `&timestamp=gte:${opts.timestampGte}` : "");
+  const logs: MirrorContractLog[] = [];
+  while (path) {
+    const res = await mirrorGet<{ logs: MirrorContractLog[]; links?: { next?: string | null } }>(path, { retries: 2, delayMs: 1_000 });
+    logs.push(...res.logs);
+    path = res.links?.next ?? "";
+  }
+  return logs;
+}
+
+/** HTS token balances of an account/contract. */
+export async function getAccountTokens(idOrEvm: string): Promise<{ tokenId: string; balance: bigint }[]> {
+  const res = await mirrorGet<{ tokens: { token_id: string; balance: number | string }[] }>(
+    `/api/v1/accounts/${encodeURIComponent(idOrEvm)}/tokens`,
+  );
+  return res.tokens.map((t) => ({ tokenId: t.token_id, balance: BigInt(t.balance) }));
+}
+
+/** Token metadata (symbol, decimals). Returns undefined when the mirror node has no such token. */
+export async function getTokenInfo(idOrEvm: string): Promise<{ tokenId: string; symbol: string; decimals: number } | undefined> {
+  try {
+    const res = await mirrorGet<{ token_id: string; symbol: string; decimals: string | number }>(
+      `/api/v1/tokens/${encodeURIComponent(idOrEvm)}`,
+      { retries: 1, delayMs: 0 },
+    );
+    return { tokenId: res.token_id, symbol: res.symbol, decimals: Number(res.decimals) };
+  } catch {
+    return undefined;
+  }
+}
+
 export interface MirrorTransaction {
   transaction_id: string;
   result: string; // e.g. "SUCCESS"

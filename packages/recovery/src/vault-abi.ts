@@ -67,6 +67,17 @@ export const VAULT_ABI = [
   // ---- events ----
   {
     type: "event",
+    name: "DefiAction",
+    inputs: [
+      { name: "executor", type: "address", indexed: true },
+      { name: "action", type: "bytes32", indexed: true },
+      { name: "target", type: "address", indexed: true },
+      { name: "amountIn", type: "uint256", indexed: false },
+      { name: "amountOut", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
     name: "Payment",
     inputs: [
       { name: "executor", type: "address", indexed: true },
