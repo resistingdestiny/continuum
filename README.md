@@ -28,10 +28,10 @@ counterparty can check before it transacts with them.
 |---|---|
 | Continuum's ENS name | [`continuum-security.eth`](https://sepolia.app.ens.domains/continuum-security.eth) (Sepolia, ENSv2) |
 | Protected demo agent | [`atlas.continuum-security.eth`](https://sepolia.app.ens.domains/atlas.continuum-security.eth) |
-| Atlas's vault (ContinuumVaultDefi) | [`0xaa371836a5af0f049e32be72ddeb81a865610b4a`](https://hashscan.io/testnet/contract/0xaa371836a5af0f049e32be72ddeb81a865610b4a) (Hedera testnet) |
-| Attestation topic (HCS) | [`0.0.11743343`](https://hashscan.io/testnet/topic/0.0.11743343) |
+| Atlas's vault (ContinuumVaultDefi) | [`0xaa371836a5af0f049e32be72ddeb81a865610b4a`](https://hashscan.io/testnet/contract/0xaa371836a5af0f049e32be72ddeb81a865610b4a) (Hedera testnet, [source verified on Sourcify](https://sourcify.dev/#/lookup/0xaa371836a5af0f049e32be72ddeb81a865610b4a)) |
+| Attestation topic (HCS) | [`0.0.11743343`](https://hashscan.io/testnet/topic/0.0.11743343), published on ENS as `continuum.attestation-topic`; the signer is `continuum.attestation-signer` |
 | Continuum's business account | [`0.0.11743330`](https://hashscan.io/testnet/account/0.0.11743330) |
-| ERC-8004 identities (Hedera testnet registry) | Continuum agent 330, Atlas agent 331 |
+| ERC-8004 identities | Sepolia (canonical registry `0x8004A818BFB912233c491871b3d84c89A494BD9e`): Continuum agent 11728, Atlas agent 11730, each linked from its ENS name with an ENSIP-25 `agent-registration` record. Hedera testnet registry: Continuum 330, Atlas 331 |
 | Service manifest | https://continuum.benedictaltier.com/api/services |
 
 Every step of an exercise is a real transaction; the dashboard links each one. A full run (discovery,
@@ -111,7 +111,9 @@ Continuum is a business with its own Hedera account.
 Revenue arrives as x402 payments to Continuum's account. Costs are the inputs Continuum buys autonomously
 and the Hedera fees it pays (guardian transactions, HCS messages). The ledger at `/api/ledger` reconciles
 every entry against the mirror node and separates revenue from external agents from demo revenue paid by
-agents the builders control.
+agents the builders control. A reconciliation pass runs every five minutes; its latest report is public at
+`/api/ledger/reconcile`. A payer counts as external only when its funding history (first funder, up to
+three hops on the mirror node) has no link to a builder account; anything unclear is not counted.
 
 ## Running locally
 
