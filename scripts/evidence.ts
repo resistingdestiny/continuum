@@ -72,6 +72,42 @@ async function sourcifyStatus(address: string): Promise<SourcifyStatus | undefin
   return fetchJson<SourcifyStatus>(`https://sourcify.dev/server/v2/contract/296/${address}`);
 }
 
+/** Decode a bytes32 string constant (right-padded ASCII) such as a DefiAction kind. */
+function bytes32ToString(word: string): string {
+  const hex = word.replace(/^0x/, "");
+  const bytes = Buffer.from(hex.padEnd(64, "0").slice(0, 64), "hex");
+  const end = bytes.indexOf(0);
+  const text = bytes.subarray(0, end === -1 ? bytes.length : end).toString("utf8");
+  return /^[\x20-\x7e]+$/.test(text) ? text : word;
+}
+
+/** Long-zero EVM address (Hedera entity id) to 0.0.N, or undefined if it is not long-zero. */
+function evmToHederaId(address: string): string | undefined {
+  const hex = address.toLowerCase().replace(/^0x/, "").padStart(40, "0");
+  if (!/^0{8,}/.test(hex)) return undefined;
+  try {
+    return `0.0.${BigInt("0x" + hex).toString()}`;
+  } catch {
+    return undefined;
+  }
+}
+
+const symbolCache = new Map<string, string>();
+
+/** Token symbol from the mirror node (USDC for 0.0.429274). Falls back to the address. */
+async function tokenSymbol(address: string): Promise<string> {
+  const key = address.toLowerCase();
+  const cached = symbolCache.get(key);
+  if (cached) return cached;
+  const id = evmToHederaId(address);
+  const body = id
+    ? await fetchJson<{ symbol?: string }>(`${mirror}/api/v1/tokens/${id}`)
+    : await fetchJson<{ symbol?: string }>(`${mirror}/api/v1/tokens/${address}`);
+  const symbol = body?.symbol?.trim() || address;
+  symbolCache.set(key, symbol);
+  return symbol;
+}
+
 // ---------- data collection ----------
 
 interface Deployment {
@@ -238,7 +274,7 @@ async function main() {
 
   // vault security events + DeFi actions per deployed vault
   const vaultEvents: { vault: string; kind: string; account: string; url: string }[] = [];
-  const defiActions: { vault: string; action: string; target: string; amountIn: bigint; amountOut: bigint; url: string }[] = [];
+  const defiActions: { vault: string; action: string; target: string; targetLabel: string; amountIn: bigint; amountOut: bigint; url: string }[] = [];
   for (const d of deployments) {
     const [revoked, rotated, defi] = await Promise.all([
       mirrorLogs(d.vault, TOPICS.ExecutorRevoked),
@@ -258,12 +294,16 @@ async function main() {
     }
     for (const l of defi) {
       // data = amountIn (uint256) ++ amountOut (uint256)
+      // topics[2] is the kind bytes32 (e.g. SWAP_HBAR_FOR_TOKENS); topics[3] is the token.
       const amountIn = BigInt("0x" + l.data.slice(2, 66));
       const amountOut = BigInt("0x" + l.data.slice(66, 130));
+      const target = topicAddr(l.topics[3]);
+      const symbol = await tokenSymbol(target);
       defiActions.push({
         vault: d.vault,
-        action: l.topics[2],
-        target: topicAddr(l.topics[3]),
+        action: bytes32ToString(l.topics[2]),
+        target,
+        targetLabel: symbol === target ? `\`${target}\`` : `${symbol} (\`${target}\`)`,
         amountIn,
         amountOut,
         url: hashscanTxUrl(l.transaction_hash),
@@ -297,6 +337,16 @@ async function main() {
         : "not verified";
       push(
         `| ${d.pkg} (${d.file}) | \`${d.vault}\` | ${link("contract", hashscanContractUrl(d.vault))} | ${d.deployTx ? link("tx", hashscanTxUrl(d.deployTx)) : "-"} | ${sourcify} |`,
+      );
+    }
+    push("");
+    push("Sourcify status (Hedera testnet, chain 296) for every deployment file:", "");
+    push("| Deployment | Contract | Match | Creation | Runtime |", "|---|---|---|---|---|");
+    for (const d of deployments) {
+      const s = await sourcifyStatus(d.vault);
+      const cell = (v: string | null | undefined) => v ?? "not verified";
+      push(
+        `| ${d.pkg}/${d.file} | \`${d.vault}\` | ${s ? cell(s.match) : "not verified"} | ${s ? cell(s.creationMatch) : "-"} | ${s ? cell(s.runtimeMatch) : "-"} |`,
       );
     }
     push("");
@@ -432,7 +482,7 @@ async function main() {
   } else {
     push("| Vault | Action | Target | Amount in | Amount out | Transaction |", "|---|---|---|---|---|---|");
     for (const a of defiActions) {
-      push(`| \`${a.vault}\` | \`${a.action.slice(0, 10)}...\` | \`${a.target}\` | ${formatHbar(a.amountIn)} | ${a.amountOut.toString()} (token base units) | ${link("tx", a.url)} |`);
+      push(`| \`${a.vault}\` | \`${a.action}\` | ${a.targetLabel} | ${formatHbar(a.amountIn)} | ${a.amountOut.toString()} (token base units) | ${link("tx", a.url)} |`);
     }
     push("");
   }
