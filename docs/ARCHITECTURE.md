@@ -60,6 +60,29 @@ rate limits) before any signer is touched.
 11. Attestation built → canonical JSON → sha256 → signed by attester → hash + refs submitted to HCS topic.
 12. Dashboard shows the timeline, tx links, ENS records, revenue/expense ledger.
 
+## Configuration hashes
+
+`configurationHash` and `postRecoveryConfigurationHash` are the same preimage, read before
+the exercise and again after recovery:
+
+```
+sha256( canonicalJson({ vault, policy }) )
+```
+
+`canonicalJson` (`packages/shared/src/util.ts`) sorts object keys recursively, drops
+`undefined`, and writes bigints as decimal strings. `sha256Hex` prefixes the digest with `0x`.
+
+`vault` is a `VaultState`: `address`, `network` (`"hedera-testnet"`), `balance` (tinybars,
+decimal string), `executor`, `guardian`, `recoveryAuthority`, `credentialVersion` (number),
+`frozen`, `perTxLimit`, `dailyLimit`, `spentToday` (tinybar decimal strings),
+`allowlistedRecipients` (address array, contract order), `readAt` (ISO-8601).
+
+`policy` is the agent's subscribed policy: `allowedActions` (string array) and
+`maxRotationsPerDay` (number).
+
+Anyone recomputing the hash must use that encoding. A later read of the same vault will not
+match, because `balance`, `spentToday` and `readAt` are part of the preimage.
+
 ## Runtime layout
 
 Single Node process (`apps/api`, Express, port 8790, tsx, no build step) hosts Continuum's API,

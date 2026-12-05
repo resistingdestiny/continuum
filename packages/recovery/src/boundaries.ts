@@ -116,7 +116,12 @@ export function balanceBeforeTimestamp(
 /** Compact HCS txs map, matching what attestationService publishes. */
 export function anchoredTxIds(att: Pick<
   RecoveryAttestation,
-  "revocationTransaction" | "replacementTransaction" | "verificationTransaction" | "rejectedOldAuthorityTransaction" | "ensUpdateTransaction"
+  | "revocationTransaction"
+  | "replacementTransaction"
+  | "verificationTransaction"
+  | "rejectedOldAuthorityTransaction"
+  | "ensUpdateTransaction"
+  | "attackTransaction"
 >): Record<string, string> {
   return {
     rev: att.revocationTransaction.id,
@@ -124,6 +129,7 @@ export function anchoredTxIds(att: Pick<
     pay: att.verificationTransaction.id,
     ...(att.rejectedOldAuthorityTransaction ? { rej: att.rejectedOldAuthorityTransaction.id } : {}),
     ...(att.ensUpdateTransaction ? { ens: att.ensUpdateTransaction.id } : {}),
+    ...(att.attackTransaction ? { atk: att.attackTransaction.id } : {}),
   };
 }
 
@@ -137,7 +143,12 @@ export function compareAnchoredTxs(
   decodedTxs: unknown,
   att: Pick<
     RecoveryAttestation,
-    "revocationTransaction" | "replacementTransaction" | "verificationTransaction" | "rejectedOldAuthorityTransaction" | "ensUpdateTransaction"
+    | "revocationTransaction"
+    | "replacementTransaction"
+    | "verificationTransaction"
+    | "rejectedOldAuthorityTransaction"
+    | "ensUpdateTransaction"
+    | "attackTransaction"
   >,
 ): AnchoredTxCheck {
   if (!decodedTxs || typeof decodedTxs !== "object" || Array.isArray(decodedTxs)) {
@@ -147,6 +158,8 @@ export function compareAnchoredTxs(
   const got = decodedTxs as Record<string, unknown>;
   const mismatches: string[] = [];
   for (const [key, id] of Object.entries(expected)) {
+    // Messages published before the refused-call field omit `atk`. A present key must match.
+    if (key === "atk" && got[key] === undefined) continue;
     if (got[key] !== id) mismatches.push(`${key}: anchored ${String(got[key])} != attestation ${id}`);
   }
   for (const key of Object.keys(got)) {
@@ -171,3 +184,119 @@ export function nextTimestamp(ts: string): string {
   const n = timestampNanos(ts) + 1n;
   return `${n / 1_000_000_000n}.${(n % 1_000_000_000n).toString().padStart(9, "0")}`;
 }
+
+export type CheckStatus = "pass" | "fail" | "skip";
+
+export interface NamedCheck {
+  name: string;
+  /** False for both a failed check and a skipped one. A skip is never a pass. */
+  passed: boolean;
+  status: CheckStatus;
+  detail: string;
+}
+
+/** A check that did not run. It must not be reported as passed. */
+export function skippedCheck(name: string, detail: string): NamedCheck {
+  return { name, passed: false, status: "skip", detail };
+}
+
+export function finishedCheck(name: string, passed: boolean, detail: string): NamedCheck {
+  return { name, passed, status: passed ? "pass" : "fail", detail };
+}
+
+/** One line for logs and the re-run script: PASS, FAIL, or SKIP. A skip is never a pass. */
+export function checkLabel(check: { passed: boolean; status?: CheckStatus }): "PASS" | "FAIL" | "SKIP" {
+  if (check.status === "skip") return "SKIP";
+  return check.passed ? "PASS" : "FAIL";
+}
+
+/**
+ * The refused call is only evidence if it landed while the previous key was the
+ * executor: after the rotation that installed it (or after vault creation, when
+ * that key was the first executor) and before the rotation that replaced it.
+ */
+export function refusedCallInWindow(input: {
+  callTimestamp?: string;
+  installedAt?: string;
+  replacedAt?: string;
+}): { inWindow: boolean; detail: string } {
+  if (!input.callTimestamp) return { inWindow: false, detail: "call has no consensus timestamp" };
+  if (!input.replacedAt) return { inWindow: false, detail: "rotation timestamp unknown, so the window cannot close" };
+  const call = timestampNanos(input.callTimestamp);
+  const replaced = timestampNanos(input.replacedAt);
+  if (call >= replaced) {
+    return { inWindow: false, detail: `call at ${input.callTimestamp} is not before the rotation at ${input.replacedAt}` };
+  }
+  if (input.installedAt) {
+    const installed = timestampNanos(input.installedAt);
+    if (call <= installed) {
+      return {
+        inWindow: false,
+        detail: `call at ${input.callTimestamp} is not after the rotation that installed the previous key at ${input.installedAt}`,
+      };
+    }
+  }
+  return {
+    inWindow: true,
+    detail: input.installedAt
+      ? `call is after ${input.installedAt} and before ${input.replacedAt}`
+      : `call is before ${input.replacedAt} (previous key was the first executor)`,
+  };
+}
+
+/** A rotation counts only when the event's `by` and the tx sender are the named guardian. */
+export function rotationByGuardian(input: {
+  eventBy?: string;
+  txFrom?: string;
+  guardian?: string;
+}): { passed: boolean; detail: string } {
+  if (!input.guardian) {
+    return { passed: false, detail: "no guardian address supplied, so the rotation signer cannot be checked" };
+  }
+  const by = input.eventBy ?? "";
+  const from = input.txFrom ?? "";
+  const passed = !!by && addressesEqual(by, input.guardian) && addressesEqual(from, input.guardian);
+  return {
+    passed,
+    detail: passed
+      ? `rotation signed by guardian ${input.guardian} (event by=${by})`
+      : `rotation by=${by || "(none)"}, tx from=${from || "(none)"}; expected guardian ${input.guardian}`,
+  };
+}
+
+/** Hedera evidence transactions that must have been sent to the attestation's vault. */
+export function hederaEvidenceRefs(att: Pick<
+  RecoveryAttestation,
+  | "vault"
+  | "revocationTransaction"
+  | "replacementTransaction"
+  | "verificationTransaction"
+  | "rejectedOldAuthorityTransaction"
+  | "attackTransaction"
+>): { name: string; ref: TxRef }[] {
+  const refs: { name: string; ref: TxRef }[] = [
+    { name: "revocation_tx", ref: att.revocationTransaction },
+    { name: "replacement_tx", ref: att.replacementTransaction },
+    { name: "verification_tx", ref: att.verificationTransaction },
+  ];
+  if (att.rejectedOldAuthorityTransaction) refs.push({ name: "rejected_old_authority_tx", ref: att.rejectedOldAuthorityTransaction });
+  if (att.attackTransaction) refs.push({ name: "attack_tx", ref: att.attackTransaction });
+  return refs.filter((r) => r.ref.network === "hedera-testnet");
+}
+
+/**
+ * postRecoveryConfigurationHash is sha256 of canonical JSON of
+ * `{ vault, policy }`, the same preimage as configurationHash, read after recovery.
+ *
+ * `canonicalJson` (packages/shared) sorts object keys, drops undefined, and writes
+ * bigints as decimal strings. `sha256Hex` prefixes `0x`.
+ *
+ * `vault` is VaultState: address, network ("hedera-testnet"), balance (tinybar decimal
+ * string), executor, guardian, recoveryAuthority, credentialVersion (number), frozen,
+ * perTxLimit, dailyLimit, spentToday (tinybar decimal strings), allowlistedRecipients
+ * (address array, contract order), readAt (ISO-8601).
+ * `policy` is the agent's subscribed policy: allowedActions (string array) and
+ * maxRotationsPerDay (number).
+ */
+export const POST_RECOVERY_CONFIGURATION_HASH =
+  "sha256(canonicalJson({ vault: VaultState, policy: { allowedActions, maxRotationsPerDay } }))";

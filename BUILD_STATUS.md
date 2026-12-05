@@ -10,9 +10,8 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Security agent (LLM + policy + orchestration) | Kimi 2 | prechecks before spend, job deadline releases the lock, pq match from chain, live purchases opt-in; package tests green | none | ws/security-agent |
 | ENS identity | Kimi 3 | done 10:15Z: continuum-security.eth + atlas.continuum-security.eth live on Sepolia ENSv2 (resolvers 0x742391c65D06E5d98E78164e34A573f8bc15572F / 0xBBEb038416A96EC628BeA3196b07EC81Ca576f19), records + EAC delegation set, discoverService verified against live API | none | ws/identity |
 | x402 payments + ledger + purchase | Kimi 4 | done: gate live (remote+local facilitator), 402/settle/replay verified on testnet, ledger + mirror reconcile green, external input bought via bazaar, docs/INTEGRATION.md; review round 3 payment boundaries covered by tests | none | ws/payments |
-| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
-| Frontend + deploy | Kimi 6 | live: judge page, hot-key comparison, be-a-customer page | none | ws/web |
-| Frontend + deploy | Kimi 6 | browser check page re-reads signer, HCS anchor and recovery evidence without the paid API | none | ws/web-check |
+| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | verifier reads public chain only, including from the browser check page; re-run script loads a published attestation | none | ws/recovery |
+| Frontend + deploy | Kimi 6 | live: judge page, hot-key comparison, be-a-customer page, browser check page | none | ws/web |
 | Old-key try (API + component) | api-oldkey | done: POST /api/demo/try-old-key with fakes (key choice, simulation gate, limits, 503), component unmounted | live send happens after merge, this box holds no keys | ws/api-oldkey |
 | DeFi execution | Kimi 7 | done: final vault 0x8eea840badea6049e5161079515c22669c5356a9 live, swaps both directions + HCS audit confirmed, runTreasuryCycle exported for the recovery flow, 23 forge tests green | none | ws/defi |
 | Independent QA | Kimi 8 | running since 09:43Z | | ws/review |

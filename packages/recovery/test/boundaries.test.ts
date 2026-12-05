@@ -9,8 +9,13 @@ import { encodeAbiParameters, encodeErrorResult, encodeEventTopics, parseAbi, st
 import type { RecoveryAttestation, TxRef } from "@continuum/shared";
 import {
   balanceBeforeTimestamp,
+  checkLabel,
   compareAnchoredTxs,
   decodeVaultRevert,
+  finishedCheck,
+  refusedCallInWindow,
+  rotationByGuardian,
+  skippedCheck,
   sumVaultFlows,
   vaultLogs,
 } from "../src/boundaries.ts";
@@ -162,6 +167,7 @@ function att(over: Partial<RecoveryAttestation> = {}): RecoveryAttestation {
     verificationTransaction: tx("0xpay"),
     rejectedOldAuthorityTransaction: tx("0xrej"),
     ensUpdateTransaction: tx("0xens"),
+    attackTransaction: { ...tx("0xatk"), status: "reverted" },
     treasuryBalanceBefore: "1",
     treasuryBalanceAfter: "1",
     recoveryDurationMs: 1,
@@ -180,13 +186,13 @@ function att(over: Partial<RecoveryAttestation> = {}): RecoveryAttestation {
 test("HCS read-back requires the anchored txs map to match the attestation refs", () => {
   const a = att();
   const match = compareAnchoredTxs(
-    { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens" },
+    { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens", atk: "0xatk" },
     a,
   );
   assert.equal(match.passed, true);
 
   const swapped = compareAnchoredTxs(
-    { rev: "0xrev", rot: "0xrot", pay: "0xsomeone-else", rej: "0xrej", ens: "0xens" },
+    { rev: "0xrev", rot: "0xrot", pay: "0xsomeone-else", rej: "0xrej", ens: "0xens", atk: "0xatk" },
     a,
   );
   assert.equal(swapped.passed, false);
@@ -195,14 +201,86 @@ test("HCS read-back requires the anchored txs map to match the attestation refs"
   const missing = compareAnchoredTxs({ rev: "0xrev", rot: "0xrot", pay: "0xpay" }, a);
   assert.equal(missing.passed, false);
 
+  // A message published before the refused-call field has no atk key. That is not a mismatch.
+  const older = compareAnchoredTxs(
+    { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens" },
+    a,
+  );
+  assert.equal(older.passed, true);
+
+  const wrongAtk = compareAnchoredTxs(
+    { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens", atk: "0xother" },
+    a,
+  );
+  assert.equal(wrongAtk.passed, false);
+
   const extra = compareAnchoredTxs(
-    { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens", extra: "0xno" },
+    { rev: "0xrev", rot: "0xrot", pay: "0xpay", rej: "0xrej", ens: "0xens", atk: "0xatk", extra: "0xno" },
     a,
   );
   assert.equal(extra.passed, false);
 
   const absent = compareAnchoredTxs(undefined, a);
   assert.equal(absent.passed, false);
+});
+
+test("rotation_by_guardian requires the event signer and the tx sender", () => {
+  const ok = rotationByGuardian({ eventBy: BY, txFrom: BY, guardian: BY });
+  assert.equal(ok.passed, true);
+
+  const other = "0x4444444444444444444444444444444444444444";
+  assert.equal(rotationByGuardian({ eventBy: other, txFrom: BY, guardian: BY }).passed, false);
+  assert.equal(rotationByGuardian({ eventBy: BY, txFrom: other, guardian: BY }).passed, false);
+  assert.equal(rotationByGuardian({ eventBy: BY, txFrom: BY, guardian: undefined }).passed, false);
+});
+
+test("a refused call counts only while the previous key was executor", () => {
+  const installed = "1796470479.474765104";
+  const replaced = "1796472655.343133104";
+  const inside = refusedCallInWindow({
+    callTimestamp: "1796472641.663268104",
+    installedAt: installed,
+    replacedAt: replaced,
+  });
+  assert.equal(inside.inWindow, true);
+
+  const beforeInstall = refusedCallInWindow({
+    callTimestamp: "1796470479.474765104",
+    installedAt: installed,
+    replacedAt: replaced,
+  });
+  assert.equal(beforeInstall.inWindow, false);
+  assert.match(beforeInstall.detail, /not after/);
+
+  const afterReplace = refusedCallInWindow({
+    callTimestamp: replaced,
+    installedAt: installed,
+    replacedAt: replaced,
+  });
+  assert.equal(afterReplace.inWindow, false);
+  assert.match(afterReplace.detail, /not before/);
+
+  // First executor: no installing rotation, so only the upper bound applies.
+  const first = refusedCallInWindow({ callTimestamp: "1796466054.000000000", replacedAt: replaced });
+  assert.equal(first.inWindow, true);
+});
+
+test("a skipped check is recorded as SKIP and is not a pass", () => {
+  const skipped = skippedCheck("identity_continuity", "no ENS name supplied, so identity continuity was not checked");
+  assert.equal(skipped.passed, false);
+  assert.equal(skipped.status, "skip");
+  assert.equal(checkLabel(skipped), "SKIP");
+
+  const failed = finishedCheck("attack_refused", false, "outside the window");
+  assert.equal(failed.status, "fail");
+  assert.equal(checkLabel(failed), "FAIL");
+
+  const passed = finishedCheck("rotation_by_guardian", true, "signed by the guardian");
+  assert.equal(passed.status, "pass");
+  assert.equal(checkLabel(passed), "PASS");
+
+  // A caller that forgets the status still must not print SKIP as PASS.
+  assert.equal(checkLabel({ passed: false }), "FAIL");
 });
 
 test("consensus timestamps order exactly and the next one closes a window inclusively", async () => {

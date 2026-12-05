@@ -1,14 +1,21 @@
 // packages/recovery: compromise exercise harness, independent verifier, attestations, HCS.
 import "./server-env.ts";
 
-export { recoveryVerifier, verifyRecovery, pqMatchesChain, type VerifierEndpoints } from "./verify.ts";
+export { recoveryVerifier, verifyRecovery, verifyWithEndpoints, pinnedGuardian, pqMatchesChain, type VerifierEndpoints } from "./verify.ts";
 export {
   ACCEPTED_REJECTION_ERRORS,
+  POST_RECOVERY_CONFIGURATION_HASH,
   addressesEqual,
   anchoredTxIds,
   balanceBeforeTimestamp,
+  checkLabel,
   compareAnchoredTxs,
   decodeVaultRevert,
+  finishedCheck,
+  hederaEvidenceRefs,
+  refusedCallInWindow,
+  rotationByGuardian,
+  skippedCheck,
   sumVaultFlows,
   vaultLogs,
 } from "./boundaries.ts";
