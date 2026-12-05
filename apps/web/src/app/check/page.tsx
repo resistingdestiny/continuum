@@ -1,14 +1,18 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { Panel } from "@/components/panel";
 import {
   PUBLIC_API_ORIGIN,
+  PUBLIC_HOSTS,
+  ensNameOnDocument,
   parseAttestation,
   runBrowserCheck,
+  suggestEnsName,
+  type AgentRow,
   type BrowserCheckResult,
   type CheckStep,
   type StepStatus,
@@ -57,6 +61,9 @@ function CheckPageInner() {
   const params = useSearchParams();
   const id = params.get("id")?.trim() ?? "";
   const [paste, setPaste] = useState("");
+  const [ensName, setEnsName] = useState("");
+  const [ensSource, setEnsSource] = useState<"document" | "api" | "typed" | "empty">("empty");
+  const ensTouched = useRef(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BrowserCheckResult | null>(null);
@@ -66,7 +73,34 @@ function CheckPageInner() {
     [id],
   );
 
-  async function runFrom(raw: unknown, source: { kind: "api"; url: string } | { kind: "paste" }) {
+  /** Prefill the name box. A name the user typed is left alone. */
+  async function prefillEns(raw: unknown): Promise<string> {
+    if (ensTouched.current && ensName.trim()) return ensName;
+    const parsed = parseAttestation(raw);
+    if (!parsed.ok) return ensName;
+    const onDoc = ensNameOnDocument(parsed.att);
+    if (onDoc) {
+      setEnsName(onDoc);
+      setEnsSource("document");
+      return onDoc;
+    }
+    try {
+      const res = await fetch(`${PUBLIC_API_ORIGIN}/api/agents`, { cache: "no-store" });
+      if (!res.ok) return ensName;
+      const rows = (await res.json()) as AgentRow[];
+      const suggested = suggestEnsName(parsed.att, Array.isArray(rows) ? rows : []);
+      if (suggested) {
+        setEnsName(suggested);
+        setEnsSource("api");
+        return suggested;
+      }
+    } catch {
+      // The suggestion is optional. The check still runs with whatever is typed.
+    }
+    return ensName;
+  }
+
+  async function runFrom(raw: unknown, source: { kind: "api"; url: string } | { kind: "paste" }, name: string) {
     setError(null);
     setResult(null);
     const parsed = parseAttestation(raw);
@@ -76,7 +110,7 @@ function CheckPageInner() {
     }
     setRunning(true);
     try {
-      const out = await runBrowserCheck({ att: parsed.att, source });
+      const out = await runBrowserCheck({ att: parsed.att, source, ensName: name });
       setResult(out);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -99,7 +133,8 @@ function CheckPageInner() {
         setError(parsed.reason);
         return;
       }
-      const out = await runBrowserCheck({ att: parsed.att, source: { kind: "api", url: apiUrl } });
+      const name = await prefillEns(raw);
+      const out = await runBrowserCheck({ att: parsed.att, source: { kind: "api", url: apiUrl }, ensName: name });
       setResult(out);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -117,11 +152,15 @@ function CheckPageInner() {
       setResult(null);
       return;
     }
-    void runFrom(raw, { kind: "paste" });
+    void (async () => {
+      const name = await prefillEns(raw);
+      await runFrom(raw, { kind: "paste" }, name);
+    })();
   }
 
   useEffect(() => {
     if (!id) return;
+    ensTouched.current = false;
     void fetchAndCheck();
     // Run once when the id in the URL changes. The button repeats it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -139,14 +178,15 @@ function CheckPageInner() {
         <h1 className="text-3xl font-semibold tracking-tight text-ink">Check an attestation</h1>
         <p className="mt-2 max-w-3xl text-sm text-ink-2">
           This page re-reads the signature, the HCS anchor and the recovery evidence in your browser.
-          It does not ask Continuum to verify anything. The paid Verify button on the attestation page
-          is a different check, and it still calls our API.
+          Continuum's API is used for the document, when you fetch by id, and to suggest an ENS name.
+          Everything else is read from Hedera's mirror node and Sepolia directly. The paid Verify
+          button on the attestation page is a different check, and it still calls our API.
         </p>
       </div>
 
       <Panel
         title="Document"
-        subtitle="Fetched from Continuum's API, or pasted by you. The API is not used for any later step."
+        subtitle="The document comes from Continuum's API when fetched by id, or from JSON you paste. The name below is the only name this check uses."
       >
         <div className="space-y-4">
           <div>
@@ -184,6 +224,33 @@ function CheckPageInner() {
             {!id && (
               <p className="mt-2 text-xs text-ink-3">
                 Open <span className="mono">/check?id=att_...</span> or type an id and press enter.
+              </p>
+            )}
+          </div>
+          <div>
+            <label className="label" htmlFor="ens-name">
+              Agent's ENS name
+            </label>
+            <input
+              id="ens-name"
+              value={ensName}
+              onChange={(e) => {
+                ensTouched.current = true;
+                setEnsName(e.target.value);
+                setEnsSource(e.target.value.trim() ? "typed" : "empty");
+              }}
+              placeholder="atlas.continuum-security.eth"
+              className="mono mt-1 w-full max-w-md rounded-md border border-line bg-wash px-3 py-2 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+            />
+            {ensSource === "api" && (
+              <p className="mt-1 text-xs text-ink-3">filled in from Continuum's API; change it to check another name</p>
+            )}
+            {ensSource === "document" && (
+              <p className="mt-1 text-xs text-ink-3">taken from the attestation document</p>
+            )}
+            {ensSource === "empty" && (
+              <p className="mt-1 text-xs text-ink-3">
+                Leave this empty and the identity check is skipped. The guardian record is read from this name only.
               </p>
             )}
           </div>
@@ -234,10 +301,13 @@ function CheckPageInner() {
             }
           >
             <p className="text-sm text-ink-2">
-              {result.failed > 0
-                ? `${result.failed} failed. A failed attestation is shown as failed. Missing fields are skipped, not passed.`
-                : "No step failed. Skipped steps are listed below with the reason."}
+              {result.verdictNote
+                ? `Verdict: ${result.verdictNote}. ${result.failed} failed, ${result.skipped} skipped. A skipped step is not a pass.`
+                : result.failed > 0
+                  ? `${result.failed} failed. A failed attestation is shown as failed. Missing fields are skipped, not passed.`
+                  : "No step failed. Skipped steps are listed below with the reason."}
             </p>
+            {result.vaultNote && <p className="mt-2 text-xs text-ink-3">{result.vaultNote}</p>}
             {result.attestationId && (
               <p className="mt-2 text-sm">
                 <Link href={`/attestations/${encodeURIComponent(result.attestationId)}`} className="text-accent hover:underline">
@@ -259,7 +329,7 @@ function CheckPageInner() {
                 {result.hosts.map((h) => (
                   <li key={h} className="mono text-sm text-ink-2">
                     {h}
-                    {h === "continuum.benedictaltier.com" ? " (document only)" : ""}
+                    {h === PUBLIC_HOSTS.api ? " (document, when fetched by id, and the suggested ENS name)" : ""}
                   </li>
                 ))}
               </ul>

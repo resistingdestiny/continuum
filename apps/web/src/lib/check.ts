@@ -1,16 +1,18 @@
 /**
- * Browser-side attestation check. Every step runs in the page: Continuum's API is
- * used only to fetch the document (or the user pastes it). The signed digest, the
- * HCS comparison and the recovery checks are the same functions the server uses.
+ * Browser-side attestation check. Continuum's API supplies the document when the
+ * page fetches by id, and may suggest an ENS name. The signed digest, the HCS
+ * comparison and the recovery checks are the same functions the server uses, and
+ * they read Hedera's mirror node and Sepolia directly.
  *
- * This module never reads process.env and never signs or sends a transaction.
+ * The ENS name used for the guardian and identity checks is the one the caller
+ * passes in. This module never reads process.env and never signs or sends a transaction.
  */
 import { isAddress, recoverMessageAddress, type Hex } from "viem";
 import { ENS_KEYS } from "@continuum/shared/ens-records";
 import type { RecoveryAttestation, TxRef } from "@continuum/shared/schemas";
 import { compareAnchoredTxs, txIdOf } from "@continuum/recovery/boundaries";
 import { evidenceDigest } from "@continuum/recovery/digest";
-import { getTopicMessage, type MirrorClient } from "@continuum/recovery/mirror";
+import { getContractResult, getTopicMessage, type MirrorClient } from "@continuum/recovery/mirror";
 import { verifyRecovery, type VerifierEndpoints } from "@continuum/recovery/verify";
 import { resolveEnsLive, recordOf } from "./ens";
 
@@ -50,6 +52,13 @@ export interface BrowserCheckResult {
   skipped: number;
   /** Steps that ran (pass or fail). Skipped steps are not in the denominator. */
   ran: number;
+  /**
+   * Set when the chain checks could not run, so the recorded testResult is the
+   * only verdict. Absent when the chain was re-read.
+   */
+  verdictNote?: string;
+  /** Where the vault address used for chain checks came from. */
+  vaultNote?: string;
 }
 
 export interface HostLog {
@@ -251,7 +260,7 @@ export function planChainChecks(att: RecoveryAttestation, ensName: string | unde
     lack("treasury_reconciliation", "the reconciliation window needs both the rotation and the permitted payment");
   }
   if (!ensName) {
-    lack("identity_continuity", "no ENS name for this agent: the document does not carry one, and the agent list did not match the vault");
+    lack("identity_continuity", "no ENS name was entered, so identity continuity was not checked");
   }
 
   const before = baseUnits(att.treasuryBalanceBefore);
@@ -284,69 +293,144 @@ export function planChainChecks(att: RecoveryAttestation, ensName: string | unde
   };
 }
 
-/** A chain check the verifier ran, rewritten as a browser step. Failed stays failed. */
+export interface RanCheck {
+  name: string;
+  passed: boolean;
+  /** A verifier skip. Never shown as pass, even when passed is true. */
+  status?: "pass" | "fail" | "skip";
+  detail: string;
+}
+
+/**
+ * A chain check the verifier ran, rewritten as a browser step.
+ * A planned skip wins over whatever the verifier returned. A verifier skip is
+ * never a pass.
+ */
 export function chainStep(
   name: string,
   title: string,
-  ran: { passed: boolean; detail: string } | undefined,
+  ran: RanCheck | undefined,
   plannedSkip: string | undefined,
   hosts: string[],
 ): CheckStep {
-  if (plannedSkip && !ran) {
+  if (plannedSkip) {
     return step(name, title, "skipped", plannedSkip, []);
   }
   if (!ran) {
     return step(name, title, "skipped", "the verifier did not return this check", hosts);
   }
+  if (ran.status === "skip") {
+    return step(name, title, "skipped", ran.detail, hosts);
+  }
   return step(name, title, ran.passed ? "pass" : "fail", ran.detail, hosts);
 }
 
-export function summarise(steps: CheckStep[], hosts: string[], attestationId: string): BrowserCheckResult {
+export function summarise(
+  steps: CheckStep[],
+  hosts: string[],
+  attestationId: string,
+  extra?: { verdictNote?: string; vaultNote?: string },
+): BrowserCheckResult {
   const passed = steps.filter((s) => s.status === "pass").length;
   const failed = steps.filter((s) => s.status === "fail").length;
   const skipped = steps.filter((s) => s.status === "skipped").length;
-  return { attestationId, steps, hosts, passed, failed, skipped, ran: passed + failed };
+  return {
+    attestationId,
+    steps,
+    hosts,
+    passed,
+    failed,
+    skipped,
+    ran: passed + failed,
+    verdictNote: extra?.verdictNote,
+    vaultNote: extra?.vaultNote,
+  };
 }
 
-interface AgentRow {
+export interface AgentRow {
   agentId?: string;
   ensName?: string;
   treasuryAddress?: string;
 }
 
-/** Find the protected agent's ENS name. The attestation itself does not carry it. */
-export async function lookupAgentEns(
-  att: RecoveryAttestation,
-  fetchJson: (url: string) => Promise<unknown>,
-  apiOrigin: string,
-  log: HostLog,
-): Promise<{ ensName?: string; note: string; host: string }> {
-  const host = hostOf(apiOrigin);
-  log.note(host);
-  try {
-    const raw = await fetchJson(`${apiOrigin}/api/agents`);
-    const rows = Array.isArray(raw) ? (raw as AgentRow[]) : [];
-    const byVault = att.vault
-      ? rows.find((r) => r.treasuryAddress?.toLowerCase() === att.vault?.toLowerCase())
-      : undefined;
-    const byId = rows.find((r) => r.agentId === att.agentId && r.ensName);
-    const found = byVault?.ensName || byId?.ensName;
-    if (found) return { ensName: found, note: `agent list names ${found}`, host };
-    return { note: "agent list has no ENS name for this vault or agent id", host };
-  } catch (err) {
-    return { note: `agent list could not be read: ${(err as Error).message}`, host };
+/**
+ * Suggest an ENS name from Continuum's agent list. The check itself does not call
+ * this: the page may, and it must say the name was filled in from the API.
+ * Returns undefined when the list has no match.
+ */
+export function suggestEnsName(att: Pick<RecoveryAttestation, "agentId" | "vault">, rows: AgentRow[]): string | undefined {
+  const byVault = att.vault
+    ? rows.find((r) => r.treasuryAddress?.toLowerCase() === att.vault?.toLowerCase() && r.ensName)
+    : undefined;
+  const byId = rows.find((r) => r.agentId === att.agentId && r.ensName);
+  return byVault?.ensName || byId?.ensName;
+}
+
+/** Name carried on the document, if any. Issuer ENS is Continuum's name, not the agent's. */
+export function ensNameOnDocument(att: RecoveryAttestation): string | undefined {
+  const extra = att as RecoveryAttestation & { ensName?: unknown; agentEnsName?: unknown };
+  for (const value of [extra.ensName, extra.agentEnsName]) {
+    if (typeof value === "string" && value.trim().toLowerCase().endsWith(".eth")) return value.trim();
   }
+  return undefined;
+}
+
+/** A name the page may use. Empty or non-ENS input is treated as absent. */
+export function normaliseEnsInput(value: string | undefined): string | undefined {
+  const v = value?.trim();
+  if (!v) return undefined;
+  return v;
+}
+
+export interface VaultResolution {
+  address?: string;
+  /** Shown next to the chain checks. */
+  note: string;
+  /** True when the address came from the rotation transaction, not the document. */
+  fromRotation: boolean;
+}
+
+/**
+ * Vault the chain checks should read. The document's field wins. When it is
+ * absent, the caller may supply the address read from the rotation transaction.
+ */
+export function resolveVault(att: RecoveryAttestation, fromRotation?: string): VaultResolution {
+  if (att.vault && isAddress(att.vault)) {
+    return { address: att.vault, note: `vault ${att.vault} is named on the document`, fromRotation: false };
+  }
+  if (fromRotation && isAddress(fromRotation)) {
+    return {
+      address: fromRotation,
+      note: `vault taken from the rotation transaction: ${fromRotation}`,
+      fromRotation: true,
+    };
+  }
+  return {
+    note: "this attestation has no vault field, and the rotation transaction did not yield one",
+    fromRotation: false,
+  };
+}
+
+/** Contract the rotation transaction was sent to, from a mirror contract result. */
+export function vaultFromContractResult(result: { to?: string | null }): string | undefined {
+  const to = result.to?.trim();
+  return to && isAddress(to) ? to : undefined;
 }
 
 export interface RunCheckOptions {
   att: RecoveryAttestation;
   /** Where the document came from, for the document step's "what it read". */
   source: { kind: "api"; url: string } | { kind: "paste" };
-  apiOrigin?: string;
-  fetchJson?: (url: string) => Promise<unknown>;
+  /**
+   * ENS name the user entered. The only name used for the guardian record and
+   * the identity check. Not looked up from Continuum's API here.
+   */
+  ensName?: string;
   /** Injected so unit tests never touch the network. */
   readEns?: typeof resolveEnsLive;
   readTopic?: typeof getTopicMessage;
+  /** Mirror contract result, used only when the document has no vault. */
+  readContractResult?: typeof getContractResult;
   verify?: typeof verifyRecovery;
   log?: HostLog;
 }
@@ -359,12 +443,6 @@ const ENS_TEXT_KEYS = [
   ENS_KEYS.credentialVersion,
 ] as const;
 
-async function defaultFetchJson(url: string): Promise<unknown> {
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  return res.json();
-}
-
 /**
  * Run every browser check. Network calls go only to the hosts recorded on `log`.
  * A step that cannot run is skipped with the reason. It is never marked passed.
@@ -373,11 +451,11 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   const log = opts.log ?? createHostLog();
   const att = opts.att;
   const steps: CheckStep[] = [];
-  const apiOrigin = opts.apiOrigin ?? PUBLIC_API_ORIGIN;
-  const fetchJson = opts.fetchJson ?? defaultFetchJson;
   const readEns = opts.readEns ?? resolveEnsLive;
   const readTopic = opts.readTopic ?? getTopicMessage;
+  const readContractResult = opts.readContractResult ?? getContractResult;
   const verify = opts.verify ?? verifyRecovery;
+  const ensName = normaliseEnsInput(opts.ensName);
 
   // 1. Document. The API is named here even when the user pasted JSON.
   if (opts.source.kind === "api") {
@@ -387,7 +465,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         "document",
         "Document",
         "pass",
-        `Fetched ${att.attestationId} from Continuum's API at ${opts.source.url}. This is the only step that trusts that server, and only for the document itself.`,
+        `Fetched the document ${att.attestationId} from Continuum's API at ${opts.source.url}. Later steps do not ask that API to verify it.`,
         [hostOf(opts.source.url)],
       ),
     );
@@ -421,7 +499,9 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   const ensHosts = [PUBLIC_HOSTS.sepoliaRpc];
   log.note(PUBLIC_HOSTS.sepoliaRpc);
   try {
-    if (!att.signature) throw new Error("the document has no signature");
+    if (!att.signature) {
+      steps.push(step("signer", "Who signed it", "fail", "The document has no signature, so the signer was not recovered.", ensHosts));
+    } else {
     const ens = await readEns(CONTINUUM_ENS, { textKeys: ENS_TEXT_KEYS });
     ensSigner = recordOf(ens, ENS_KEYS.attestationSigner);
     const topicRecord = recordOf(ens, ENS_KEYS.attestationTopic);
@@ -459,6 +539,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     }
     if (!ensTopicId && topic.reason) {
       steps.push(step("ens_topic", "ENS topic record", "fail", topic.reason, ensHosts));
+    }
     }
   } catch (err) {
     steps.push(
@@ -549,31 +630,61 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     }
   }
 
-  // 4. Chain evidence. The recovery verifier, with public URLs and the guardian from ENS.
-  const agent = await lookupAgentEns(att, fetchJson, apiOrigin, log);
-  const plan = planChainChecks(att, agent.ensName);
+  // 4. Chain evidence. The recovery verifier, with public URLs.
+  // The ENS name is only the one the caller passed. The vault is the document's,
+  // or the contract the rotation transaction was sent to.
+  let fromRotation: string | undefined;
+  let rotationReadFailed = false;
+  if (!att.vault) {
+    const rotation = att.replacementTransaction ?? att.revocationTransaction;
+    if (rotation) {
+      log.note(PUBLIC_HOSTS.mirror);
+      try {
+        const res = await readContractResult(txIdOf(rotation), { mirror });
+        fromRotation = vaultFromContractResult(res);
+        if (!fromRotation) rotationReadFailed = true;
+      } catch {
+        rotationReadFailed = true;
+      }
+    } else {
+      rotationReadFailed = true;
+    }
+  }
+  const vault = resolveVault(att, fromRotation);
+  const attForChain = vault.address ? { ...att, vault: vault.address as RecoveryAttestation["vault"] } : att;
+  const plan = planChainChecks(attForChain, ensName);
   const chainHosts = [PUBLIC_HOSTS.mirror, PUBLIC_HOSTS.hederaRpc, PUBLIC_HOSTS.sepoliaRpc];
+  const verdictNote = !vault.address
+    ? "from the document only, not re-checked"
+    : undefined;
 
   if (!plan.input) {
     for (const skip of plan.skipped) {
-      steps.push(step(skip.name, chainTitle(skip.name), "skipped", skip.reason, []));
+      const reason = vault.fromRotation && skip.reason.includes("no vault")
+        ? vault.note
+        : rotationReadFailed && skip.reason.includes("no vault")
+          ? `${skip.reason} The rotation transaction was read on ${PUBLIC_HOSTS.mirror} and did not yield a vault. Verdict: from the document only, not re-checked.`
+          : skip.reason;
+      steps.push(step(skip.name, chainTitle(skip.name), "skipped", reason, rotationReadFailed ? [PUBLIC_HOSTS.mirror] : []));
     }
   } else {
     log.note(PUBLIC_HOSTS.hederaRpc);
     let guardian = "";
-    let guardianNote = "no guardian record";
-    if (agent.ensName) {
+    let guardianNote = ensName
+      ? `no ${ENS_KEYS.guardian} record on ${ensName}`
+      : "no ENS name entered, so no guardian record was read";
+    if (ensName) {
       try {
-        const agentEns = await readEns(agent.ensName, { textKeys: [ENS_KEYS.guardian] });
+        const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian] });
         const g = recordOf(agentEns, ENS_KEYS.guardian);
         if (g && isAddress(g)) {
           guardian = g;
-          guardianNote = `${ENS_KEYS.guardian} on ${agent.ensName} is ${g}`;
+          guardianNote = `${ENS_KEYS.guardian} on ${ensName} is ${g}`;
         } else {
-          guardianNote = `${ENS_KEYS.guardian} on ${agent.ensName} is ${g ?? "unset"}`;
+          guardianNote = `${ENS_KEYS.guardian} on ${ensName} is ${g ?? "unset"}`;
         }
       } catch (err) {
-        guardianNote = `could not read ${ENS_KEYS.guardian} on ${agent.ensName}: ${(err as Error).message}`;
+        guardianNote = `could not read ${ENS_KEYS.guardian} on ${ensName}: ${(err as Error).message}`;
       }
     }
     const endpoints: VerifierEndpoints = {
@@ -582,7 +693,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
       mirror,
       guardianAddress: guardian,
     };
-    let ran: { name: string; passed: boolean; detail: string }[] = [];
+    let ran: RanCheck[] = [];
     let verifyError: string | undefined;
     try {
       const result = await verify(plan.input, endpoints);
@@ -614,11 +725,14 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         continue;
       }
       const rendered = chainStep(name, chainTitle(name), found, planned, chainHosts);
-      if (name === "rotation_by_guardian" && rendered.status !== "skipped") {
-        rendered.read = `${guardianNote}, read via ${PUBLIC_HOSTS.sepoliaRpc}. ${rendered.read}`;
+      if (name === "rotation_by_guardian") {
+        rendered.read = `${guardianNote}. ${rendered.read}`;
       }
-      if (name === "identity_continuity" && agent.ensName && rendered.status !== "skipped") {
-        rendered.read = `${agent.note}. ${rendered.read}`;
+      if (name === "identity_continuity" && ensName && rendered.status !== "skipped") {
+        rendered.read = `ENS name entered: ${ensName}. ${rendered.read}`;
+      }
+      if (vault.fromRotation && rendered.status !== "skipped") {
+        rendered.read = `${vault.note}. ${rendered.read}`;
       }
       steps.push(rendered);
     }
@@ -635,7 +749,10 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     }
   }
 
-  return summarise(steps, log.hosts, att.attestationId);
+  return summarise(steps, log.hosts, att.attestationId, {
+    verdictNote,
+    vaultNote: vault.note,
+  });
 }
 
 function chainTitle(name: string): string {
