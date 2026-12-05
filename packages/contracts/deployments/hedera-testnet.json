@@ -12,5 +12,10 @@
       "0xa1e4178340ef854bb3d127bcdba57a41dfcdf8df"
     ]
   },
-  "abiHash": "0x10ae3e03cd967f806e90c10fcc190dbcb5897056a31ebfbd86ed94077bfc726b"
+  "abiHash": "0x10ae3e03cd967f806e90c10fcc190dbcb5897056a31ebfbd86ed94077bfc726b",
+  "status": "retired",
+  "retiredAt": "2026-12-05T19:31:00Z",
+  "retiredNote": "funds swept to vault v2 0xb0506ef4a755e37dbe77951530b8e633fb9de5f7",
+  "sweepTx": "https://hashscan.io/testnet/transaction/0x837f0567a5946494b873da7139eba0e7ab2228c87dcf9e369dc3311beb72e819",
+  "freezeTx": "https://hashscan.io/testnet/transaction/0xe0d79992b3a29e7c75c0c02c03b022e4209d50f6c7ef161014c19f4905451d5a"
 }

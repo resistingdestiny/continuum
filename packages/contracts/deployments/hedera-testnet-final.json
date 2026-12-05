@@ -1,0 +1,42 @@
+{
+  "network": "hedera-testnet",
+  "status": "ready",
+  "vault": "0xb0506ef4a755e37dbe77951530b8e633fb9de5f7",
+  "deployedAt": "2026-12-05T19:29:03.161Z",
+  "deployTx": "0x281601518fd113c1dfb9a6e94dedd1a8b4afa689abd59e4bf3b3cb334971a45b",
+  "constructorArgs": {
+    "recoveryAuthority": "0xCebb8CdDbBcc40298857DCf5f4dd24619eDc09b0",
+    "guardian": "0x17db64b032fC5371bb09ef5B1b76eE288f9B0CCB",
+    "executor": "0xF21c04E95b472F812A14AEf687c151b5a0B47545",
+    "perTxLimit": "200000000",
+    "dailyLimit": "1000000000",
+    "allowedRecipients": [
+      "0xa1e4178340ef854bb3d127bcdba57a41dfcdf8df"
+    ],
+    "routers": [
+      "0x0000000000000000000000000000000000004b40"
+    ],
+    "tokens": [
+      "0x0000000000000000000000000000000000003aD2",
+      "0x0000000000000000000000000000000000068cDa"
+    ],
+    "tokenLimits": [
+      "0",
+      "500000"
+    ]
+  },
+  "urls": {
+    "contract": "https://hashscan.io/testnet/contract/0xb0506ef4a755e37dbe77951530b8e633fb9de5f7",
+    "deploy": "https://hashscan.io/testnet/transaction/0x281601518fd113c1dfb9a6e94dedd1a8b4afa689abd59e4bf3b3cb334971a45b"
+  },
+  "fundTx": "0x9c794c64f8cc3546fd0d920d792a9d7574f11ef9b7e4aca577b5c61ee170ddd3",
+  "executorTopUpTx": "0x7886fa716b8a1b45ef86760d76f96fe9279d21aee04fc6babc1228d4abe3084a",
+  "associateTx": "0x28216f995c614935fec2b1e1c250eeb2035517aac916f6f3572ab53cdaf8c70a",
+  "sourceCommit": "b350da4a21e380829dae8e583e560b101212a559",
+  "sourceDirty": false,
+  "runtimeBytecodeHash": "0x22164dfba3a34277be97095a4def8ce2bd41bb1d38b97d9811cfefa4b6782052",
+  "tokenDailyLimits": {
+    "0x0000000000000000000000000000000000068cDa": "500000"
+  },
+  "fundedTinybars": "1000000000"
+}

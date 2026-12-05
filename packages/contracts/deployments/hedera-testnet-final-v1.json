@@ -30,5 +30,12 @@
   "urls": {
     "contract": "https://hashscan.io/testnet/contract/0xaa371836a5af0f049e32be72ddeb81a865610b4a",
     "deploy": "https://hashscan.io/testnet/transaction/0xe2f2a3dfc1f21acede3c660eb691e019f7cab396cdf5ff8e92a0d17a5b0added"
-  }
+  },
+  "status": "retired",
+  "retiredAt": "2026-12-05T19:31:00Z",
+  "retiredNote": "funds swept to vault v2 0xb0506ef4a755e37dbe77951530b8e633fb9de5f7",
+  "sweepTx": "https://hashscan.io/testnet/transaction/0x40e5a018843516414daa2e6bcc17d9810b433260ba616e9d634b3b00541e5517",
+  "frozen": false,
+  "frozenNote": "left unfrozen and empty: old attestations read its executor, and the old-key demo's refusal on it stays NotExecutor",
+  "usdcLeftBehind": "0.028070"
 }
