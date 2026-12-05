@@ -42,6 +42,6 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
     label: "Who can always take back control",
     hotKey: "nobody but whoever holds the key",
     behind:
-      "the owner's recovery key, kept off Continuum's machines. Continuum's guardian can freeze and replace the key but cannot move funds.",
+      "the owner's recovery key, separate from every key Continuum holds. Continuum's guardian can freeze and replace the key but cannot move funds.",
   },
 ];

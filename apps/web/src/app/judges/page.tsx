@@ -23,7 +23,6 @@ const PROOF = {
   atlasEnsScan: "https://sepolia.etherscan.io/enslookup-search?search=atlas.continuum-security.eth",
   parentRolesTx: "https://sepolia.etherscan.io/tx/0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d",
   subregistryTx: "https://sepolia.etherscan.io/tx/0x76fffc82a423e957b4d1908faf8337718e46765717151bb07626110d11a0bdad",
-  sourcifyFinal: "https://sourcify.dev/#/lookup/0xaa371836a5af0f049e32be72ddeb81a865610b4a",
   exampleSwap: "https://hashscan.io/testnet/transaction/0x9e1674f634184b656e8685fc00862bd2fc556f742e56aff8fae166ac94c04f82",
   defiReadme: "https://github.com/resistingdestiny/continuum/blob/main/packages/defi/README.md",
 } as const;
@@ -86,6 +85,9 @@ export default function JudgesPage() {
 
   const vaultLinks = vaultAddress
     ? [{ href: `https://hashscan.io/testnet/contract/${vaultAddress}`, label: "vault on HashScan" }]
+    : [];
+  const sourcifyLinks = vaultAddress
+    ? [{ href: `https://sourcify.dev/#/lookup/${vaultAddress}`, label: "vault source on Sourcify" }]
     : [];
 
   return (
@@ -219,7 +221,7 @@ export default function JudgesPage() {
               )}
             </li>
             <li>
-              <p>Continuum's operator may edit only the execution records. It cannot redirect the treasury. The parent dropped its power to re-point the Atlas subname.</p>
+              <p>Continuum's operator may edit only the execution records. It cannot redirect the treasury. The parent gave up its power to re-point the Atlas subname, for as long as both names are renewed.</p>
               <Proofs
                 links={[
                   { href: PROOF.parentRolesTx, label: "parent roles dropped" },
@@ -259,11 +261,11 @@ export default function JudgesPage() {
               )}
             </li>
             <li>
-              <p>The published final vault source matches on Sourcify. A new vault tonight will not match until it is verified, so also open the live address.</p>
-              <Proofs links={[{ href: PROOF.sourcifyFinal, label: "Sourcify match for the published final vault" }, ...vaultLinks]} />
+              <p>The vault's source is verified on Sourcify, so the code on chain can be read line by line.</p>
+              <Proofs links={[...sourcifyLinks, ...vaultLinks]} />
             </li>
             <li>
-              <p>Bonus checks that are met: live quotes, an allowlist, a Chainlink staleness check, an HCS audit line, an x402 data purchase, and ERC-8004 identity.</p>
+              <p>Bonus checks that are met: live quotes, an allowlist, the Chainlink HBAR/USD price with its age flagged to the model, an HCS audit line, an x402 data purchase, and ERC-8004 identity.</p>
               <Proofs
                 links={[
                   { href: PROOF.hcsTopic, label: "HCS topic" },
