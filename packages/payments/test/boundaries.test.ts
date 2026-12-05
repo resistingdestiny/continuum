@@ -626,3 +626,57 @@ test("network fees: relayed EVM calls are charged to the signer, x402 transfers 
   assert.equal(feePaidBy(x402, "0.0.5001"), 0n, "a buyer whose fee the facilitator covered paid no fee");
   assert.equal(feePaidBy(x402, "0.0.6002"), 0n);
 });
+
+async function paidPayment(): Promise<{ gate: X402PaymentGate; txId: string }> {
+  const txId = freshTxId();
+  const fac = scriptedFacilitator();
+  fac.settleImpl = async () => ({ success: true, transaction: txId, network: "hedera:testnet", payer: PAYER });
+  const gate = gateWith(fac, async () => mirrorTx("SUCCESS"));
+  const out = await gate.settle("security_assessment", headerFor(txId), RESOURCE);
+  assert.equal(out.kind, "paid", "setup: the payment fulfils");
+  assert.equal(store.get<{ fulfilled?: boolean }>("payment", txId)?.fulfilled, true, "setup: claimed");
+  return { gate, txId };
+}
+
+test("releaseFulfillment frees a fulfilled payment and appends a note", async () => {
+  const { gate, txId } = await paidPayment();
+  const before = store.get<{ memo?: string }>("payment", txId);
+  assert.equal(gate.releaseFulfillment(txId, "route deadline answered first"), true);
+  const rec = store.get<{ fulfilled?: boolean; memo?: string; settlementStatus?: string }>("payment", txId);
+  assert.equal(rec?.fulfilled, false);
+  assert.equal(rec?.settlementStatus, "settled", "release never unsettles the payment");
+  assert.ok(rec?.memo?.includes("fulfilment released: route deadline answered first"));
+  assert.ok(rec?.memo?.includes(before?.memo ?? ""), "the earlier memo is kept");
+});
+
+test("releaseFulfillment refuses an unknown payment id", async () => {
+  const { gate } = await paidPayment();
+  assert.equal(gate.releaseFulfillment(`${PAYER}@42.000000000`, "nope"), false);
+});
+
+test("releaseFulfillment refuses a payment that is not currently fulfilled", async () => {
+  const { gate, txId } = await paidPayment();
+  assert.equal(gate.releaseFulfillment(txId, "first release"), true);
+  assert.equal(gate.releaseFulfillment(txId, "second release"), false, "already released");
+  const rec = store.get<{ memo?: string }>("payment", txId);
+  assert.equal(rec?.memo?.split("fulfilment released:").length, 2, "the note was appended once");
+});
+
+test("a released payment fulfils once more, and only once, under parallel claims", async () => {
+  const { gate, txId } = await paidPayment();
+  assert.equal(gate.releaseFulfillment(txId, "route deadline answered first"), true);
+
+  const [a, b] = await Promise.all([
+    gate.settle("security_assessment", headerFor(txId), RESOURCE),
+    gate.settle("security_assessment", headerFor(txId), RESOURCE),
+  ]);
+  const paid = [a, b].filter((o) => o.kind === "paid").length;
+  assert.equal(paid, 1, "exactly one parallel claim wins");
+  assert.equal(store.get<{ fulfilled?: boolean }>("payment", txId)?.fulfilled, true);
+
+  const after = await gate.settle("security_assessment", headerFor(txId), RESOURCE);
+  assert.equal(after.kind, "reject", "fulfilled again means used up");
+  if (after.kind !== "reject") return;
+  assert.equal(after.status, 402);
+  assert.ok(after.headers["PAYMENT-REQUIRED"], "used-up payment gets a fresh challenge");
+});
