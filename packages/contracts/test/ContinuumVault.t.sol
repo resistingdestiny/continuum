@@ -245,6 +245,70 @@ contract ContinuumVaultTest is Test {
         assertEq(vault.spentToday(), PER_TX);
     }
 
+    function test_SpentTodayViewIsDayAware() public {
+        _payAs(executor, payee, PER_TX);
+        assertEq(vault.spentToday(), PER_TX);
+        // day rolls over with no further writes: the view must report 0, not stale spend
+        vm.warp(block.timestamp + 1 days + 1);
+        assertEq(vault.spentToday(), 0);
+    }
+
+    // ---------- freeze attribution ----------
+
+    function test_GuardianRotateCannotLiftRecoveryFreeze() public {
+        vm.prank(recovery);
+        vault.freeze("owner incident");
+        assertTrue(vault.frozenByRecovery());
+
+        vm.prank(guardian);
+        vault.rotateExecutor(replacement, "rotate during recovery freeze");
+        assertTrue(vault.frozen(), "guardian rotation must not lift a recovery freeze");
+        assertTrue(vault.frozenByRecovery());
+        assertEq(vault.executor(), replacement, "rotation itself still happens");
+
+        // replacement cannot pay while still frozen
+        vm.prank(replacement);
+        vm.expectRevert(IContinuumVault.VaultFrozen.selector);
+        vault.pay(payable(payee), 1, "x");
+    }
+
+    function test_GuardianFreezeDoesNotDowngradeRecoveryFreeze() public {
+        vm.prank(recovery);
+        vault.freeze("owner incident");
+        vm.prank(guardian);
+        vault.freeze("guardian adds freeze");
+        assertTrue(vault.frozenByRecovery(), "guardian freeze must not clear recovery attribution");
+    }
+
+    function test_GuardianRotateLiftsGuardianFreeze() public {
+        vm.prank(guardian);
+        vault.freeze("guardian incident");
+        assertFalse(vault.frozenByRecovery());
+        vm.prank(guardian);
+        vault.rotateExecutor(replacement, "rotate");
+        assertFalse(vault.frozen());
+        assertFalse(vault.frozenByRecovery());
+    }
+
+    function test_RecoveryRotateLiftsRecoveryFreeze() public {
+        vm.prank(recovery);
+        vault.freeze("owner incident");
+        vm.prank(recovery);
+        vault.rotateExecutor(replacement, "owner rotate");
+        assertFalse(vault.frozen());
+        assertFalse(vault.frozenByRecovery());
+    }
+
+    function test_RecoveryUnfreezeClearsAttribution() public {
+        vm.prank(recovery);
+        vault.freeze("owner incident");
+        assertTrue(vault.frozenByRecovery());
+        vm.prank(recovery);
+        vault.unfreeze();
+        assertFalse(vault.frozen());
+        assertFalse(vault.frozenByRecovery());
+    }
+
     // ---------- fuzz ----------
 
     function testFuzz_LimitEnforcement(uint256 amount, uint256 perTx, uint256 daily) public {

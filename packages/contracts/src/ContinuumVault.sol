@@ -7,17 +7,33 @@ import {IContinuumVault} from "./IContinuumVault.sol";
 /// @title ContinuumVault
 /// @notice See IContinuumVault. Three separated authorities (recovery, guardian, executor).
 /// Amounts are tinybars. No upgradeability, no proxies.
+///
+/// @dev Guardian-compromise bound: a compromised guardian can rotate the executor to an
+/// attacker-controlled key, but that executor can still only move funds to allowlisted
+/// recipients, at most perTxLimit per payment and dailyLimit per UTC day window. The
+/// recovery authority (cold key) can freeze, rotate back to a fresh executor, and sweep
+/// the treasury at any time, bounding the damage of a guardian compromise to one day of
+/// allowlisted payments.
+///
+/// @dev Known limitation: the daily window is a fixed UTC day (block.timestamp / 1 days),
+/// not a rolling 24h window. Up to 2x dailyLimit can leave the vault across a midnight
+/// boundary (dailyLimit just before, dailyLimit just after). This is deliberate: the
+/// fixed window is simple, cheap, and easy to audit.
 contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     address public executor;
     address public guardian;
     address public recoveryAuthority;
     uint64 public credentialVersion;
     bool public frozen;
+    /// @notice true when the current freeze was set by the recovery authority. A guardian
+    /// cannot lift a recovery-authority freeze (including via rotateExecutor); the
+    /// recovery authority can lift any freeze.
+    bool public frozenByRecovery;
     uint256 public perTxLimit;
     uint256 public dailyLimit;
 
-    uint256 public spentToday;
-    uint256 private _spentDay; // UTC day index (block.timestamp / 1 days) spentToday refers to
+    uint256 private _spentToday;
+    uint256 private _spentDay; // UTC day index (block.timestamp / 1 days) _spentToday refers to
 
     mapping(address => bool) public isAllowedRecipient;
     address[] private _allowedRecipients;
@@ -66,6 +82,12 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         return _revoked[account];
     }
 
+    /// @notice amount spent in the current UTC day window. Day-aware: returns 0 once the
+    /// UTC day has rolled over, even before the next payment touches the accounting.
+    function spentToday() public view returns (uint256) {
+        return block.timestamp / 1 days == _spentDay ? _spentToday : 0;
+    }
+
     function allowedRecipients() external view returns (address[] memory) {
         return _allowedRecipients;
     }
@@ -87,6 +109,9 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
 
     function freeze(string calldata reason) external onlyGuardianOrRecovery {
         frozen = true;
+        // A recovery-authority freeze sticks: a later guardian freeze must not
+        // downgrade it to a guardian freeze the guardian could lift by rotating.
+        if (msg.sender == recoveryAuthority) frozenByRecovery = true;
         emit Frozen(msg.sender, reason);
     }
 
@@ -115,7 +140,14 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         }
         executor = replacement;
         credentialVersion++;
-        frozen = false;
+        // A guardian rotation lifts only a guardian freeze; a recovery-authority
+        // freeze can be lifted by the recovery authority alone.
+        if (msg.sender == recoveryAuthority) {
+            frozen = false;
+            frozenByRecovery = false;
+        } else if (!frozenByRecovery) {
+            frozen = false;
+        }
         emit ExecutorRotated(prev, replacement, credentialVersion, msg.sender, reason);
     }
 
@@ -123,6 +155,7 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
 
     function unfreeze() external onlyRecovery {
         frozen = false;
+        frozenByRecovery = false;
         emit Unfrozen(msg.sender);
     }
 
@@ -176,10 +209,10 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     function _consumeLimits(uint256 amount) internal virtual {
         if (amount > perTxLimit) revert PerTxLimitExceeded(amount, perTxLimit);
         uint256 day = block.timestamp / 1 days;
-        uint256 spent = day == _spentDay ? spentToday : 0;
+        uint256 spent = day == _spentDay ? _spentToday : 0;
         if (spent + amount > dailyLimit) revert DailyLimitExceeded(spent + amount, dailyLimit);
         _spentDay = day;
-        spentToday = spent + amount;
+        _spentToday = spent + amount;
     }
 
     function _sendValue(address payable to, uint256 amount) internal virtual {

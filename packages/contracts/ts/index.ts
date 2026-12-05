@@ -51,6 +51,7 @@ export const vaultAbi = [
   { type: "function", name: "recoveryAuthority", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
   { type: "function", name: "credentialVersion", stateMutability: "view", inputs: [], outputs: [{ type: "uint64" }] },
   { type: "function", name: "frozen", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
+  { type: "function", name: "frozenByRecovery", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
   { type: "function", name: "perTxLimit", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
   { type: "function", name: "dailyLimit", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
   { type: "function", name: "spentToday", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
