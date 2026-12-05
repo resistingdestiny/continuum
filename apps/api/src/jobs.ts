@@ -78,6 +78,17 @@ export function failOpenJob(jobId: string, error: string): boolean {
   return true;
 }
 
+/** Test-only: swap the job runner so HTTP tests never start real on-chain work. */
+let runner: (jobId: string) => Promise<void> = runJob;
+export function setJobRunnerForTests(fn?: (jobId: string) => Promise<void>): void {
+  runner = fn ?? runJob;
+}
+
+/** Fire-and-forget start used by the routes. */
+export function startJob(jobId: string): void {
+  void runner(jobId);
+}
+
 export async function runJob(jobId: string): Promise<void> {
   const emit = emitter(jobId);
   store.update<Job>("job", jobId, (j) => ({ ...j, status: "running", updatedAt: nowIso() }));

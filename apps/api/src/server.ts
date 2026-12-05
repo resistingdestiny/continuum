@@ -6,8 +6,9 @@ import express from "express";
 import cors from "cors";
 import { env, store, newId, nowIso, assertNoOwnerKeys, type Job, type TimelineEvent, type ServiceManifest } from "@continuum/shared";
 import { paymentGate } from "./gate.ts";
+import { getGate } from "@continuum/payments";
 import { buildManifest } from "./manifest.ts";
-import { failInterruptedJobs, runJob, sanitize } from "./jobs.ts";
+import { failInterruptedJobs, sanitize, startJob } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
 import { corsFor, tryOldKey } from "./old-key.ts";
 import { exercisePrecheck, exerciseRouteDeadline, releaseExerciseReservation } from "./exercise-precheck.ts";
@@ -121,18 +122,26 @@ app.post("/api/assessments", paymentGate("security_assessment", (req) => {
   const t = assessmentTarget(req.body);
   if (typeof t === "string") return res.status(400).json({ error: t });
   const job = createJob("security_assessment", t.agentId, res.locals.paymentId, t.target);
-  void runJob(job.jobId);
+  startJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
 
 app.post("/api/recovery-exercises", exerciseRouteDeadline(), exercisePrecheck, paymentGate("recovery_exercise"), (req, res) => {
-  // The route deadline already answered: no job, whatever the gate settled.
-  if (res.headersSent || res.locals.exerciseDeadlineFired) return;
+  // The route deadline already answered: no job, whatever the gate settled. The
+  // payment must not be consumed either; release its fulfilment claim for a retry.
+  if (res.headersSent || res.locals.exerciseDeadlineFired) {
+    const paid = res.locals.payment as { paymentId?: string } | undefined;
+    if (paid?.paymentId) {
+      getGate().releaseFulfillment(paid.paymentId, "route answered before fulfilment");
+      console.warn(`[api] settled payment ${paid.paymentId} ended with no job; fulfilment released`);
+    }
+    return;
+  }
   const agentId = String(req.body?.agentId ?? "");
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
   // The job is queued now; the exercise lock covers the run. Drop the precheck hold.
   releaseExerciseReservation(agentId, res.locals.exerciseHold as string);
-  void runJob(job.jobId);
+  startJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
 

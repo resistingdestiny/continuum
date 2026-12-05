@@ -63,22 +63,27 @@ const ROUTE_DEADLINE_MS = Number(env.opt("EXERCISE_ROUTE_DEADLINE_MS") ?? 5 * 60
 
 /**
  * One overall deadline for the precheck plus payment gate. Past it the caller gets
- * a 503 instead of waiting on a stuck read or facilitator. The 503 ends the
- * response, so the precheck hold is released with it; the late gate answer that
- * follows finds headers already sent and changes nothing the caller sees.
+ * a 503 instead of waiting on a stuck read or facilitator. The 503 does NOT end
+ * the precheck hold: a settlement may still be in flight, and the hold is released
+ * only when the gate finishes (or the 10 minute backstop lapses).
  */
 export function exerciseRouteDeadline(ms = ROUTE_DEADLINE_MS): RequestHandler {
   return (_req, res, next) => {
     const timer = setTimeout(() => {
-      if (res.locals) res.locals.exerciseDeadlineFired = true;
+      if (res.locals) {
+        res.locals.exerciseDeadlineFired = true;
+        // A payment may still be settling: the hold stays until the gate finishes.
+        res.locals.exerciseHoldKeep = true;
+      }
       if (!res.headersSent) {
         res
           .status(503)
-          .json({ error: "the payment could not be settled in time; check the ledger before retrying" });
+          .json({ error: "the payment could not be settled in time; retry with the same PAYMENT-SIGNATURE header" });
       }
     }, ms);
     timer.unref?.();
     res.once("finish", () => clearTimeout(timer));
+    res.once("close", () => clearTimeout(timer));
     next();
   };
 }
@@ -113,8 +118,16 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
     return res.status(409).json({ error: "an exercise is already running for this agent" });
   }
   // The route releases with this token once the job exists.
-  if (res.locals) res.locals.exerciseHold = token;
-  const release = () => releaseExerciseReservation(agentId, token);
+  if (res.locals) {
+    res.locals.exerciseHold = token;
+    res.locals.exerciseHoldAgent = agentId;
+  }
+  const release = () => {
+    // The route deadline keeps the hold: a settlement may still be in flight and
+    // the gate releases when it finishes (the 10 minute backstop covers a hang).
+    if (res.locals?.exerciseHoldKeep) return;
+    releaseExerciseReservation(agentId, token);
+  };
   // Node emits "finish" only when the response reaches a live socket, so a client that
   // drops first would leave the hold behind. Release on res.end itself instead: the gate
   // still ends the response (402, refusal, or 202 after the job) after a disconnect.
@@ -127,9 +140,18 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
   }
   res.once("finish", release);
   void assertExerciseReady(agent.treasuryAddress, agent.executionAccount).then(
-    () => next(),
+    () => {
+      // The route deadline already answered while the chain read was in flight.
+      if (res.headersSent || res.locals?.exerciseDeadlineFired) {
+        releaseExerciseReservation(agentId, token);
+        return;
+      }
+      next();
+    },
     (e: unknown) => {
-      release();
+      // The gate never started, so no settlement can be in flight: drop the hold
+      // directly (the deadline's keep flag only protects an in-flight settle).
+      releaseExerciseReservation(agentId, token);
       const message = e instanceof Error ? e.message : String(e);
       // Fixed texts only: a raw RPC error carries the RPC URL and the request body.
       let status = 503;

@@ -3,7 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "tsx watch src/server.ts", "start": "tsx src/server.ts", "typecheck": "tsc -p tsconfig.json", "test": "tsx --test --test-concurrency=1 test/*.test.ts" },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts"
+  },
   "dependencies": {
     "@continuum/shared": "workspace:*",
     "@continuum/contracts": "workspace:*",
@@ -14,7 +19,12 @@
     "@continuum/customer-agent": "workspace:*",
     "@continuum/defi": "workspace:*",
     "express": "^4.21.2",
-    "cors": "^2.8.5"
+    "cors": "^2.8.5",
+    "@hiero-ledger/sdk": "2.90.1",
+    "@x402/core": "^2.33.0"
   },
-  "devDependencies": { "@types/express": "^4.17.21", "@types/cors": "^2.8.17" }
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/cors": "^2.8.17"
+  }
 }

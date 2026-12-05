@@ -205,6 +205,19 @@ export class X402PaymentGate {
   }
 
   /**
+   * Undo a fulfilment claim when the settled request never produced its fulfilment
+   * (for example the route's overall deadline answered first). The payment stays
+   * settled, so a retry with the same header fulfils through the normal path.
+   */
+  releaseFulfillment(paymentId: string, note: string): boolean {
+    const rec = store.get<StoredPayment>("payment", paymentId);
+    if (!rec?.fulfilled) return false;
+    const memo = [rec.memo, `fulfilment released: ${note}`].filter(Boolean).join("; ");
+    store.put("payment", paymentId, { ...rec, fulfilled: false, memo });
+    return true;
+  }
+
+  /**
    * Hand out a paid outcome at most once per payment. The check and the write happen in one
    * synchronous step on the stored record, so two requests that both awaited a confirmation
    * cannot both fulfil.
@@ -496,6 +509,11 @@ let singleton: X402PaymentGate | undefined;
 export function getGate(): X402PaymentGate {
   singleton ??= new X402PaymentGate();
   return singleton;
+}
+
+/** Test-only: replace the process-wide gate with an injected one. */
+export function setGateForTests(gate: X402PaymentGate | undefined): void {
+  singleton = gate;
 }
 
 /** Convenience for the API: current prices in tinybars. */

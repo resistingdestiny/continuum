@@ -10,12 +10,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
+const dbDir = mkdtempSync(join(tmpdir(), "continuum-abort-"));
 process.env.CONTINUUM_API_NO_LISTEN = "1";
-process.env.CONTINUUM_DB = `/tmp/continuum-api-abort-${process.pid}.db`;
+process.env.CONTINUUM_DB = join(dbDir, "test.db");
 process.env.CONTINUUM_ACCOUNT_ID = "0.0.1234"; // dummy id; the challenge path never signs
+process.env.X402_FACILITATOR = "remote"; // never the key-loading local mode
+test.after(() => rmSync(dbDir, { recursive: true, force: true }));
 
 /** Stub facilitator: answers GET /supported the way the gate expects, nothing else. */
 function startStubFacilitator(): Promise<{ server: Server; url: string }> {
