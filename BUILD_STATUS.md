@@ -17,7 +17,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | DeFi execution | Kimi 7 | done: final vault 0x8eea840badea6049e5161079515c22669c5356a9 live, swaps both directions + HCS audit confirmed, runTreasuryCycle exported for the recovery flow, 23 forge tests green | none | ws/defi |
 | Independent QA | Kimi 8 | done: findings fixed on main with tests | | ws/review |
 | PQ identity statements (optional) | Kimi 9 | done 10:00Z: ML-DSA-65 statements + verify + tests; hashes published to HCS topic 0.0.11743343 seq 2 | | ws/pq |
-| Web replay | web-replay | on branch: a failed job stops only the cut-off step, other warnings use the row title, dumped lines are trimmed, skipped checks stay grey, legacy outcome and statement come from the data | none | ws/web-replay |
+| Web replay | web-replay | on branch: a cut-off step stays stopped when a later sync follows the failure, verify uses the shared result type, check details keep the first line | none | ws/web-replay |
 
 ## Integration checklist (definition of done)
 
