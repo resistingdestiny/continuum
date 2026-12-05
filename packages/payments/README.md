@@ -10,19 +10,30 @@ external inputs.
   requirements (price from `PRICE_*` env, asset HBAR `0.0.0`, payTo =
   `CONTINUUM_ACCOUNT_ID`), answers 402, verifies and settles through the
   facilitator, confirms on the mirror node, and only then lets the API fulfil.
-  The Hedera transaction id is the payment id; `store.insertOnce` rejects replays.
+  The Hedera transaction id is the payment id. `store.insertOnce` runs only after
+  the facilitator has verified the payload, so a garbage payload or a
+  facilitator transport error never burns a tx id. A settle the mirror node
+  has not confirmed yet stays pending: a background poller keeps checking, and
+  the client retries with the same header. A payment that already fulfilled a
+  request gets a fresh 402 challenge, never a second fulfilment. The
+  requirement match includes the request URL, so a header is bound to one route.
 - `facilitator.ts` — `X402_FACILITATOR=remote` (default; Blocky402 testnet,
   `X402_FACILITATOR_URL`) or `local` (in-process, our own account pays the
   network fee). Facilitator calls are wrapped in a timeout.
 - `payer.ts` — `createPaidFetch({ accountId, privateKey, maxPerRequest })`:
   fetch that answers 402 challenges by signing a Hedera transfer. The spend cap
-  is enforced locally before anything is signed.
+  is enforced locally before anything is signed. Only HBAR requirements are
+  accepted (the cap is in tinybars). An expense is recorded pending until the
+  mirror node confirms the transfer; the amount is the signed requirement, not
+  the seller's settle echo.
 - `external-input.ts` — `createExternalInput().buy(purpose, request)`: discovers
   third-party x402 resources via the facilitators' bazaar endpoints, pays for one
   in HBAR, records an expense. Works against any x402 Hedera endpoint.
 - `ledger.ts` — store-backed ledger, `ledgerSummary()`, and `reconcile()`, which
-  re-reads every settled payment on the mirror node (amount, payer, payee,
-  success) and totals our own network fees.
+  re-reads every settled and pending payment on the mirror node (amount, payer,
+  payee, success), upgrades a pending record once the mirror node confirms it,
+  and totals our own network fees. When the mirror node returns several rows
+  for one transaction id, the SUCCESS row is the one checked.
 - `classify.ts` — the external-revenue boundary (below).
 
 ## How external revenue is decided
