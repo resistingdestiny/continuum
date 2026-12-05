@@ -74,3 +74,42 @@ test("executor mismatch refuses with zero payments, zero sends, zero model calls
   assert.equal(r.sends, 0);
   assert.equal(r.llm, 0);
 });
+
+test("a used-up daily rotation limit refuses before payment", async () => {
+  setExerciseChainProbeForTests(async () => ({ chainId: 296, executor: EXECUTOR }));
+  store.put("agent", "limited", {
+    agentId: "limited",
+    exerciseEligible: true,
+    treasuryAddress: VAULT,
+    executionAccount: EXECUTOR,
+    network: "hedera-testnet",
+    policy: { allowedActions: ["rotate_credentials"], maxRotationsPerDay: 2 },
+  });
+  const now = new Date().toISOString();
+  for (const id of ["d1", "d2"]) {
+    store.put("decision", `limited-${id}`, {
+      agentId: "limited",
+      recommendedAction: "rotate_credentials",
+      policyValidationResult: { allowed: true },
+      decisionTimestamp: now,
+    }, "limited");
+  }
+  const r = await run({ agentId: "limited" });
+  assert.equal(r.status, 429);
+  assert.match(JSON.stringify(r.body), /daily rotation limit \(2\)/);
+  assert.equal(r.payments, 0);
+});
+
+test("a rotation limit with room left lets the request through to payment", async () => {
+  setExerciseChainProbeForTests(async () => ({ chainId: 296, executor: EXECUTOR }));
+  store.put("agent", "roomy", {
+    agentId: "roomy",
+    exerciseEligible: true,
+    treasuryAddress: VAULT,
+    executionAccount: EXECUTOR,
+    network: "hedera-testnet",
+    policy: { allowedActions: ["rotate_credentials"], maxRotationsPerDay: 2 },
+  });
+  const r = await run({ agentId: "roomy" });
+  assert.equal(r.status, 202);
+});

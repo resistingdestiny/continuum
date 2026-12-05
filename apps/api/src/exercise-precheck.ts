@@ -5,7 +5,7 @@
  */
 import type { RequestHandler } from "express";
 import { env, store, type EvmAddress, type Job } from "@continuum/shared";
-import { assertExerciseReady, exerciseLockHeld } from "@continuum/security-agent";
+import { assertExerciseReady, countRotationsToday, exerciseLockHeld, getAgent } from "@continuum/security-agent";
 
 const EXERCISE_COOLDOWN_MS = Number(env.opt("EXERCISE_COOLDOWN_MS") ?? 3 * 60_000);
 
@@ -22,6 +22,14 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
   const last = recent[0];
   const wait = last ? Date.parse(last.createdAt) + EXERCISE_COOLDOWN_MS - Date.now() : 0;
   if (wait > 0) return res.status(429).json({ error: `cooling down, retry in ${Math.ceil(wait / 1000)}s`, retryAfterSeconds: Math.ceil(wait / 1000) });
+  // The policy would refuse the rotation after payment and after the attack tx: refuse here instead.
+  const maxPerDay = getAgent(agentId)?.policy?.maxRotationsPerDay;
+  if (typeof maxPerDay === "number") {
+    const used = countRotationsToday(store.list("decision", { agentId }) as Parameters<typeof countRotationsToday>[0]);
+    if (used >= maxPerDay) {
+      return res.status(429).json({ error: `this agent's daily rotation limit (${maxPerDay}) is used up; it resets at 00:00 UTC` });
+    }
+  }
   if (!agent.treasuryAddress || !agent.executionAccount) {
     return res.status(503).json({ error: "registered agent has no vault or executor; not starting" });
   }
