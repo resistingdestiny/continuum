@@ -4,11 +4,20 @@ import Link from "next/link";
 import { useMemo } from "react";
 import { api } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
-import { erc8004IdOf, ensAppUrl } from "@/lib/ens";
-import { EnsCompact } from "@/components/ens-panel";
+import { erc8004IdOf, ensAppUrl, ENS_KEYS } from "@/lib/ens";
+import { EnsLivePanel } from "@/components/ens-panel";
 import { Panel } from "@/components/panel";
 import { StatusBadge } from "@/components/primitives";
 import { formatHbar } from "@/lib/format";
+
+const CONTINUUM_TEXT_KEYS = [
+  ENS_KEYS.description,
+  ENS_KEYS.url,
+  ENS_KEYS.agentContext,
+  ENS_KEYS.agentEndpointWeb,
+  ENS_KEYS.attestationSigner,
+] as const;
+const CONTINUUM_DATA_KEYS = [ENS_KEYS.paymentPreference] as const;
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
@@ -136,10 +145,11 @@ export default function LandingPage() {
             </a>
           }
         >
-          <EnsCompact
+          <EnsLivePanel
             ensName={manifest.data.ensName}
+            textKeys={CONTINUUM_TEXT_KEYS}
+            dataKeys={CONTINUUM_DATA_KEYS}
             agentIds={erc8004IdOf(manifest.data) ? [erc8004IdOf(manifest.data)!] : []}
-            keys={["agent.endpoint", "payment", "continuum.status"]}
           />
           {erc8004IdOf(manifest.data) && (
             <p className="mt-2 text-sm text-ink-3">

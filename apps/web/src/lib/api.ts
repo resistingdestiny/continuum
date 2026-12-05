@@ -47,15 +47,43 @@ export const api = {
   ledger: () => apiGet<LedgerSummary>("/api/ledger"),
 };
 
+export class ApiError extends Error {
+  status: number;
+  retryAfterSeconds?: number;
+  /** Present when the API reports how many public runs remain today. */
+  remainingRuns?: number;
+  constructor(message: string, status: number, extra?: { retryAfterSeconds?: number; remainingRuns?: number }) {
+    super(message);
+    this.status = status;
+    this.retryAfterSeconds = extra?.retryAfterSeconds;
+    this.remainingRuns = extra?.remainingRuns;
+  }
+}
+
+function numField(body: Record<string, unknown>, keys: string[]): number | undefined {
+  for (const key of keys) {
+    const v = body[key];
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+  }
+  return undefined;
+}
+
 export async function runExercise(agentId?: string): Promise<{ jobId: string }> {
   const res = await fetch("/api/demo/run-exercise", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ agentId }),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(typeof body.error === "string" ? body.error : `${res.status} ${res.statusText}`);
+    throw new ApiError(
+      typeof body.error === "string" ? body.error : `${res.status} ${res.statusText}`,
+      res.status,
+      {
+        retryAfterSeconds: numField(body, ["retryAfterSeconds", "retryAfter"]),
+        remainingRuns: numField(body, ["remainingRuns", "remaining", "runsRemaining"]),
+      },
+    );
   }
-  return body as { jobId: string };
+  return body as unknown as { jobId: string };
 }

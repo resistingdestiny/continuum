@@ -14,8 +14,57 @@ function CodeBlock({ children }: { children: string }) {
   );
 }
 
+function flowSnippet(apiBase: string, assessmentCap: string): string {
+  return `import { wrapFetchWithPayment } from "@x402/fetch";
+import { x402Client } from "@x402/core/client";
+import { ExactHederaScheme } from "@x402/hedera/exact/client";
+import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
+
+const signer = createClientHederaSigner(
+  process.env.HEDERA_ACCOUNT_ID,                          // 0.0.x, your agent's account
+  PrivateKey.fromStringECDSA(process.env.HEDERA_PRIVATE_KEY),
+  { network: "hedera:testnet" },
+);
+const client = new x402Client()
+  .register("hedera:testnet", new ExactHederaScheme(signer))
+  .setSpendControls({
+    maxAmountPerPayment: false,
+    // cap taken from GET /api/services (security_assessment price, tinybars)
+    allowedAssets: [{ network: "hedera:testnet", asset: "0.0.0", maxAmountPerPayment: "${assessmentCap}" }],
+  });
+const fetchWithPayment = wrapFetchWithPayment(fetch, client);
+
+// Any Hedera agent. You do not need to be registered with Continuum.
+// Body is { "hederaAccountId": "0.0.12345" } or { "evmAddress": "0x..." }, optional "ensName".
+const res = await fetchWithPayment("${apiBase}/api/assessments", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    hederaAccountId: "0.0.12345",
+    ensName: "your-agent.eth",
+  }),
+});
+// @x402/fetch answers the 402, pays on Hedera testnet, and retries.
+// A paid call returns 202 { jobId, statusUrl }.
+const { jobId } = await res.json();
+
+// Poll until the job finishes. job.result.posture is the assessment.
+let job = await fetch("${apiBase}/api/jobs/" + jobId).then((r) => r.json());
+while (job.status === "queued" || job.status === "running") {
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  job = await fetch("${apiBase}/api/jobs/" + jobId).then((r) => r.json());
+}
+
+// PAYMENT-RESPONSE carries the real Hedera transaction id for HashScan.
+const settle = JSON.parse(Buffer.from(res.headers.get("PAYMENT-RESPONSE"), "base64").toString());
+console.log("https://hashscan.io/testnet/transaction/" + settle.transaction);`;
+}
+
 export default function DocsPage() {
   const manifest = usePoll(api.services, 5000);
+  const assessment = manifest.state === "ready"
+    ? manifest.data.services.find((s) => s.id === "security_assessment")
+    : undefined;
 
   return (
     <div className="space-y-6">
@@ -81,30 +130,39 @@ export default function DocsPage() {
         </StateBox>
       </Panel>
 
-      <Panel title="3. The 402 flow" subtitle="call the endpoint, pay on Hedera testnet, retry with the payment header">
+      <Panel title="3. The 402 flow" subtitle="402 challenge, pay on Hedera testnet, 202, poll the job">
         <div className="space-y-3 text-sm text-ink-2">
           <p>
-            A first request returns HTTP 402 with a payment challenge. Pay the stated amount
-            to the payee on Hedera testnet through your x402 payer client, then retry the same
-            request with the payment proof header. The API settles and returns the result.
+            Assessments accept any Hedera agent. You do not need to be registered with
+            Continuum. Send your account id or EVM address, pay the price from the service
+            manifest, then poll the job.
           </p>
-          <CodeBlock>{`const res = await fetch(\`\${API_BASE}/api/recovery-exercises\`, {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({ agentId: "your-agent-id" }),
-});
-if (res.status === 402) {
-  const challenge = await res.json();   // price, payTo, network
-  const payment = await x402Payer.pay(challenge); // pays on Hedera testnet
-  const paid = await fetch(\`\${API_BASE}/api/recovery-exercises\`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...payment.proofHeader },
-    body: JSON.stringify({ agentId: "your-agent-id" }),
-  });
-  const { jobId } = await paid.json(); // poll GET /api/jobs/:jobId
-}`}</CodeBlock>
+          {manifest.state === "ready" && assessment ? (
+            <p className="text-ink-3">
+              An assessment currently costs{" "}
+              <span className="font-medium text-ink-2">{assessment.price.display}</span>
+              {" "}({assessment.price.amount} {assessment.price.asset} base units) at{" "}
+              <span className="mono text-xs">{assessment.method} {assessment.path}</span>.
+              The snippet below uses that price as the spend cap.
+            </p>
+          ) : (
+            <p className="text-ink-3">Prices load from /api/services. The snippet appears once they do.</p>
+          )}
+          {manifest.state === "ready" && assessment && (
+            <CodeBlock>{flowSnippet(manifest.data.apiBase, assessment.price.amount)}</CodeBlock>
+          )}
+          <p>
+            The same call accepts <span className="mono text-xs">{`{ "evmAddress": "0x..." }`}</span>{" "}
+            instead of an account id. <span className="mono text-xs">ensName</span> is optional.
+          </p>
+          <p>
+            Protected agents already registered with Continuum can send{" "}
+            <span className="mono text-xs">{`{ "agentId": "atlas" }`}</span> instead. Recovery
+            exercises use the same 402 flow, and they run only on agents registered as isolated
+            test environments.
+          </p>
           <p className="text-ink-3">
-            The full integration notes live in docs/INTEGRATION.md in the repository,
+            Full integration notes live in docs/INTEGRATION.md in the repository,
             maintained alongside the payments package.
           </p>
         </div>
