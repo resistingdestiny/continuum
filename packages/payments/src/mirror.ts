@@ -130,15 +130,12 @@ function isFeeAccount(account: string): boolean {
 }
 
 /**
- * Fees one account actually paid in a transaction. When it is the payer, that is charged_tx_fee.
- * EVM calls sent through a JSON-RPC relay list the relay as payer while the signer pays the gas,
- * so otherwise count the part of this account's debit that went to fee accounts, after taking out
- * anything other accounts paid toward those fees.
+ * Fees one account actually paid in a transaction: the part of its debit that went to fee
+ * accounts, after taking out what other (non-fee) accounts paid toward those fees. This holds for
+ * a plain payer and for EVM calls sent through a JSON-RPC relay, where the relay pays a small part
+ * and the signer pays the gas. Attributions across accounts never add up to more than the fee.
  */
 export function feePaidBy(tx: MirrorTransaction, accountId: string): bigint {
-  if (txPayerAccount(tx.transaction_id ?? "") === accountId) {
-    return typeof tx.charged_tx_fee === "number" ? BigInt(tx.charged_tx_fee) : 0n;
-  }
   let debit = 0n;
   let feeCredits = 0n;
   let othersDebits = 0n;
@@ -146,8 +143,8 @@ export function feePaidBy(tx: MirrorTransaction, accountId: string): bigint {
     const amt = BigInt(t.amount);
     if (t.account === accountId) {
       if (amt < 0n) debit += -amt;
-    } else if (amt > 0n && isFeeAccount(t.account)) {
-      feeCredits += amt;
+    } else if (isFeeAccount(t.account)) {
+      if (amt > 0n) feeCredits += amt;
     } else if (amt < 0n) {
       othersDebits += -amt;
     }

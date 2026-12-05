@@ -116,7 +116,7 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
             {p?.vault ? `${formatHbar(p.vault.balance)} HBAR` : "not available yet"}
           </dd>
           {p?.vaultReadAt && (
-            <dd className="mt-0.5 text-xs text-ink-3">read live at {formatClock(p.vaultReadAt)}</dd>
+            <dd className="mt-0.5 text-xs text-ink-3">{p.vaultStale ? `last read at ${formatClock(p.vaultReadAt)}; the latest live read failed` : `read live at ${formatClock(p.vaultReadAt)}`}</dd>
           )}
         </div>
         <div>
@@ -131,7 +131,7 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
             {p?.vault ? <HashValue value={p.vault.executor} /> : <span className="text-ink-3">not available yet</span>}
           </dd>
           {p?.vaultReadAt && (
-            <dd className="mt-0.5 text-xs text-ink-3">read live at {formatClock(p.vaultReadAt)}</dd>
+            <dd className="mt-0.5 text-xs text-ink-3">{p.vaultStale ? `last read at ${formatClock(p.vaultReadAt)}; the latest live read failed` : `read live at ${formatClock(p.vaultReadAt)}`}</dd>
           )}
         </div>
         <div>

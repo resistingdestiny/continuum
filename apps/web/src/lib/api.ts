@@ -19,6 +19,7 @@ import type {
 export type SecurityView = SecurityPosture & {
   vaultAssessed?: VaultState;
   vaultReadAt?: string;
+  vaultStale?: boolean;
 };
 
 export type ApiResult<T> =

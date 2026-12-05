@@ -37,17 +37,19 @@ app.get("/api/agents/:id", (req, res) => {
 });
 /** Live vault reads for the dashboard, cached briefly so page polling does not hammer the RPC. */
 const liveVault = new Map<string, { at: number; state: unknown }>();
-async function readLiveVault(address: string): Promise<unknown | undefined> {
+/** Latest vault read and when it was taken; `stale` when the newest attempt failed and an older read is served. */
+async function readLiveVault(address: string): Promise<{ state: unknown; at: number; stale: boolean } | undefined> {
   const hit = liveVault.get(address);
-  if (hit && Date.now() - hit.at < 15_000) return hit.state;
+  if (hit && Date.now() - hit.at < 15_000) return { ...hit, stale: false };
   try {
     const { readVaultState } = (await import("@continuum/security-agent")) as { readVaultState: (a: string) => Promise<unknown> };
     const state = await readVaultState(address);
-    liveVault.set(address, { at: Date.now(), state });
-    return state;
+    const fresh = { at: Date.now(), state };
+    liveVault.set(address, fresh);
+    return { ...fresh, stale: false };
   } catch (e) {
     console.warn("[api] live vault read failed:", sanitize(e instanceof Error ? e.message : String(e)));
-    return hit?.state;
+    return hit ? { ...hit, stale: true } : undefined;
   }
 }
 
@@ -57,7 +59,11 @@ app.get("/api/security/:id", async (req, res) => {
   // The posture is a snapshot from the last assessment; the vault block is re-read live so balances
   // and the executor shown between exercises are current. `vaultAssessed` keeps the snapshot.
   const live = p.vault?.address ? await readLiveVault(p.vault.address) : undefined;
-  res.json(live ? { ...p, vault: live, vaultAssessed: p.vault, vaultReadAt: new Date().toISOString() } : p);
+  res.json(
+    live
+      ? { ...p, vault: live.state, vaultAssessed: p.vault, vaultReadAt: new Date(live.at).toISOString(), vaultStale: live.stale }
+      : p,
+  );
 });
 
 function createJob(kind: Job["kind"], agentId: string, paymentId?: string, target?: Record<string, string>): Job {

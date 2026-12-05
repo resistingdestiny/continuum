@@ -125,6 +125,8 @@ export interface ReconcileReport {
   recordsChecked: number;
   settled: number;
   mismatches: ReconcileMismatch[];
+  /** Records whose mirror-node read failed (timeout, 5xx): neither confirmed nor counted as missing. */
+  unreadable: { paymentId: string; error: string }[];
   networkFeesTinybars: { continuum: string; guardian: string };
   ok: boolean;
 }
@@ -206,8 +208,16 @@ export async function reconcile(): Promise<ReconcileReport> {
   );
   const mismatches: ReconcileMismatch[] = [];
   let settled = 0;
+  const unreadable: { paymentId: string; error: string }[] = [];
   for (const raw of entries) {
-    const tx = await getTransaction(raw.transactionId).catch(() => undefined);
+    let tx: MirrorTransaction | undefined;
+    try {
+      tx = await getTransaction(raw.transactionId);
+    } catch (e) {
+      // A failed read says nothing about the payment; keep it apart from "not found".
+      unreadable.push({ paymentId: raw.paymentId, error: e instanceof Error ? e.message.slice(0, 160) : "mirror read failed" });
+      continue;
+    }
     const p = applyMirrorConfirmation(raw, tx);
     if (!tx && p.settlementStatus === "pending") {
       // Still invisible. Not a mismatch: the background poller and the next
@@ -237,8 +247,9 @@ export async function reconcile(): Promise<ReconcileReport> {
     recordsChecked: entries.length,
     settled,
     mismatches,
+    unreadable,
     networkFeesTinybars: fees,
-    ok: mismatches.length === 0,
+    ok: mismatches.length === 0 && unreadable.length === 0,
   };
 }
 

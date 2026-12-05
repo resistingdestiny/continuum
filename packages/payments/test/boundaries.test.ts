@@ -520,7 +520,33 @@ test("network fees: relayed EVM calls are charged to the signer, x402 transfers 
     ],
   };
   assert.equal(feePaidBy(relayed, "0.0.5001"), 12232032n);
-  assert.equal(feePaidBy(relayed, "0.0.7314364"), 12232032n, "payer is charged its charged_tx_fee");
+  assert.equal(feePaidBy(relayed, "0.0.7314364"), 0n, "a relay that paid nothing is charged nothing");
+  const split = {
+    transaction_id: "0.0.7314364-1796467002-3",
+    result: "SUCCESS",
+    name: "ETHEREUMTRANSACTION",
+    charged_tx_fee: 5985320,
+    transfers: [
+      { account: "0.0.7314364", amount: -221052 },
+      { account: "0.0.5001", amount: -5764268 },
+      { account: "0.0.802", amount: 5985320 },
+    ],
+  };
+  assert.equal(feePaidBy(split, "0.0.5001"), 5764268n);
+  assert.equal(feePaidBy(split, "0.0.7314364"), 221052n);
+  assert.equal(feePaidBy(split, "0.0.5001") + feePaidBy(split, "0.0.7314364"), 5985320n, "shares add up to the fee once");
+  const own = {
+    transaction_id: "0.0.5001-1796467003-4",
+    result: "SUCCESS",
+    name: "CONSENSUSSUBMITMESSAGE",
+    charged_tx_fee: 80000,
+    transfers: [
+      { account: "0.0.5001", amount: -80000 },
+      { account: "0.0.98", amount: 70000 },
+      { account: "0.0.3", amount: 10000 },
+    ],
+  };
+  assert.equal(feePaidBy(own, "0.0.5001"), 80000n, "a plain payer pays its own fee");
   const x402 = {
     transaction_id: "0.0.7162784-1796467001-2",
     result: "SUCCESS",
