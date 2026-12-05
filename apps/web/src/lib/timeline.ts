@@ -111,6 +111,24 @@ export function checkRowKind(check: { passed: boolean; status?: string; name?: s
   return check.passed ? "pass" : "fail";
 }
 
+export const PQ_STATEMENT_CHECK = "pq_credential_statement";
+export const PQ_LEGACY_DETAIL = "legacy, not counted: the statement itself was not stored with this document";
+
+/**
+ * Checks recorded at issue, for display. Older documents recorded a passed
+ * post-quantum statement check without storing the statement, so that entry
+ * cannot be re-checked: it shows as legacy (grey), never as a pass.
+ */
+export function recordedChecksForDisplay<T extends { name: string; passed: boolean; status?: string; detail: string }>(
+  checks: T[],
+  pqStatement: unknown,
+): T[] {
+  if (pqStatement) return checks;
+  return checks.map((c) =>
+    c.name === PQ_STATEMENT_CHECK ? { ...c, passed: false, status: "skip", detail: PQ_LEGACY_DETAIL } : c,
+  );
+}
+
 export function isPosture(v: unknown): v is SecurityPosture {
   if (!v || typeof v !== "object") return false;
   const p = v as Record<string, unknown>;

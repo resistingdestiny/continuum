@@ -10,7 +10,7 @@ import { Panel, StateBox } from "@/components/panel";
 import { TxRow } from "@/components/txrow";
 import { firstLine } from "@/lib/captions";
 import { formatHbar, formatTime, truncMiddle } from "@/lib/format";
-import { checkRowKind } from "@/lib/timeline";
+import { checkRowKind, recordedChecksForDisplay } from "@/lib/timeline";
 import { legacyOutcome } from "@/lib/verify-view";
 import type { AttestationVerification } from "@continuum/shared";
 
@@ -288,7 +288,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
             </Panel>
 
             <Panel title="Checks" subtitle="results recorded when the attestation was issued">
-              <Checks checks={attestation.data.checks} />
+              <Checks checks={recordedChecksForDisplay(attestation.data.checks, attestation.data.pqStatement)} />
             </Panel>
 
             <Panel

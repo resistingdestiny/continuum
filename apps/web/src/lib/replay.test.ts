@@ -271,3 +271,17 @@ test("a skipped check stays skipped on the timeline", () => {
   assert.equal(checkRowKind({ name: "old", passed: false, detail: "no" }), "fail");
   assert.equal(checkRowKind({ name: "odd", passed: false, status: "pass", detail: "boolean wins" }), "fail");
 });
+
+test("a recorded pq statement check without a stored statement shows as legacy, never as a pass", async () => {
+  const { recordedChecksForDisplay, PQ_LEGACY_DETAIL } = await import("./timeline.ts");
+  const checks = [
+    { name: "pq_credential_statement", passed: true, detail: "statement signed" },
+    { name: "rotation_by_guardian", passed: true, detail: "ok" },
+  ];
+  const legacy = recordedChecksForDisplay(checks, null);
+  assert.equal(checkRowKind(legacy[0]), "skip");
+  assert.equal(legacy[0].detail, PQ_LEGACY_DETAIL);
+  assert.equal(checkRowKind(legacy[1]), "pass");
+  const current = recordedChecksForDisplay(checks, { statementHash: "0xabc" });
+  assert.equal(checkRowKind(current[0]), "pass");
+});
