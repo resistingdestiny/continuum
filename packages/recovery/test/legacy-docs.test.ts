@@ -8,6 +8,9 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import type { Hex } from "viem";
 import type { RecoveryAttestation, TxRef } from "@continuum/shared";
 import { LEGACY_OUTCOME_PREFIX, REFUSED_CALL_SKIP_DETAIL } from "../src/boundaries.ts";
+
+// The paid verifier pins the topic from env. Set it here so a clean checkout runs these tests.
+process.env.CONTINUUM_HCS_TOPIC_ID ??= "0.0.11743343";
 import { evidenceDigest } from "../src/digest.ts";
 
 const VAULT = "0xaa371836a5af0f049e32be72ddeb81a865610b4a";
@@ -116,6 +119,8 @@ test("a document with no vault and no refused-call field takes the vault from th
   assert.equal(result.checks.some((c) => c.name === "attack_reverted" && (c as { status?: string }).status === "fail"), false);
   assert.match((result as { outcome?: string }).outcome ?? "", new RegExp(`^${LEGACY_OUTCOME_PREFIX}`));
   assert.match((result as { outcome?: string }).outcome ?? "", /of \d+ checks re-verified/);
+  // Legacy is never valid: the outcome says what was re-verified instead.
+  assert.equal(result.valid, false);
 });
 
 test("a complete document still requires the refused call and does not report a legacy outcome", async () => {

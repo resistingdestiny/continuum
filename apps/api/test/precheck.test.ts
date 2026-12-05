@@ -59,7 +59,7 @@ test("chainId 1 refuses with zero payments, zero sends, zero model calls", async
   setExerciseChainProbeForTests(async () => ({ chainId: 1, executor: EXECUTOR }));
   const r = await run({ agentId: "atlas" });
   assert.equal(r.status, 503);
-  assert.match(JSON.stringify(r.body), /chainId 1/);
+  assert.match(JSON.stringify(r.body), /not on Hedera testnet \(chain 296\)/);
   assert.equal(r.payments, 0);
   assert.equal(r.sends, 0);
   assert.equal(r.llm, 0);
@@ -112,4 +112,14 @@ test("a rotation limit with room left lets the request through to payment", asyn
   });
   const r = await run({ agentId: "roomy" });
   assert.equal(r.status, 202);
+});
+
+test("an RPC failure refuses with 503 and a fixed message, never the raw error", async () => {
+  setExerciseChainProbeForTests(async () => {
+    throw new Error("HTTP request failed. URL: https://rpc.example/secret-path Request body: {\"method\":\"eth_chainId\"}");
+  });
+  const r = await run({ agentId: "atlas" });
+  assert.equal(r.status, 503);
+  assert.doesNotMatch(JSON.stringify(r.body), /rpc\.example|Request body/);
+  assert.equal(r.payments, 0);
 });

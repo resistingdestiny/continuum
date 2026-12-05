@@ -168,7 +168,7 @@ const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
 /**
  * Vault a document does not name, taken from the rotation transaction's `to` on the mirror.
- * The browser check and both verifiers share this read so they do not each invent a source.
+ * Used by both verifiers. The browser check reads the same mirror field through its own recorded fetch.
  */
 export async function vaultFromRotationTx(
   txHashOrId: string,

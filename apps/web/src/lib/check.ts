@@ -233,16 +233,12 @@ const CHAIN_CHECKS = [
 /**
  * Decide which chain checks can run from this document. A missing vault, a missing
  * transaction, or a missing ENS name skips that check. Nothing here is reported as passed.
- * When the document names no vault, pass the one already read from the rotation transaction.
  */
-export function planChainChecks(
-  att: RecoveryAttestation,
-  ensName: string | undefined,
-  vaultFromRotation?: string,
-): ChainPlan {
+export function planChainChecks(att: RecoveryAttestation, ensName: string | undefined): ChainPlan {
   const skipped: { name: string; reason: string }[] = [];
   const lack = (name: string, reason: string) => skipped.push({ name, reason });
-  const vault = att.vault ?? vaultFromRotation;
+  // The caller fills a missing vault from the rotation transaction before planning.
+  const vault = att.vault;
 
   if (!vault) {
     for (const name of CHAIN_CHECKS) lack(name, "this attestation has no vault field, so the chain checks cannot run");

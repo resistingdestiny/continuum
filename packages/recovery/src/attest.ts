@@ -265,8 +265,10 @@ export const attestationService: AttestationService = {
     // before that field skips the check; the skip is not a pass and not a failure.
     if (predatesRefusedCallField(attestation)) {
       skip("attack_reverted", REFUSED_CALL_SKIP_DETAIL);
+    } else if (!attestation.attackTransaction) {
+      push("attack_reverted", false, "no refused-call transaction, although the document was issued after that field existed");
     } else {
-      const atk = attestation.attackTransaction!;
+      const atk = attestation.attackTransaction;
       const reverted = atk.status === "reverted";
       const confirmed = checks.find((c) => c.name === "attack_tx");
       push(

@@ -13,7 +13,9 @@ import {
   compareAnchoredTxs,
   decodeVaultRevert,
   finishedCheck,
+  legacyConsistent,
   legacyOutcome,
+  predatesRefusedCallField,
   LEGACY_OUTCOME_PREFIX,
   REFUSED_CALL_SKIP_DETAIL,
   refusedCallInWindow,
@@ -245,7 +247,8 @@ test("a document without the refused-call field gets one legacy outcome, not a p
     finishedCheck("expiry", true, "valid"),
   ];
   const legacyResult = withLegacyOutcome(legacy, true);
-  assert.equal(legacyResult.passed, true);
+  // A legacy document is never reported as passed, even when its only gap is the refused call.
+  assert.equal(legacyResult.passed, false);
   assert.equal(legacyResult.outcome, legacyOutcome(legacy));
   assert.equal(legacyResult.outcome, `${LEGACY_OUTCOME_PREFIX}; 2 of 3 checks re-verified`);
   assert.equal(legacyResult.checks.find((c) => c.name === "attack_refused")?.status, "skip");
@@ -255,7 +258,32 @@ test("a document without the refused-call field gets one legacy outcome, not a p
   const brokenResult = withLegacyOutcome(broken, true);
   assert.equal(brokenResult.passed, false);
   assert.match(brokenResult.outcome ?? "", new RegExp(`^${LEGACY_OUTCOME_PREFIX}`));
-  assert.match(brokenResult.outcome ?? "", /3 of 4 checks re-verified/);
+  assert.match(brokenResult.outcome ?? "", /2 of 4 checks re-verified; 1 failed/);
+});
+
+test("a run with a skipped check, or no checks at all, does not pass", () => {
+  const withSkip = [finishedCheck("rotation_event", true, "confirmed"), skippedCheck("rotation_by_guardian", "no guardian")];
+  assert.equal(withLegacyOutcome(withSkip, false).passed, false);
+  assert.equal(withLegacyOutcome([], false).passed, false);
+  const onlySkips = [skippedCheck("rotation_by_guardian", "rotation transaction could not be read"), skippedCheck("attack_refused", "vault unknown")];
+  assert.equal(withLegacyOutcome(onlySkips, false).passed, false);
+  assert.equal(withLegacyOutcome(onlySkips, true).passed, false);
+});
+
+test("legacy is decided by issue time: a later document without the refused call is not legacy", () => {
+  assert.equal(predatesRefusedCallField({ issuedAt: "2026-12-05T11:35:32.200Z" }), true);
+  assert.equal(predatesRefusedCallField({ issuedAt: "2026-12-05T14:28:20.352Z" }), false);
+  assert.equal(predatesRefusedCallField({ issuedAt: "2026-12-05T11:00:00.000Z", attackTransaction: {} }), false);
+  // The verifier's own input has no issue time: treated as legacy, which never passes.
+  assert.equal(predatesRefusedCallField({}), true);
+});
+
+test("a legacy document is consistent only when the refused call is its sole gap", () => {
+  const ok = [finishedCheck("rotation_event", true, "confirmed"), skippedCheck("attack_refused", REFUSED_CALL_SKIP_DETAIL)];
+  assert.equal(legacyConsistent(ok), true);
+  const otherSkip = [...ok, skippedCheck("identity_continuity", "no ENS name")];
+  assert.equal(legacyConsistent(otherSkip), false);
+  assert.match(legacyOutcome(otherSkip), /1 not checked/);
 });
 
 test("rotation_by_guardian requires the event signer and the tx sender", () => {

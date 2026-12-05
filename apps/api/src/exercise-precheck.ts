@@ -5,6 +5,7 @@
  */
 import type { RequestHandler } from "express";
 import { env, store, type EvmAddress, type Job } from "@continuum/shared";
+import { sanitize } from "./jobs.ts";
 import { assertExerciseReady, countRotationsToday, exerciseLockHeld, getAgent } from "@continuum/security-agent";
 
 const EXERCISE_COOLDOWN_MS = Number(env.opt("EXERCISE_COOLDOWN_MS") ?? 3 * 60_000);
@@ -37,8 +38,17 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
     () => next(),
     (e: unknown) => {
       const message = e instanceof Error ? e.message : String(e);
-      const status = /chainId/.test(message) ? 503 : 409;
-      if (!res.headersSent) res.status(status).json({ error: message });
+      // Fixed texts only: a raw RPC error carries the RPC URL and the request body.
+      let status = 503;
+      let error = "could not read the vault right now; nothing was charged, try again shortly";
+      if (/not the registered executor/.test(message)) {
+        status = 409;
+        error = "the vault's executor is not the registered executor; nothing was charged";
+      } else if (/chainId/.test(message)) {
+        error = "the Hedera RPC is not on Hedera testnet (chain 296); nothing was charged";
+      }
+      console.error(`[precheck] refused ${agentId}: ${sanitize(message).split("\n")[0].slice(0, 240)}`);
+      if (!res.headersSent) res.status(status).json({ error });
     },
   );
 };
