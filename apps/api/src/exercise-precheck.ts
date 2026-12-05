@@ -10,20 +10,30 @@ import { assertExerciseReady, countRotationsToday, exerciseLockHeld, getAgent } 
 
 const EXERCISE_COOLDOWN_MS = Number(env.opt("EXERCISE_COOLDOWN_MS") ?? 3 * 60_000);
 
-/** Held from precheck until the payment gate rejects, the response ends without a job, or the job is created. */
-const reserved = new Set<string>();
+/** How long a precheck hold lasts if the response never finishes. */
+const RESERVATION_TTL_MS = 3 * 60_000;
 
-export function exerciseReserved(agentId: string): boolean {
-  return reserved.has(agentId);
-}
+/** Taken at precheck, released on finish or when the job is created. A client disconnect does not release it. */
+const reserved = new Map<string, number>();
 
 export function releaseExerciseReservation(agentId: string): void {
   reserved.delete(agentId);
 }
 
-function reserveExercise(agentId: string): boolean {
-  if (reserved.has(agentId)) return false;
-  reserved.add(agentId);
+/** True while a hold taken within the last 3 minutes is still in the map. */
+export function exerciseReservationActive(agentId: string, now = Date.now()): boolean {
+  const takenAt = reserved.get(agentId);
+  if (takenAt === undefined) return false;
+  if (now - takenAt >= RESERVATION_TTL_MS) {
+    reserved.delete(agentId);
+    return false;
+  }
+  return true;
+}
+
+function reserveExercise(agentId: string, now = Date.now()): boolean {
+  if (exerciseReservationActive(agentId, now)) return false;
+  reserved.set(agentId, now);
   return true;
 }
 
@@ -57,9 +67,8 @@ export const exercisePrecheck: RequestHandler = (req, res, next) => {
   }
   const release = () => releaseExerciseReservation(agentId);
   // finish covers a payment-gate rejection and a response that ends without a job.
-  // close covers a client that drops the connection before that response is written.
+  // close is not used: a client disconnect while the gate is still settling must keep the hold.
   res.once("finish", release);
-  res.once("close", release);
   void assertExerciseReady(agent.treasuryAddress, agent.executionAccount).then(
     () => next(),
     (e: unknown) => {
