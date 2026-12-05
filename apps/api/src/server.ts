@@ -8,6 +8,7 @@ import { env, store, newId, nowIso, type Job, type TimelineEvent, type ServiceMa
 import { paymentGate } from "./gate.ts";
 import { buildManifest } from "./manifest.ts";
 import { runJob } from "./jobs.ts";
+import { runDemoExercise } from "./demo.ts";
 
 const app = express();
 app.use(cors());
@@ -55,23 +56,37 @@ function createJob(kind: Job["kind"], agentId: string, paymentId?: string): Job 
   return job;
 }
 
-app.post("/api/assessments", paymentGate("security_assessment", (req) => {
+/** Runs BEFORE the payment gate, so a refused request is never charged. */
+const assessmentPrecheck: express.RequestHandler = (req, res, next) => {
   const agentId = String(req.body?.agentId ?? "");
-  return agentId && store.get("agent", agentId) ? null : "agentId must be a registered agent";
-}), (req, res) => {
+  if (!agentId || !store.get("agent", agentId)) return res.status(400).json({ error: "agentId must be a registered agent" });
+  next();
+};
+
+app.post("/api/assessments", assessmentPrecheck, paymentGate("security_assessment"), (req, res) => {
   const agentId = String(req.body?.agentId ?? "");
   const job = createJob("security_assessment", agentId, res.locals.paymentId);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
 
-app.post("/api/recovery-exercises", paymentGate("recovery_exercise", (req) => {
+const EXERCISE_COOLDOWN_MS = Number(env.opt("EXERCISE_COOLDOWN_MS") ?? 3 * 60_000);
+/** Runs BEFORE the payment gate, so a refused request is never charged. */
+const exercisePrecheck: express.RequestHandler = (req, res, next) => {
   const agentId = String(req.body?.agentId ?? "");
   const agent = store.get<{ exerciseEligible?: boolean }>("agent", agentId);
-  if (!agent) return "agentId must be a registered agent";
-  if (!agent.exerciseEligible) return "recovery exercises only run on agents registered as isolated test environments";
-  return null;
-}), (req, res) => {
+  if (!agent) return res.status(400).json({ error: "agentId must be a registered agent" });
+  if (!agent.exerciseEligible) return res.status(403).json({ error: "recovery exercises only run on agents registered as isolated test environments" });
+  const recent = store.list<Job>("job", { agentId, limit: 10 }).filter((j) => j.kind === "recovery_exercise");
+  const active = recent.find((j) => j.status === "queued" || j.status === "running");
+  if (active) return res.status(409).json({ error: "an exercise is already running for this agent", jobId: active.jobId });
+  const last = recent[0];
+  const wait = last ? Date.parse(last.createdAt) + EXERCISE_COOLDOWN_MS - Date.now() : 0;
+  if (wait > 0) return res.status(429).json({ error: `cooling down, retry in ${Math.ceil(wait / 1000)}s`, retryAfterSeconds: Math.ceil(wait / 1000) });
+  next();
+};
+
+app.post("/api/recovery-exercises", exercisePrecheck, paymentGate("recovery_exercise"), (req, res) => {
   const agentId = String(req.body?.agentId ?? "");
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
   void runJob(job.jobId);
@@ -95,7 +110,10 @@ app.get("/api/attestations/:id", (req, res) => {
   if (!a) return res.status(404).json({ error: "unknown attestation" });
   res.json(a);
 });
-app.get("/api/attestations/:id/verify", paymentGate("attestation_verification"), async (req, res, next) => {
+app.get("/api/attestations/:id/verify", (req, res, next) => {
+  if (!store.get("attestation", req.params.id)) return res.status(404).json({ error: "unknown attestation" });
+  next();
+}, paymentGate("attestation_verification"), async (req, res, next) => {
   try {
     const { verifyAttestationById } = await import("./verify.ts");
     res.json(await verifyAttestationById(req.params.id));
@@ -113,6 +131,8 @@ app.get("/api/ledger", async (_req, res, next) => {
   }
 });
 
+app.post("/api/demo/run-exercise", (req, res) => void runDemoExercise(req, res));
+
 app.get("/api/events", (_req, res) => {
   res.json(store.list<TimelineEvent>("event", { limit: 200 }));
 });
@@ -120,8 +140,20 @@ app.get("/api/events", (_req, res) => {
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const msg = err instanceof Error ? err.message : String(err);
   console.error("[api] error:", msg);
-  res.status(500).json({ error: msg });
+  res.status(500).json({ error: "internal error" });
 });
 
 const port = env.apiPort();
-app.listen(port, "127.0.0.1", () => console.log(`[api] continuum listening on 127.0.0.1:${port}`));
+app.listen(port, "127.0.0.1", async () => {
+  console.log(`[api] continuum listening on 127.0.0.1:${port}`);
+  try {
+    const sa = (await import("@continuum/security-agent")) as Record<string, unknown>;
+    const reg = sa.registerAtlasFromEnv as (() => Promise<unknown>) | undefined;
+    if (reg) {
+      await reg();
+      console.log("[api] registered protected agents from env");
+    }
+  } catch (e) {
+    console.error("[api] agent registration skipped:", e instanceof Error ? e.message : e);
+  }
+});

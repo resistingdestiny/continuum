@@ -1,0 +1,111 @@
+"use client";
+
+import { api } from "@/lib/api";
+import { usePoll } from "@/lib/usePoll";
+import { StatusBadge } from "@/components/primitives";
+import { Panel, StateBox } from "@/components/panel";
+import { formatBaseUnits, formatTime, truncMiddle } from "@/lib/format";
+
+function MoneyCard({ label, amount, accent }: { label: string; amount: string; accent?: boolean }) {
+  return (
+    <div className={`rounded-xl border border-line p-5 ${accent ? "bg-accent-soft" : "bg-paper"}`}>
+      <div className="text-sm text-ink-3">{label}</div>
+      <div className="mt-1 text-2xl font-semibold tabular-nums text-ink">{amount}</div>
+    </div>
+  );
+}
+
+export default function EconomicsPage() {
+  const ledger = usePoll(api.ledger, 5000);
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-semibold text-ink">Economics</h1>
+      <p className="text-sm text-ink-3">
+        Every entry below comes from the Continuum ledger via the API. External revenue is
+        clearly separated from demo revenue. Each entry links to HashScan.
+      </p>
+
+      <StateBox result={ledger}>
+        {ledger.state === "ready" && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+              <MoneyCard
+                label="External revenue"
+                amount={formatBaseUnits(ledger.data.revenue.external, ledger.data.assetDecimals, ledger.data.asset)}
+                accent
+              />
+              <MoneyCard
+                label="Demo revenue"
+                amount={formatBaseUnits(ledger.data.revenue.demo, ledger.data.assetDecimals, ledger.data.asset)}
+              />
+              <MoneyCard
+                label="Paid inputs"
+                amount={formatBaseUnits(ledger.data.expenses.paidInputs, ledger.data.assetDecimals, ledger.data.asset)}
+              />
+              <MoneyCard
+                label="Network fees"
+                amount={formatBaseUnits(ledger.data.expenses.networkFees, ledger.data.assetDecimals, ledger.data.asset)}
+              />
+            </div>
+            <p className="text-xs text-ink-3">As of {formatTime(ledger.data.asOf)}. External revenue means the counterparty is not controlled by Continuum's builders.</p>
+
+            <Panel title="Ledger entries" subtitle="external counterparties are marked; everything links to HashScan">
+              {ledger.data.entries.length === 0 ? (
+                <p className="text-sm text-ink-3">No entries yet.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-line text-xs uppercase tracking-wide text-ink-3">
+                        <th className="py-2 pr-3 font-medium">Time</th>
+                        <th className="py-2 pr-3 font-medium">Direction</th>
+                        <th className="py-2 pr-3 font-medium">Service</th>
+                        <th className="py-2 pr-3 font-medium">Amount</th>
+                        <th className="py-2 pr-3 font-medium">Counterparty</th>
+                        <th className="py-2 pr-3 font-medium">Status</th>
+                        <th className="py-2 font-medium">Tx</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {ledger.data.entries.map((e) => (
+                        <tr key={e.paymentId}>
+                          <td className="py-2 pr-3 whitespace-nowrap text-ink-3">{formatTime(e.timestamp)}</td>
+                          <td className="py-2 pr-3"><StatusBadge value={e.direction} /></td>
+                          <td className="py-2 pr-3 text-ink-2">{e.serviceType.replace(/_/g, " ")}</td>
+                          <td className="py-2 pr-3 tabular-nums text-ink">
+                            {formatBaseUnits(e.amount, e.assetDecimals, e.asset)}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <span className="mono text-xs text-ink-3" title={e.customerAccount}>
+                              {e.counterpartyLabel ?? truncMiddle(e.customerAccount, 8, 6)}
+                            </span>
+                            {e.externalCounterparty && (
+                              <span className="ml-1 rounded bg-green-soft px-1.5 py-0.5 text-[10px] font-medium uppercase text-green">
+                                external
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 pr-3"><StatusBadge value={e.settlementStatus} /></td>
+                          <td className="py-2">
+                            {e.txUrl ? (
+                              <a href={e.txUrl} target="_blank" rel="noopener noreferrer" className="mono text-xs text-accent hover:underline">
+                                {truncMiddle(e.transactionId, 8, 6)} ↗
+                              </a>
+                            ) : (
+                              <span className="mono text-xs text-ink-3">{truncMiddle(e.transactionId, 8, 6)}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Panel>
+          </div>
+        )}
+      </StateBox>
+    </div>
+  );
+}
