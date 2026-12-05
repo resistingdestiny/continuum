@@ -2,29 +2,35 @@
  * Standalone recovery exercise, end to end on real testnet transactions:
  *   leak report -> attacker withdrawal attempt (reverts) -> guardian rotateExecutor ->
  *   retired-key attempt (reverts NotExecutor) -> permitted payment by the replacement ->
- *   independent verification -> attestation on HCS.
+ *   independent verification -> attestation on HCS -> ERC-8004 feedback (optional).
  *
- * Budget: 3 HBAR replacement funding + gas for ~4 contract calls (well under 10 HBAR).
+ * Budget: 1.5 HBAR replacement funding + gas for ~4 contract calls (well under 10 HBAR).
  * Run: pnpm exec tsx packages/recovery/scripts/exercise.ts
  */
 import {
   canonicalJson,
   env,
+  formatHbar,
   hashscanTxUrl,
   loadEnv,
   newId,
   nowIso,
   sha256Hex,
 } from "@continuum/shared";
-import { atlas, guardianRotate } from "@continuum/customer-agent";
+import { atlas, ensureFunderBalance, guardianRotate } from "@continuum/customer-agent";
 import { recoveryVerifier } from "../src/verify.ts";
 import { attestationService } from "../src/attest.ts";
 import { getBalanceTinybars } from "../src/mirror.ts";
+import { attachFeedbackTx, postAttestationFeedback } from "../src/erc8004.ts";
 
 loadEnv();
 
 const started = Date.now();
 const line = (s: string) => console.log(`\n== ${s}`);
+
+line("0. funder balance guard");
+const funderBalance = await ensureFunderBalance();
+console.log(`ATLAS_FUNDER balance: ${formatHbar(funderBalance)} (>= 10 HBAR required)`);
 
 const previous = atlas.currentExecutor();
 console.log(`current executor: ${previous}`);
@@ -121,7 +127,18 @@ if (!canAttest) {
   console.log(`evidence hash: ${attestation.evidenceHash}`);
   console.log(`HCS: topic ${attestation.hcsReference?.topicId} seq ${attestation.hcsReference?.sequenceNumber}`);
   console.log(`topic explorer: ${attestation.hcsReference?.url}`);
-  const av = await attestationService.verify(attestation);
+
+  line("9. ERC-8004 reputation feedback (optional, never fails the exercise)");
+  let attForVerify: typeof attestation = attestation;
+  try {
+    const feedbackTx = await postAttestationFeedback(attestation);
+    attForVerify = attachFeedbackTx(attestation, feedbackTx);
+    console.log(`feedback posted: ${feedbackTx.url}`);
+  } catch (err) {
+    console.log(`skipped: ERC-8004 feedback failed (non-fatal): ${(err as Error).message}`);
+  }
+
+  const av = await attestationService.verify(attForVerify);
   for (const c of av.checks) console.log(`  ${c.passed ? "PASS" : "FAIL"} ${c.name}: ${c.detail}`);
   console.log(`attestation verification: ${av.valid ? "VALID" : "INVALID"}`);
 }

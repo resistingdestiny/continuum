@@ -7,6 +7,7 @@ import { AccountId, Client, Hbar, PrivateKey, TransferTransaction } from "@hiero
 import { generatePrivateKey } from "viem/accounts";
 import {
   env,
+  formatHbar,
   hashscanTxUrl,
   HEDERA_TESTNET,
   nowIso,
@@ -17,16 +18,38 @@ import {
 } from "@continuum/shared";
 import { Keystore } from "./keystore.ts";
 import { createAtlasExecutorClient } from "./vault.ts";
-import { waitForAccountOnMirror } from "./mirror.ts";
+import { getAccountInfo, waitForAccountOnMirror } from "./mirror.ts";
 
-/** Funding for a fresh executor EVM alias (auto-creates a hollow account). */
-const REPLACEMENT_FUNDING_HBAR = 3;
+/** Default funding for a fresh executor EVM alias; override with ATLAS_REPLACEMENT_FUNDING_TINYBARS. */
+const DEFAULT_REPLACEMENT_FUNDING_TINYBARS = 150_000_000n; // 1.5 HBAR
+
+function replacementFundingTinybars(): bigint {
+  const raw = env.opt("ATLAS_REPLACEMENT_FUNDING_TINYBARS");
+  return raw ? BigInt(raw) : DEFAULT_REPLACEMENT_FUNDING_TINYBARS;
+}
+
+/**
+ * F-002 guard: the recovery authority key stays cold. Replacement executors are funded from
+ * ATLAS_FUNDER_ACCOUNT_ID (hot float) instead. Call this before an exercise so a low float
+ * surfaces as a clear error instead of a silent mid-exercise failure.
+ */
+export async function ensureFunderBalance(minTinybars = 1_000_000_000n): Promise<bigint> {
+  const funderId = env.req("ATLAS_FUNDER_ACCOUNT_ID");
+  const info = await getAccountInfo(funderId);
+  if (info.balanceTinybars < minTinybars) {
+    throw new Error(
+      `Atlas funder ${funderId} balance is ${formatHbar(info.balanceTinybars)}, below the ` +
+        `${formatHbar(minTinybars)} minimum needed to run an exercise. Top it up before continuing.`,
+    );
+  }
+  return info.balanceTinybars;
+}
 
 class Atlas implements CustomerAgent {
   readonly agentId = "atlas";
   readonly ensName: string;
   readonly vault: EvmAddress;
-  private keystore: Keystore;
+  private readonly keystore: Keystore;
 
   constructor(keystore = new Keystore()) {
     this.keystore = keystore;
@@ -47,15 +70,17 @@ class Atlas implements CustomerAgent {
     const privateKey = generatePrivateKey();
     const address = this.keystore.add(privateKey, "active");
 
-    // Fund the EVM alias with 3 HBAR from Atlas's recovery (cold) account. A transfer to an
-    // EVM alias auto-creates a hollow account; it completes on the first signed tx.
-    const operatorId = AccountId.fromString(env.req("ATLAS_RECOVERY_ACCOUNT_ID"));
-    const operatorKey = PrivateKey.fromStringECDSA(env.req("ATLAS_RECOVERY_KEY"));
+    // F-002: fund from Atlas's hot float (ATLAS_FUNDER_ACCOUNT_ID), never the cold recovery key.
+    // A transfer to an EVM alias auto-creates a hollow account; it completes on the first signed tx.
+    const amountTinybars = replacementFundingTinybars();
+    const amount = Hbar.fromTinybars(amountTinybars.toString());
+    const operatorId = AccountId.fromString(env.req("ATLAS_FUNDER_ACCOUNT_ID"));
+    const operatorKey = PrivateKey.fromStringECDSA(env.req("ATLAS_FUNDER_KEY"));
     const client = Client.forTestnet().setOperator(operatorId, operatorKey);
     try {
       const tx = new TransferTransaction()
-        .addHbarTransfer(operatorId, new Hbar(-REPLACEMENT_FUNDING_HBAR))
-        .addHbarTransfer(AccountId.fromEvmAddress(0, 0, address), new Hbar(REPLACEMENT_FUNDING_HBAR));
+        .addHbarTransfer(operatorId, amount.negated())
+        .addHbarTransfer(AccountId.fromEvmAddress(0, 0, address), amount);
       const response = await tx.execute(client);
       const receipt = await response.getReceipt(client);
       const status = receipt.status.toString();
@@ -69,7 +94,7 @@ class Atlas implements CustomerAgent {
           id: txId,
           url: hashscanTxUrl(txId),
           status: "success",
-          description: `funded new executor alias ${address} with ${REPLACEMENT_FUNDING_HBAR} HBAR`,
+          description: `funded new executor alias ${address} with ${formatHbar(amountTinybars)}`,
         },
       };
     } finally {
@@ -118,6 +143,13 @@ class Atlas implements CustomerAgent {
     this.keystore.setStatus(address, "active");
   }
 
+  /**
+   * Raw key material for Atlas's own signing (e.g. atlasPayer). Never log or expose it.
+   */
+  executorKeyOf(address: EvmAddress): `0x${string}` {
+    return this.keystore.privateKeyOf(address);
+  }
+
   /** Evidence item for exercises: the harness itself reports the (controlled) leak. */
   leakReport(address: EvmAddress): EvidenceItem {
     return {
@@ -136,3 +168,15 @@ class Atlas implements CustomerAgent {
 export const atlas = new Atlas();
 export { Atlas, Keystore };
 export { guardianRotate } from "./vault.ts";
+
+/**
+ * Hedera account id + private key of Atlas's CURRENT executor, for Atlas's OWN x402 payments
+ * (used only inside Atlas's process, e.g. apps/api/src/demo.ts). The account id is resolved
+ * via the mirror node so it works for hollow accounts created through an EVM alias.
+ * Never log the returned key.
+ */
+export async function atlasPayer(): Promise<{ accountId: string; privateKey: string }> {
+  const address = atlas.currentExecutor();
+  const info = await getAccountInfo(address);
+  return { accountId: info.account, privateKey: atlas.executorKeyOf(address) };
+}
