@@ -64,16 +64,19 @@ export class ApiError extends Error {
   remainingRuns?: number;
   /** Present when the API still produced a transaction for a refused call. */
   tx?: { id: string; url: string };
+  /** True when the body was the API's own JSON error, not a proxy's error page. */
+  fromApi?: boolean;
   constructor(
     message: string,
     status: number,
-    extra?: { retryAfterSeconds?: number; remainingRuns?: number; tx?: { id: string; url: string } },
+    extra?: { retryAfterSeconds?: number; remainingRuns?: number; tx?: { id: string; url: string }; fromApi?: boolean },
   ) {
     super(message);
     this.status = status;
     this.retryAfterSeconds = extra?.retryAfterSeconds;
     this.remainingRuns = extra?.remainingRuns;
     this.tx = extra?.tx;
+    this.fromApi = extra?.fromApi;
   }
 }
 
@@ -96,6 +99,25 @@ function txField(body: Record<string, unknown>): { id: string; url: string } | u
   return id && url.startsWith("https://hashscan.io/") ? { id, url } : undefined;
 }
 
+/**
+ * True when the request never got the API's own answer: the connection dropped or a
+ * proxy in front of the API gave up (Next's rewrite, the tunnel). The run may still be
+ * going, so the caller should look for its job before calling it a failure.
+ */
+export function lostInTransit(e: unknown): boolean {
+  if (e instanceof ApiError) return e.status === 502 || e.status === 504 || e.status === 524 || (e.status === 500 && !e.fromApi);
+  return e instanceof TypeError;
+}
+
+/** The newest exercise job for this agent created at or after `since`, if the API lists one. */
+export async function findExerciseJobSince(agentId: string | undefined, since: number): Promise<string | undefined> {
+  const jobs = await api.jobs();
+  const match = jobs
+    .filter((j) => j.kind === "recovery_exercise" && (!agentId || j.agentId === agentId) && Date.parse(j.createdAt) >= since - 5_000)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  return match?.jobId;
+}
+
 export async function runExercise(agentId?: string): Promise<{ jobId: string }> {
   const res = await fetch("/api/demo/run-exercise", {
     method: "POST",
@@ -110,6 +132,7 @@ export async function runExercise(agentId?: string): Promise<{ jobId: string }> 
       {
         retryAfterSeconds: numField(body, ["retryAfterSeconds", "retryAfter"]),
         remainingRuns: numField(body, ["remainingRuns", "remaining", "runsRemaining"]),
+        fromApi: typeof body.error === "string",
       },
     );
   }

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { ApiError, api, runExercise } from "@/lib/api";
+import { ApiError, api, runExercise, lostInTransit, findExerciseJobSince } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
 import { erc8004IdOf, ENS_KEYS } from "@/lib/ens";
 import { EnsCompact } from "@/components/ens-panel";
@@ -285,12 +285,30 @@ export default function DashboardPage() {
     setExerciseError(null);
     setRetryAfter(null);
     setBudgetUsedUp(false);
+    const clickedAt = Date.now();
+    const firstAgent = agents.state === "ready" ? agents.data[0]?.agentId : undefined;
     try {
-      const firstAgent = agents.state === "ready" ? agents.data[0]?.agentId : undefined;
       const r = await runExercise(firstAgent);
       setExerciseJobId(r.jobId);
       setCooldownUntil(null);
     } catch (e) {
+      if (lostInTransit(e)) {
+        // The answer was lost on the way back (a proxy gave up), but the paid run may
+        // still be starting. Look for its job for up to a minute before calling it failed.
+        for (let i = 0; i < 12; i++) {
+          const found = await findExerciseJobSince(firstAgent, clickedAt).catch(() => undefined);
+          if (found) {
+            setExerciseJobId(found);
+            setCooldownUntil(null);
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 5_000));
+        }
+        setExerciseError(
+          "The request timed out before the API answered. The run may still be starting: check the jobs list before trying again.",
+        );
+        return;
+      }
       setExerciseError(e instanceof Error ? e.message : String(e));
       if (e instanceof ApiError && e.status === 429) {
         const wait = e.retryAfterSeconds ?? 0;
