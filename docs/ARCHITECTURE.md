@@ -77,7 +77,7 @@ POST /api/assessments              x402-gated → { jobId }
 POST /api/recovery-exercises       x402-gated → { jobId }  (only for agents registered as exercise-eligible test environments)
 GET  /api/jobs/:id                 job with timeline
 GET  /api/attestations/:id
-GET  /api/attestations/:id/verify  (x402-gated, small fee; free for the dashboard via ?preview=1 is NOT allowed — keep it paid or rate-limited)
+GET  /api/attestations/:id/verify  (x402-gated, small fee; there is no free preview, it stays paid)
 GET  /api/ledger
 GET  /api/events                   recent timeline events (dashboard polling)
 ```
