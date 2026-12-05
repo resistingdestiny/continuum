@@ -383,6 +383,19 @@ contract ContinuumVaultDefiTest is Test {
         assertEq(v.tokenDailyLimit(address(whbar)), 0);
     }
 
+    function testRevertConstructorDuplicateToken() public {
+        address[] memory allowed = new address[](1);
+        allowed[0] = payee;
+        address[] memory routers = new address[](0);
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(sauce);
+        tokens[1] = address(sauce);
+        uint256[] memory limits = new uint256[](2);
+        limits[0] = 5;
+        vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.DuplicateToken.selector, address(sauce)));
+        new ContinuumVaultDefi(recovery, guardian, executor, PER_TX, DAILY, allowed, routers, tokens, limits);
+    }
+
     function testRevertConstructorTokenLimitsLength() public {
         address[] memory allowed = new address[](1);
         allowed[0] = payee;
@@ -445,5 +458,12 @@ contract ContinuumVaultDefiTest is Test {
         vm.prank(recovery);
         vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.TokenTransferFailed.selector, address(sauce)));
         vault.sweepToken(address(sauce), recovery, held + 1);
+    }
+
+    function testRevertSweepTokenWithoutCode() public {
+        address notAToken = address(0xBEEF);
+        vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.TokenTransferFailed.selector, notAToken));
+        vm.prank(recovery);
+        vault.sweepToken(notAToken, recovery, 1);
     }
 }

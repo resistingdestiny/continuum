@@ -26,8 +26,8 @@ interface IHederaTokenService {
 ///  - The executor can only swap along allowlisted paths, with output always back to the
 ///    vault. HBAR->token swaps consume the same tinybar per-tx / daily limits as payments.
 ///    Token->hbar swaps consume a separate per-token daily limit (`tokenDailyLimit`,
-///    token-denominated, own UTC day window) set by the recovery authority; a token
-///    without a limit set cannot be swapped back to HBAR (default deny).
+///    token-denominated, own UTC day window, no per-transaction cap) set by the recovery
+///    authority; a token without a limit set cannot be swapped back to HBAR (default deny).
 ///  - The guardian's freeze also halts swaps. The guardian cannot move funds directly,
 ///    but it can install an executor that can (see ContinuumVault's guardian bound).
 ///  - Per-token daily limits are set in the constructor, so a deploy needs no signature
@@ -74,6 +74,7 @@ contract ContinuumVaultDefi is ContinuumVault {
     error HtsCallFailed(int64 responseCode);
     error TokenTransferFailed(address token);
     error TokenLimitsLength();
+    error DuplicateToken(address token);
 
     constructor(
         address _recoveryAuthority,
@@ -91,6 +92,7 @@ contract ContinuumVaultDefi is ContinuumVault {
             _setRouterAllowed(_routers[i], true);
         }
         for (uint256 i = 0; i < _tokens.length; i++) {
+            if (isAllowedToken[_tokens[i]]) revert DuplicateToken(_tokens[i]);
             _setTokenAllowed(_tokens[i], true);
             if (_tokenLimits[i] != 0) {
                 tokenDailyLimit[_tokens[i]] = _tokenLimits[i];
@@ -139,6 +141,10 @@ contract ContinuumVaultDefi is ContinuumVault {
     /// their ERC-20 facade; `to` must be able to receive the token.
     function sweepToken(address token, address to, uint256 amount) external nonReentrant onlyRecovery {
         if (to == address(0)) revert TransferFailed();
+        // A call to an address without code succeeds and returns nothing; refuse it so a
+        // sweep of a non-token cannot report a transfer that never happened. HTS token
+        // facades have code (EXTCODESIZE 23 on Hedera testnet).
+        if (token.code.length == 0) revert TokenTransferFailed(token);
         (bool ok, bytes memory ret) = token.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
         if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert TokenTransferFailed(token);
         emit TokenSwept(token, to, amount);
