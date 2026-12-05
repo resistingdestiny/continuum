@@ -106,7 +106,18 @@ export function Nav() {
             );
           })}
         </nav>
-        <div className="ml-auto hidden shrink-0 items-center gap-4 sm:flex">
+        <div className="ml-auto flex shrink-0 items-center gap-3">
+          <Link
+            href="/judges"
+            aria-current={pathname.startsWith("/judges") ? "page" : undefined}
+            className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold ${
+              pathname.startsWith("/judges")
+                ? "border-accent bg-accent-soft text-accent"
+                : "border-accent/50 text-accent hover:bg-accent-soft"
+            }`}
+          >
+            For judges
+          </Link>
           <Lookup />
           <span className="hidden items-center gap-2 rounded-md border border-line px-2 py-1 text-xs text-ink-2 sm:flex">
             <span className="live-dot" />
