@@ -105,11 +105,11 @@ async function recheckExternalRevenue(entries: PaymentRecord[]): Promise<Payment
 }
 
 /**
- * Window for the chain read. Default is the account's whole history: expenses
- * made before this database existed are still the business account's expenses.
- * `LEDGER_EXPENSE_FROM` (or an explicit override) narrows it.
+ * Window for the chain read. Expenses and incoming credits use this same start.
+ * Default is the account's whole history. `LEDGER_EXPENSE_FROM` (or an explicit
+ * override) narrows both. Unset means from the beginning for both.
  */
-function expenseStart(override?: string): string | undefined {
+export function chainHistoryStart(override?: string): string | undefined {
   if (override) return override;
   const from = process.env.LEDGER_EXPENSE_FROM?.trim();
   return from ? from : undefined;
@@ -128,7 +128,7 @@ export async function chainExpenseView(
 ): Promise<ChainExpenses | undefined> {
   const accountId = env.opt("CONTINUUM_ACCOUNT_ID");
   if (!accountId) return undefined;
-  const fromTimestamp = expenseStart(opts.fromTimestamp);
+  const fromTimestamp = chainHistoryStart(opts.fromTimestamp);
   const sellers = inputSellersFrom(
     entries
       .filter((p) => p.direction === "expense" && p.serviceType === "external_input")
@@ -163,6 +163,7 @@ export async function chainRevenueView(
   entries: PaymentRecord[],
   extraPayees?: Iterable<string>,
   history?: AccountHistorySource,
+  fromTimestamp?: string,
 ): Promise<ChainRevenue | undefined> {
   const accountId = env.opt("CONTINUUM_ACCOUNT_ID");
   if (!accountId) return undefined;
@@ -171,6 +172,7 @@ export async function chainRevenueView(
   for (const id of extraPayees ?? []) if (/^\d+\.\d+\.\d+$/.test(id)) payees.add(id);
   const revenue = entries.filter((p) => p.direction === "revenue" && p.settlementStatus === "settled");
   return readChainRevenue(accountId, {
+    fromTimestamp: chainHistoryStart(fromTimestamp),
     guardianId,
     outflowPayees: payees,
     recordedIds: revenue.flatMap((p) => [p.transactionId, p.paymentId]),
@@ -187,10 +189,11 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
   let incoming: ChainRevenue | undefined;
   let feesNote: string | undefined;
   let source: "chain" | "recorded" = "recorded";
-  // One walk for this request, so revenue and expenses classify the same pages.
+  // One cached walk for this request, so revenue and expenses classify the same pages.
   const history = createAccountHistoryWalk();
+  const fromTimestamp = chainHistoryStart();
   try {
-    chain = await chainExpenseView(entries, { history });
+    chain = await chainExpenseView(entries, { fromTimestamp, history });
     if (chain) source = "chain";
   } catch {
     feesNote = "mirror node unreachable; expenses taken from recorded entries only";
@@ -199,7 +202,7 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
     const paidTo = chain
       ? [...chain.paidInputs, ...chain.otherOutflows].map((item) => item.counterparty).filter((id): id is string => !!id)
       : [];
-    incoming = await chainRevenueView(entries, paidTo, history);
+    incoming = await chainRevenueView(entries, paidTo, history, fromTimestamp);
   } catch {
     feesNote = feesNote ? `${feesNote}; incoming HBAR could not be read` : "incoming HBAR could not be read";
   }
@@ -429,7 +432,7 @@ export async function reconcile(): Promise<ReconcileReport> {
   let chain: ChainExpenses | undefined;
   if (continuum) {
     try {
-      chain = await chainExpenseView(entries, { history: createAccountHistoryWalk() });
+      chain = await chainExpenseView(entries, { history: createAccountHistoryWalk(), fromTimestamp: chainHistoryStart() });
       if (chain) {
         chainRead = { ok: true, truncated: chain.truncated };
         const known = recordedKeys(entries.flatMap((p) => [p.transactionId, p.paymentId]));
