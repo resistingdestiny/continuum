@@ -175,7 +175,7 @@ export async function accountTransactionsAll(
   return { transactions, truncated: true, pages };
 }
 
-const HISTORY_CACHE_MS = 60_000;
+const HISTORY_CACHE_MS = 45_000;
 const historyCache = new Map<string, { at: number; value: AccountHistory }>();
 const historyInflight = new Map<string, Promise<AccountHistory>>();
 
@@ -195,19 +195,27 @@ export interface AccountHistorySource {
 }
 
 /**
- * One walk per account and window for the life of this object. A failed read
- * is dropped so a later call can try again. A ledger request uses one of these
- * for expenses and incoming credits.
+ * One walk per account and window, reused for 45 seconds. Concurrent callers
+ * share the in-flight promise. A failed read is not stored. A ledger request
+ * uses one of these for expenses and incoming credits, so both classify the
+ * same pages and a later request inside the window does not walk again.
  */
-export function createAccountHistoryWalk(): AccountHistorySource {
+export function createAccountHistoryWalk(ttlMs = HISTORY_CACHE_MS): AccountHistorySource {
+  const local = new Map<string, { at: number; value: AccountHistory }>();
   const inflight = new Map<string, Promise<AccountHistory>>();
   return {
     load(accountId, opts = {}) {
       const key = historyCacheKey(accountId, opts);
+      const hit = local.get(key);
+      if (hit && Date.now() - hit.at < ttlMs) return Promise.resolve(hit.value);
       const pending = inflight.get(key);
       if (pending) return pending;
       const job = accountTransactionsAll(accountId, opts).then(
-        (value) => value,
+        (value) => {
+          local.set(key, { at: Date.now(), value });
+          inflight.delete(key);
+          return value;
+        },
         (err: unknown) => {
           inflight.delete(key);
           throw err;
@@ -220,8 +228,9 @@ export function createAccountHistoryWalk(): AccountHistorySource {
 }
 
 /**
- * Cached account history, one TTL. A failed read is not stored. Prefer
- * `createAccountHistoryWalk` when two readers must see the same pages.
+ * Process-wide history cache, same 45 second window and the same failure rule.
+ * A ledger request should pass `createAccountHistoryWalk` instead, so one
+ * request cannot mix two walks.
  */
 export async function loadAccountHistory(
   accountId: string,
