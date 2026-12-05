@@ -170,6 +170,9 @@ async function runRecoveryExerciseLocked(
 
   incident = setIncidentStatus(incident, "responding");
   let rotationTx: TxRef | undefined;
+  // Set just before the rotation call. A throw during the receipt wait still means the
+  // transaction may have landed, so the catch syncs the registry from this agent's vault.
+  let rotationSent = false;
   try {
     // 6. Atlas generates the replacement key; Continuum only sees the address.
     emit({ step: "exercise.provision", title: "Atlas provisions a fresh replacement executor key", status: "running" });
@@ -205,11 +208,18 @@ async function runRecoveryExerciseLocked(
     }
     emit({ step: "guardian.rotate", title: "Guardian rotates the executor on the vault", status: "running" });
     const guardian = await getGuardianVault();
+    rotationSent = true;
     rotationTx = await guardian.rotateExecutor(
       agent.treasuryAddress,
       replacement.address,
       `Continuum recovery exercise ${incident.incidentId}`,
     );
+    if (rotationTx.status === "reverted") {
+      throw new Error(`executor rotation reverted (${rotationTx.url})`);
+    }
+    if (rotationTx.status !== "success") {
+      throw new Error(`executor rotation did not succeed (${rotationTx.status}; ${rotationTx.url})`);
+    }
     emit({ step: "guardian.rotate", title: `Executor rotated: ${previousExecutor} replaced by ${replacement.address}`, status: "success", txRef: rotationTx });
 
     // 8. Atlas switches to the new key.
@@ -393,10 +403,9 @@ async function runRecoveryExerciseLocked(
     return { incidentId: incident.incidentId, decisionId: decision.decisionId, attestationId: attestation.attestationId };
   } catch (e) {
     setIncidentStatus(incident, "failed");
-    emit({ step: "exercise.error", title: `Recovery exercise failed: ${(e as Error).message}`, status: "error" });
-    // The vault may already be on the new executor. Sync before rethrowing so the
-    // next precheck sees the chain, not the executor this run started from.
-    if (rotationTx?.status === "success") {
+    // Sync before the error event. The last event is what a replay treats as still running,
+    // and the registry must follow the vault once a rotation was sent.
+    if (rotationSent) {
       try {
         const synced = await syncAgentFromVault(agentId);
         emit({
@@ -408,6 +417,7 @@ async function runRecoveryExerciseLocked(
         emit({ step: "registry.sync", title: `Registry sync skipped: ${(syncErr as Error).message}`, status: "warning" });
       }
     }
+    emit({ step: "exercise.error", title: `Recovery exercise failed: ${(e as Error).message}`, status: "error" });
     throw e;
   }
 }

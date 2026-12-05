@@ -85,6 +85,8 @@ interface FakeWorld {
   ensRecords: Record<string, string>;
   ensUpdates: ExecutionRecordUpdate[];
   failAttestationPointer?: boolean;
+  /** When set, rotateExecutor updates the vault then throws, as a receipt wait can after a send. */
+  rotateThrows?: Error;
   verifyResult: {
     passed: boolean;
     checks: { name: string; passed: boolean; detail: string }[];
@@ -115,6 +117,7 @@ function setupDeps(atlas: CustomerAgent, world?: Partial<FakeWorld>): FakeWorld 
       rotateExecutor: async () => {
         // the chain moves on: executor and version change after rotation
         w.vaultState = { ...w.vaultState, executor: REPLACEMENT, credentialVersion: 2, balance: "990000000" };
+        if (w.rotateThrows) throw w.rotateThrows;
         return tx("0xrotate", "success");
       },
     },
@@ -277,7 +280,9 @@ test("a failure after rotation syncs the registry from the vault", async () => {
   const reg = store.get<RegisteredAgent>("agent", "atlas");
   assert.equal(reg?.executionAccount, REPLACEMENT);
   assert.equal(reg?.credentialVersion, 2);
-  assert.ok(events.some((e) => e.step === "registry.sync" && e.status === "warning"));
+  const syncAt = events.findIndex((e) => e.step === "registry.sync" && e.status === "warning");
+  const errorAt = events.findIndex((e) => e.step === "exercise.error");
+  assert.ok(syncAt >= 0 && errorAt > syncAt, "registry sync is emitted before the error event");
   // A failure before the rotation leaves the registry on the executor the run started from.
   upsertAgent(agent);
   setupDeps(fakeAtlas({ simulateAttackerWithdrawal: async () => { throw new Error("attack send failed"); } }));
@@ -288,6 +293,47 @@ test("a failure after rotation syncs the registry from the vault", async () => {
   const untouched = store.get<RegisteredAgent>("agent", "atlas");
   assert.equal(untouched?.executionAccount, EXECUTOR);
   assert.equal(untouched?.credentialVersion, 1);
+});
+
+test("a rotation that throws after sending still syncs the registry", async () => {
+  upsertAgent(agent);
+  setupDeps(fakeAtlas(), { rotateThrows: new Error("receipt wait timed out") });
+  const { events, emit } = collect();
+  await assert.rejects(
+    runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx }),
+    /receipt wait timed out/,
+  );
+  const reg = store.get<RegisteredAgent>("agent", "atlas");
+  assert.equal(reg?.executionAccount, REPLACEMENT);
+  assert.equal(reg?.credentialVersion, 2);
+  assert.ok(!events.some((e) => e.step === "guardian.rotate" && e.status === "success"));
+  const errorAt = events.findIndex((e) => e.step === "exercise.error");
+  const syncAt = events.findIndex((e) => e.step === "registry.sync");
+  assert.ok(syncAt >= 0 && errorAt > syncAt);
+  upsertAgent(agent);
+});
+
+test("a reverted rotation receipt fails the exercise and names the transaction", async () => {
+  upsertAgent(agent);
+  const world = setupDeps(fakeAtlas());
+  const { getGuardianVault } = await import("../src/deps.ts");
+  const guardian = await getGuardianVault();
+  const realRotate = guardian.rotateExecutor.bind(guardian);
+  guardian.rotateExecutor = async (...args) => {
+    const sent = await realRotate(...args);
+    return { ...sent, status: "reverted" as const };
+  };
+  const { events, emit } = collect();
+  await assert.rejects(
+    runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx }),
+    /executor rotation reverted \(https:\/\/hashscan.io\/testnet\/transaction\//,
+  );
+  assert.equal(world.vaultState.executor, REPLACEMENT);
+  assert.ok(!events.some((e) => e.step === "guardian.rotate" && e.status === "success"));
+  assert.ok(!events.some((e) => e.step === "exercise.retired_key"));
+  const reg = store.get<RegisteredAgent>("agent", "atlas");
+  assert.equal(reg?.executionAccount, REPLACEMENT);
+  upsertAgent(agent);
 });
 
 test("non-rotation decision stops the exercise cleanly", async () => {
