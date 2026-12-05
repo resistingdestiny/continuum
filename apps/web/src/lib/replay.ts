@@ -52,6 +52,15 @@ export function isBudgetUsedUp(status: number, message: string): boolean {
   return m.includes("budget") || m.includes("used up") || m.includes("no public runs");
 }
 
+/**
+ * Status passed to the timeline once playback has shown every event.
+ * A finished job settles a trailing running row. Mid-playback stays "running"
+ * so an in-progress step can still spin.
+ */
+export function replayTimelineStatus(done: boolean, jobStatus: Job["status"]): Job["status"] {
+  return done ? jobStatus : "running";
+}
+
 export function jobForAttestation(jobs: Job[], attestationId: string): Job | undefined {
   return jobs.find((j) => j.result?.attestationId === attestationId);
 }

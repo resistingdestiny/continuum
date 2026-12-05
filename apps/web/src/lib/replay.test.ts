@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Job, TimelineEvent } from "@continuum/shared";
-import { captionFor, STEP_CAPTIONS } from "./captions.ts";
+import { captionFor, captionForStatus, STEP_CAPTIONS } from "./captions.ts";
 import {
   delayUntilNext,
   isBudgetUsedUp,
   jobForAttestation,
   relativeOffsets,
+  replayTimelineStatus,
   visibleCount,
 } from "./replay.ts";
 
@@ -82,4 +83,32 @@ test("every caption is one sentence and steps without one stay blank", () => {
   }
   assert.equal(captionFor("exercise.stop"), undefined);
   assert.equal(captionFor("job.failed"), undefined);
+});
+
+test("a finished replay passes the job status so the last row stops spinning", () => {
+  assert.equal(replayTimelineStatus(false, "succeeded"), "running");
+  assert.equal(replayTimelineStatus(true, "succeeded"), "succeeded");
+  assert.equal(replayTimelineStatus(true, "failed"), "failed");
+});
+
+test("a completed row uses the step sentence, a skipped or failed row uses its own title", () => {
+  const done = "The new key makes a normal 0.1 HBAR payment to an approved recipient, and it goes through.";
+  assert.equal(captionForStatus("exercise.permitted_payment", "success", "Permitted payment succeeded under the new key"), done);
+  assert.equal(captionForStatus("assess.after", "info", "Posture after recovery: score 100/100 (protected)"), STEP_CAPTIONS["assess.after"]);
+
+  const skipped = "Treasury cycle skipped: vault has no router allowlist (not a DeFi vault)";
+  assert.equal(captionForStatus("defi.treasury", "warning", skipped), `skipped: ${skipped}`);
+  assert.equal(
+    captionForStatus("defi.treasury", "info", "Treasury cycle skipped (CONTINUUM_DEFI_AFTER_RECOVERY off)"),
+    "skipped: Treasury cycle skipped (CONTINUUM_DEFI_AFTER_RECOVERY off)",
+  );
+  assert.equal(
+    captionForStatus("pq.statement", "warning", "PQ credential statement skipped: keystore missing"),
+    "skipped: PQ credential statement skipped: keystore missing",
+  );
+
+  const failed = "Permitted payment failed; exercise fails";
+  assert.equal(captionForStatus("exercise.permitted_payment", "error", failed), `failed: ${failed}`);
+  assert.equal(captionForStatus("exercise.permitted_payment", "running", "New executor performs a permitted payment (0.1 HBAR)"), undefined);
+  assert.equal(captionForStatus("exercise.stop", "warning", "Decision was to restrict execution."), "skipped: Decision was to restrict execution.");
 });
