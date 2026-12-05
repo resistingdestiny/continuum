@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { MirrorTransaction } from "../src/mirror.ts";
-import { classifyDebit, combineAccountExpenses, parentRecords, recordedKeys, summarizeExpenses } from "../src/expenses.ts";
+import { classifyDebit, combineAccountExpenses, feesByAccount, parentRecords, recordedKeys, summarizeExpenses } from "../src/expenses.ts";
 import { accountTransactionsAll, mirrorTxId } from "../src/mirror.ts";
 
 const BUSINESS = "0.0.5001";
@@ -194,6 +194,52 @@ test("the same valid-start at two consensus times is two parents", () => {
   const b = tx({ transaction_id: "0.0.5001-10-000000001", consensus_timestamp: "11.200" });
   assert.equal(parentRecords([a, b]).length, 2);
   assert.equal(parentRecords([a, { ...a, transaction_id: "0.0.5001-10-000000001" }]).length, 1);
+});
+
+test("fees grouped by account match the chain view total", () => {
+  const received = tx({
+    transaction_id: "0.0.5001@1796465406.463407843",
+    name: "CRYPTOTRANSFER",
+    charged_tx_fee: 442_105,
+    transfers: [
+      { account: "0.0.802", amount: 442_105 },
+      { account: BUSINESS, amount: 99_557_895 },
+      { account: "0.0.9002", amount: -100_000_000 },
+    ],
+  });
+  const plain = tx({
+    transaction_id: "0.0.6001@1.000000000",
+    charged_tx_fee: 80_000,
+    transfers: [
+      { account: "0.0.6001", amount: -80_000 },
+      { account: "0.0.98", amount: 80_000 },
+    ],
+  });
+  const business = summarizeExpenses(BUSINESS, classifyDebit(received, BUSINESS, new Set()));
+  const guardian = summarizeExpenses("0.0.6001", classifyDebit(plain, "0.0.6001", new Set()));
+  const both = combineAccountExpenses(business, guardian);
+  assert.equal(feesByAccount(both, BUSINESS), "442105");
+  assert.equal(feesByAccount(both, "0.0.6001"), "80000");
+  assert.equal(BigInt(feesByAccount(both, BUSINESS)) + BigInt(feesByAccount(both, "0.0.6001")), BigInt(both.networkFeesTotal));
+});
+
+test("a transfer between the business account and the guardian is not an outflow", () => {
+  const topup = tx({
+    transaction_id: "0.0.5001@3.000000000",
+    charged_tx_fee: 50_000,
+    transfers: [
+      { account: BUSINESS, amount: -1_050_000 },
+      { account: "0.0.6001", amount: 1_000_000 },
+      { account: "0.0.98", amount: 50_000 },
+    ],
+  });
+  const business = summarizeExpenses(BUSINESS, classifyDebit(topup, BUSINESS, new Set([SELLER])));
+  const guardian = summarizeExpenses("0.0.6001", classifyDebit(topup, "0.0.6001", new Set([SELLER])));
+  assert.equal(business.otherOutflowsTotal, "1000000");
+  const both = combineAccountExpenses(business, guardian);
+  assert.equal(both.otherOutflowsTotal, "0");
+  assert.equal(both.networkFeesTotal, "50000");
+  assert.equal(both.paidInputsTotal, "0");
 });
 
 test("guardian fees are added and guardian value is an other outflow", () => {

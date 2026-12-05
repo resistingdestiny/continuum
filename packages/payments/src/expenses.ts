@@ -113,18 +113,24 @@ function item(
 }
 
 /**
- * Fee this account paid. When it is the transaction-id payer and the call was
- * not sent through a relay, the fee is `charged_tx_fee` even if the account's
- * net HBAR went up (it paid the fee and received a larger credit). A relayed
- * EVM call keeps the transfer-based share.
+ * Fee this account paid. When it is the transaction-id payer, the fee is
+ * `charged_tx_fee` even if the account's net HBAR went up (it paid the fee
+ * and received a larger credit). Any other account keeps the transfer share,
+ * which is what a relayed EVM call charges the signer.
  */
 export function feeFor(tx: MirrorTransaction, accountId: string): bigint {
   const payer = txPayerAccount(tx.transaction_id ?? "");
-  const relayed = tx.name === "ETHEREUMTRANSACTION" && payer !== accountId;
-  if (payer === accountId && !relayed && typeof tx.charged_tx_fee === "number") {
-    return BigInt(tx.charged_tx_fee);
-  }
+  if (payer === accountId && typeof tx.charged_tx_fee === "number") return BigInt(tx.charged_tx_fee);
   return feePaidBy(tx, accountId);
+}
+
+/** Network fees in a chain view that left one account. Same total the ledger and reconcile report. */
+export function feesByAccount(chain: ChainExpenses, accountId: string | undefined): string {
+  if (!accountId) return "0";
+  return chain.networkFees
+    .filter((item) => item.account === accountId)
+    .reduce((acc, item) => acc + BigInt(item.amount), 0n)
+    .toString();
 }
 
 /**
@@ -238,23 +244,36 @@ export async function readChainExpenses(
   return summarizeExpenses(accountId, items, opts.fromTimestamp, history.truncated, history.pages);
 }
 
+/** Value moving between the two accounts is not an expense of the pair. Fees stay. */
+function outsideThePair(items: ChainExpense[], otherId: string | undefined): ChainExpense[] {
+  if (!otherId) return items;
+  return items.filter((item) => item.kind === "networkFee" || item.counterparty !== otherId);
+}
+
 /**
  * Business account plus guardian. Guardian fees are added; value that left the
- * guardian is an other outflow, never a paid input. Each item keeps `account`.
+ * guardian is an other outflow, never a paid input. A transfer from one of the
+ * two accounts to the other is dropped (the fee on it still counts). Each
+ * item keeps `account`.
  */
 export function combineAccountExpenses(business: ChainExpenses, guardian?: ChainExpenses): ChainExpenses {
+  const otherId = guardian && guardian.accountId !== business.accountId ? guardian.accountId : undefined;
   const fees = [...business.networkFees];
-  const other = [...business.otherOutflows];
-  if (guardian && guardian.accountId !== business.accountId) {
+  const paid = outsideThePair(business.paidInputs, otherId);
+  const other = outsideThePair(business.otherOutflows, otherId);
+  if (otherId && guardian) {
     fees.push(...guardian.networkFees);
     other.push(
-      ...guardian.otherOutflows,
-      ...guardian.paidInputs.map((item) => ({ ...item, kind: "otherOutflow" as const })),
+      ...outsideThePair(guardian.otherOutflows, business.accountId),
+      ...outsideThePair(guardian.paidInputs, business.accountId).map((item) => ({
+        ...item,
+        kind: "otherOutflow" as const,
+      })),
     );
   }
   const summary = summarizeExpenses(
     business.accountId,
-    [...business.paidInputs, ...fees, ...other],
+    [...paid, ...fees, ...other],
     business.fromTimestamp,
     business.truncated || (guardian?.truncated ?? false),
     business.pages + (guardian && guardian.accountId !== business.accountId ? guardian.pages : 0),

@@ -16,10 +16,10 @@ import {
 } from "@continuum/shared";
 import { HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
 import { classifyCounterparty } from "./classify.ts";
-import { getTransaction, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
-import { mirrorTxId } from "./mirror.ts";
+import { getTransaction, mirrorTxId, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
 import {
   combineAccountExpenses,
+  feesByAccount,
   inputSellersFrom,
   loadChainExpenses,
   recordedKeys,
@@ -206,12 +206,14 @@ export interface ReconcileMismatch {
   expected: string;
   actual: string;
 }
-/** A chain debit the local ledger has no entry for. Reported, not a failure. */
+/** A chain debit with no local ledger entry. Reported, not a failure. */
 export interface UnrecordedDebit {
   transactionId: string;
   txUrl: string;
   kind: ChainExpense["kind"];
   amount: string;
+  /** Account the debit left (business or guardian). */
+  account?: string;
   counterparty?: string;
 }
 
@@ -229,7 +231,7 @@ export interface ReconcileReport {
   mismatches: ReconcileMismatch[];
   /** Records whose mirror-node read failed (timeout, 5xx): neither confirmed nor counted as missing. */
   unreadable: { paymentId: string; error: string }[];
-  /** Chain debits of the business account with no local ledger entry. */
+  /** Chain debits of the business or guardian account with no local ledger entry. */
   unrecorded: UnrecordedDebit[];
   /** Whether the chain-history read that feeds `unrecorded` succeeded. */
   chainRead: ChainReadStatus;
@@ -343,18 +345,16 @@ export async function reconcile(): Promise<ReconcileReport> {
   }
   const continuum = env.opt("CONTINUUM_ACCOUNT_ID");
   const guardian = env.opt("CONTINUUM_GUARDIAN_ACCOUNT_ID");
-  const fees = {
-    continuum: continuum ? (await networkFeesPaidBy(continuum).catch(() => 0n)).toString() : "0",
-    guardian: guardian ? (await networkFeesPaidBy(guardian).catch(() => 0n)).toString() : "0",
-  };
   // Chain debits with no local entry are reported, never treated as a failure.
   // `ok` stays about recorded entries matching what the chain shows. A failed
   // chain read is visible on `chainRead` rather than looking like a clean match.
+  // Fees come from that same view, grouped by account, so they match /api/ledger.
   let unrecorded: UnrecordedDebit[] = [];
   let chainRead: ChainReadStatus = { ok: false, truncated: false, error: "no business account" };
+  let chain: ChainExpenses | undefined;
   if (continuum) {
     try {
-      const chain = await chainExpenseView(entries);
+      chain = await chainExpenseView(entries);
       if (chain) {
         chainRead = { ok: true, truncated: chain.truncated };
         const known = recordedKeys(entries.flatMap((p) => [p.transactionId, p.paymentId]));
@@ -365,6 +365,7 @@ export async function reconcile(): Promise<ReconcileReport> {
             txUrl: d.txUrl,
             kind: d.kind,
             amount: d.amount,
+            ...(d.account ? { account: d.account } : {}),
             ...(d.counterparty ? { counterparty: d.counterparty } : {}),
           }));
       } else {
@@ -378,6 +379,12 @@ export async function reconcile(): Promise<ReconcileReport> {
       };
     }
   }
+  const fees = chain
+    ? { continuum: feesByAccount(chain, continuum), guardian: feesByAccount(chain, guardian) }
+    : {
+        continuum: continuum ? (await networkFeesPaidBy(continuum).catch(() => 0n)).toString() : "0",
+        guardian: guardian ? (await networkFeesPaidBy(guardian).catch(() => 0n)).toString() : "0",
+      };
   return {
     checkedAt: nowIso(),
     mirrorNode: env.mirrorNodeUrl(),

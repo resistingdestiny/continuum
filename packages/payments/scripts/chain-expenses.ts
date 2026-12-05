@@ -4,7 +4,7 @@
  *
  * Run: pnpm exec tsx packages/payments/scripts/chain-expenses.ts
  */
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -37,8 +37,8 @@ for (const item of chain.paidInputs) {
   bySeller.set(seller, cur);
 }
 
-console.log(`business account ${accountId}  pages ${business.pages}`);
-if (guardian && guardianId) console.log(`guardian account ${guardianId}  pages ${guardian.pages}`);
+console.log(`business account ${accountId}`);
+if (guardian && guardianId) console.log(`guardian account ${guardianId}`);
 console.log(`mirror ${env.mirrorNodeUrl()}`);
 console.log(`window: ${chain.window}${chain.truncated ? " (truncated; expenses may be incomplete)" : ""}`);
 console.log(`pages per cache miss: business ${business.pages}${guardian ? `, guardian ${guardian.pages}` : ""}`);
@@ -52,38 +52,43 @@ for (const [seller, agg] of bySeller) {
 }
 const feeOf = (id: string) =>
   chain.networkFees.filter((i) => i.account === id).reduce((a, i) => a + BigInt(i.amount), 0n);
+const businessFees = feeOf(accountId).toString();
+const guardianFees = guardianId ? feeOf(guardianId).toString() : "0";
 console.log(`network fees: ${chain.networkFees.length}  total ${hbar(chain.networkFeesTotal)}`);
-console.log(`  business fees ${hbar(feeOf(accountId).toString())}`);
-if (guardianId) console.log(`  guardian fees ${hbar(feeOf(guardianId).toString())}`);
+console.log(`  business fees ${hbar(businessFees)}`);
+if (guardianId) console.log(`  guardian fees ${hbar(guardianFees)}`);
+console.log("ledger and reconcile use this same split:");
+console.log(`  continuum ${businessFees}`);
+console.log(`  guardian ${guardianFees}`);
 console.log(`other outflows: ${chain.otherOutflows.length}  total ${hbar(chain.otherOutflowsTotal)}`);
 
 // The ledger on this box is not the live one. Count how many of these debits
 // a local data/continuum.db would already have recorded, if that file exists.
 const localDb = join(env.repoRoot, "data", "continuum.db");
-let recorded = 0;
-let localRows = 0;
-try {
-  const db = new DatabaseSync(localDb, { readOnly: true });
-  const rows = db.prepare(`SELECT json FROM docs WHERE kind = 'payment'`).all() as { json: string }[];
-  localRows = rows.length;
-  const ids: string[] = [];
-  for (const row of rows) {
-    const doc = JSON.parse(row.json) as { transactionId?: string; paymentId?: string };
-    if (doc.transactionId) ids.push(doc.transactionId);
-    if (doc.paymentId) ids.push(doc.paymentId);
-  }
-  const known = recordedKeys(ids);
-  const debits = [...chain.paidInputs, ...chain.networkFees, ...chain.otherOutflows];
-  const debitTxs = new Set(debits.map((d) => mirrorTxId(d.transactionId)));
-  recorded = [...debitTxs].filter((id) => known.has(id)).length;
-  console.log(`unrecorded after id match: ${debitTxs.size - recorded}`);
-  console.log("");
-  console.log(`local ledger ${localDb}: ${localRows} payment rows, ${recorded} of ${new Set(debits.map((d) => d.transactionId)).size} chain debit transactions already recorded`);
-  console.log("that file is this box's store, not the live deployment's ledger");
-} catch {
-  const debits = [...chain.paidInputs, ...chain.networkFees, ...chain.otherOutflows];
-  const debitTxs = new Set(debits.map((d) => mirrorTxId(d.transactionId)));
+const debits = [...chain.paidInputs, ...chain.networkFees, ...chain.otherOutflows];
+const debitTxs = new Set(debits.map((d) => mirrorTxId(d.transactionId)));
+if (!existsSync(localDb)) {
   console.log("");
   console.log(`local ledger: no data/continuum.db on this box, so all ${debitTxs.size} chain debit transactions are unrecorded here`);
   console.log("the live deployment keeps its own store; this box's data/ directory is not that ledger");
+} else {
+  try {
+    const db = new DatabaseSync(localDb, { readOnly: true });
+    const rows = db.prepare(`SELECT json FROM docs WHERE kind = 'payment'`).all() as { json: string }[];
+    const ids: string[] = [];
+    for (const row of rows) {
+      const doc = JSON.parse(row.json) as { transactionId?: string; paymentId?: string };
+      if (doc.transactionId) ids.push(doc.transactionId);
+      if (doc.paymentId) ids.push(doc.paymentId);
+    }
+    const known = recordedKeys(ids);
+    const recorded = [...debitTxs].filter((id) => known.has(id)).length;
+    console.log(`unrecorded after id match: ${debitTxs.size - recorded}`);
+    console.log("");
+    console.log(`local ledger ${localDb}: ${rows.length} payment rows, ${recorded} of ${debitTxs.size} chain debit transactions already recorded`);
+    console.log("that file is this box's store, not the live deployment's ledger");
+  } catch (e) {
+    console.error(`local ledger read failed: ${e instanceof Error ? e.message : String(e)}`);
+    process.exitCode = 1;
+  }
 }
