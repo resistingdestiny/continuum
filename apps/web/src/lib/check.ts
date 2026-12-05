@@ -248,6 +248,8 @@ export function nameTreasuryTie(record: string | null | undefined, vault: string
 /** Receipt logs, as read from the Sepolia RPC. Only the topics are needed. */
 export interface ReceiptLog {
   topics: readonly string[];
+  /** The contract that emitted the log. */
+  address?: string;
 }
 
 /**
@@ -255,7 +257,13 @@ export interface ReceiptLog {
  * log whose node topic is namehash(name). Only then is a different continuum.treasury a
  * real move; otherwise the name is simply not tied to this vault.
  */
-export function ensUpdateTouchedName(name: string, logs: readonly ReceiptLog[]): boolean {
+export function ensUpdateTouchedName(name: string, logs: readonly ReceiptLog[], resolver?: string | null): boolean {
+  // ENSv2 names have their own resolver, and its logs carry a record index, not the
+  // namehash: the update wrote this name if its logs came from the name's resolver.
+  if (resolver && logs.some((l) => typeof l.address === "string" && l.address.toLowerCase() === resolver.toLowerCase())) {
+    return true;
+  }
+  // A shared resolver logs the namehash as the first indexed topic.
   let node: string;
   try {
     node = namehash(normalize(name.toLowerCase()));
@@ -761,6 +769,8 @@ export interface RunCheckOptions {
    * tests. When omitted, the public Sepolia RPC is read.
    */
   readEnsUpdateLogs?: (hash: string) => Promise<ReceiptLog[]>;
+  /** The resolver a name uses now (Sepolia). */
+  readEnsResolver?: (name: string) => Promise<string | null>;
   /** Mirror contract result, used only when the document has no vault. */
   readContractResult?: typeof getContractResult;
   verify?: typeof verifyRecovery;
@@ -801,7 +811,13 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     (async (hash: string) => {
       const client = createPublicClient({ chain: sepolia, transport: http(SEPOLIA_RPC_URL) });
       const receipt = await client.getTransactionReceipt({ hash: hash as Hex });
-      return receipt.logs.map((l) => ({ topics: l.topics as readonly string[] }));
+      return receipt.logs.map((l) => ({ topics: l.topics as readonly string[], address: l.address }));
+    });
+  const readEnsResolver =
+    opts.readEnsResolver ??
+    (async (name: string) => {
+      const client = createPublicClient({ chain: sepolia, transport: http(SEPOLIA_RPC_URL) });
+      return client.getEnsResolver({ name: normalize(name) });
     });
   const verify = opts.verify ?? verifyRecovery;
   const ensName = normaliseEnsInput(opts.ensName);
@@ -1130,12 +1146,13 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
       } else {
         log.note(PUBLIC_HOSTS.sepoliaRpc);
         try {
-          belongs = ensUpdateTouchedName(ensName, await readEnsUpdateLogs(txIdOf(ref)));
+          const logs = await readEnsUpdateLogs(txIdOf(ref));
+          belongs = ensUpdateTouchedName(ensName, logs) || ensUpdateTouchedName(ensName, logs, await readEnsResolver(ensName));
           if (!belongs) {
             nameIssue = `${ensName} was not checked: the document's ENS update transaction wrote no record for this name, so it is not the name this attestation updated`;
           }
         } catch (err) {
-          nameIssue = `${ensName} was not checked: the receipt of the document's ENS update transaction could not be read (${firstLineOf(err)}), so whether this is the attestation's name cannot be decided`;
+          nameIssue = `${ensName} was not checked: the document's ENS update transaction or the name's resolver could not be read (${firstLineOf(err)}), so whether this is the attestation's name cannot be decided`;
         }
       }
       if (belongs) {

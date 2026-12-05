@@ -225,6 +225,7 @@ test("a failed attestation and a missing attack tx are reported, not passed", as
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
     readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
+    readEnsResolver: async () => null,
     log,
     readEns: async (name) => ({
       name,
@@ -456,6 +457,7 @@ test("a missing vault is taken from the rotation transaction", async () => {
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
     readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
+    readEnsResolver: async () => null,
     readContractResult: async () => ({
       result: "SUCCESS",
       from: "0x1111111111111111111111111111111111111111",
@@ -632,6 +634,7 @@ test("a current document with the anchor removed fails, an older one is legacy, 
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
     readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
+    readEnsResolver: async () => null,
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
     readVaultGuardian: async () => GUARDIAN,
     readBalanceCurrent: async () => 90n,
@@ -678,6 +681,7 @@ test("a current document with the anchor removed fails, an older one is legacy, 
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
     readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
+    readEnsResolver: async () => null,
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
     readVaultGuardian: async () => GUARDIAN,
     readTopic: async () => ({
@@ -734,6 +738,7 @@ test("a current document with the anchor removed fails, an older one is legacy, 
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
     readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
+    readEnsResolver: async () => null,
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
     readVaultGuardian: async () => GUARDIAN,
     readBalanceCurrent: async () => 1n,
@@ -855,6 +860,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
   const otherLog = [{ topics: ["0x" + "ab".repeat(32), namehash(normalize("someone-else.eth"))] }];
   const shared = {
     att: draft,
+    readEnsResolver: async (): Promise<string | null> => null,
     source: { kind: "paste" } as const,
     readVaultGuardian: async (vault: string) => {
       assert.equal(vault, VAULT, "guardian() is read from the document's vault, not the name's");
@@ -879,6 +885,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     ensName: movedName,
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: other }),
     readEnsUpdateLogs: async () => movedLog,
+    readEnsResolver: async () => null,
   });
   const identity = mismatched.steps.find((s) => s.id === "identity_continuity");
   const guardian = mismatched.steps.find((s) => s.id === "rotation_by_guardian");
@@ -904,6 +911,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     ensName: movedName,
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: other }),
     readEnsUpdateLogs: async () => otherLog,
+    readEnsResolver: async () => null,
   });
   const unIdentity = unrelated.steps.find((s) => s.id === "identity_continuity");
   const unGuardian = unrelated.steps.find((s) => s.id === "rotation_by_guardian");
@@ -921,6 +929,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     readEnsUpdateLogs: async () => {
       throw new Error("rpc down");
     },
+    readEnsResolver: async () => null,
   });
   const urIdentity = unreadable.steps.find((s) => s.id === "identity_continuity");
   assert.equal(urIdentity?.status, "skipped");
@@ -937,6 +946,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     ensName: movedName,
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: other }),
     readEnsUpdateLogs: async () => movedLog,
+    readEnsResolver: async () => null,
   });
   assert.equal(noTx.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
   assert.match(noTx.steps.find((s) => s.id === "identity_continuity")?.read ?? "", /no ENS update transaction/);
@@ -951,6 +961,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     ensName: "continuum-security.eth",
     readEns: ensReader(account.address, { guardian: GUARDIAN }),
     readEnsUpdateLogs: async () => movedLog,
+    readEnsResolver: async () => null,
   });
   assert.equal(unsetTreasury.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
   assert.equal(unsetTreasury.steps.find((s) => s.id === "rotation_by_guardian")?.status, "pass");
@@ -966,10 +977,37 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     },
     // The attestation did update this name, but the name cannot be read now.
     readEnsUpdateLogs: async () => touchedLogs("does-not-exist.continuum-security.eth"),
+    readEnsResolver: async () => null,
   });
   assert.equal(unreadableName.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
   assert.match(unreadableName.steps.find((s) => s.id === "identity_continuity")?.read ?? "", /could not read/);
   assert.equal(unreadableName.banner.kind, "incomplete");
+
+  // ENSv2: the name's own resolver emitted the update's logs, with a record index in place
+  // of the namehash. The name belongs to the document; another name's resolver does not.
+  const RESOLVER = "0xBBEb038416A96EC628BeA3196b07EC81Ca576f19";
+  const v2Logs = [{ address: RESOLVER.toLowerCase(), topics: ["0x" + "14".repeat(32), "0x" + "00".repeat(31) + "01"] }];
+  assert.equal(ensUpdateTouchedName("atlas.continuum-security.eth", v2Logs, RESOLVER), true);
+  assert.equal(ensUpdateTouchedName("atlas.continuum-security.eth", v2Logs, "0x742391c65D06E5d98E78164e34A573f8bc15572F"), false);
+  assert.equal(ensUpdateTouchedName("atlas.continuum-security.eth", v2Logs), false);
+  const v2Tied = await runBrowserCheck({
+    ...shared,
+    ensName: "atlas.continuum-security.eth",
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    readEnsUpdateLogs: async () => v2Logs,
+    readEnsResolver: async (name: string) => (name === "atlas.continuum-security.eth" ? RESOLVER : "0x742391c65D06E5d98E78164e34A573f8bc15572F"),
+  });
+  assert.equal(v2Tied.steps.find((s) => s.id === "identity_continuity")?.status, "pass");
+  assert.equal(v2Tied.banner.kind, "pass");
+  const v2Spoof = await runBrowserCheck({
+    ...shared,
+    ensName: "spoof.example.eth",
+    readEns: ensReader(account.address, { guardian: "0x000000000000000000000000000000000000bEEF", treasury: VAULT }),
+    readEnsUpdateLogs: async () => v2Logs,
+    readEnsResolver: async () => "0x00000000000000000000000000000000000Dead1",
+  });
+  assert.equal(v2Spoof.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
+  assert.notEqual(v2Spoof.banner.kind, "fail");
 
   // Someone points their own name at this vault with a wrong guardian record. The document's
   // ENS update never wrote that name, so neither its identity nor its guardian record is used:
@@ -980,6 +1018,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     ensName: spoofName,
     readEns: ensReader(account.address, { guardian: "0x000000000000000000000000000000000000bEEF", treasury: VAULT }),
     readEnsUpdateLogs: async () => movedLog,
+    readEnsResolver: async () => null,
   });
   assert.equal(spoofed.steps.find((s) => s.id === "identity_continuity")?.status, "skipped");
   assert.notEqual(spoofed.steps.find((s) => s.id === "rotation_by_guardian")?.status, "fail");
@@ -1002,6 +1041,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     ensName: spoofName,
     readEns: ensReader(account.address, { guardian: "0x000000000000000000000000000000000000bEEF", treasury: VAULT }),
     readEnsUpdateLogs: async () => movedLog,
+    readEnsResolver: async () => null,
   });
   assert.equal(spoofedBare.steps.find((s) => s.id === "signer")?.status, "pass");
   assert.equal(spoofedBare.steps.find((s) => s.id === "rotation_by_guardian")?.status, "skipped");
@@ -1065,6 +1105,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
       throw new Error("sepolia rpc down");
     },
     readEnsUpdateLogs: async () => movedLog,
+    readEnsResolver: async () => null,
   });
   assert.equal(continuumDown.steps.find((s) => s.id === "signer")?.status, "skipped");
   assert.notEqual(continuumDown.banner.kind, "fail");
@@ -1075,6 +1116,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     ensName: movedName,
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: other }),
     readEnsUpdateLogs: async () => movedLog,
+    readEnsResolver: async () => null,
     readVaultGuardian: async () => {
       throw new Error("hashio 503");
     },
@@ -1109,6 +1151,7 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     source: { kind: "paste" },
     ensName: "atlas.continuum-security.eth",
     readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
+    readEnsResolver: async () => null,
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
     readVaultGuardian: async () => other,
     readBalanceCurrent: async () => 90n,
@@ -1227,6 +1270,7 @@ test("a topic record that is not hedera:testnet fails the anchor; a missing one 
     source: { kind: "paste" } as const,
     ensName: "atlas.continuum-security.eth",
     readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
+    readEnsResolver: async () => null,
     readVaultGuardian: async () => GUARDIAN,
     readBalanceCurrent: async () => 90n,
     readContractResult: async (): Promise<never> => {
