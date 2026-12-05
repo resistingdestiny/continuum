@@ -9,11 +9,15 @@ import { paymentGate } from "./gate.ts";
 import { buildManifest } from "./manifest.ts";
 import { runJob, sanitize } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
+import { tryOldKey } from "./old-key.ts";
 
 // Owner and deploy keys never live in the API process (they stay in .env.owner for scripts).
 assertNoOwnerKeys("continuum-api");
 
 const app = express();
+// The public site is reached through a reverse proxy. Trust the first hop so
+// req.ip is the client address from X-Forwarded-For, not the proxy itself.
+app.set("trust proxy", 1);
 app.use(cors());
 app.use(express.json({ limit: "256kb" }));
 
@@ -204,6 +208,7 @@ app.get("/api/ledger", async (_req, res, next) => {
 });
 
 app.post("/api/demo/run-exercise", (req, res) => void runDemoExercise(req, res));
+app.post("/api/demo/try-old-key", (req, res) => void tryOldKey(req, res));
 
 app.get("/api/events", (_req, res) => {
   res.json(store.list<TimelineEvent>("event", { limit: 200 }));

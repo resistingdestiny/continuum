@@ -8,6 +8,7 @@ import { Panel } from "@/components/panel";
 import { HashValue } from "@/components/primitives";
 import { formatBaseUnits, formatHbar } from "@/lib/format";
 import { latestPassingRun } from "@/lib/judge-links";
+import { OldKeyTryPanel } from "@/components/old-key-try";
 
 /**
  * Published proof links, copied from docs/EVIDENCE.md, README.md and SPONSORS.md.
@@ -145,7 +146,7 @@ export default function JudgesPage() {
             <p className="mt-1 text-sm text-ink-3">
               A key Continuum already replaced tries to move money out of the vault. Watch the vault refuse it on chain.
             </p>
-            {/* old-key-try mounts here */}
+            <OldKeyTryPanel />
           </section>
 
           <div className="rounded-lg border border-line bg-paper p-5">
