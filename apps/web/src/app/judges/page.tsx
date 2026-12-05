@@ -9,6 +9,7 @@ import { HashValue } from "@/components/primitives";
 import { formatBaseUnits, formatHbar } from "@/lib/format";
 import { latestPassingRun } from "@/lib/judge-links";
 import { OldKeyTryPanel } from "@/components/old-key-try";
+import { PermissionMatrix } from "@/components/diagrams/permission-matrix";
 
 /**
  * Published proof links, copied from docs/EVIDENCE.md, README.md and SPONSORS.md.
@@ -163,6 +164,8 @@ export default function JudgesPage() {
           </div>
         </div>
       </section>
+
+      <PermissionMatrix />
 
       <section className="space-y-4">
         <h2 className="text-xl font-semibold tracking-tight text-ink">What to look at for each prize</h2>
