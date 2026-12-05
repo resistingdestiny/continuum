@@ -23,6 +23,8 @@ export interface Deps {
   customerAgent: (agentId: string) => CustomerAgent;
   /** Optional autonomous input purchase (x402 expense). */
   externalInput?: ExternalInputPurchase;
+  /** Override the fresh vault-state read (tests). */
+  readVaultState?: (vault: EvmAddress) => Promise<VaultState>;
 }
 
 let overrides: Partial<Deps> = {};
@@ -53,6 +55,7 @@ export async function getGuardianVault(): Promise<GuardianVaultClient> {
 
 /** Fresh on-chain vault state. Read-only; never cached across decisions. */
 export async function readVaultState(vault: EvmAddress): Promise<VaultState> {
+  if (overrides.readVaultState) return overrides.readVaultState(vault);
   const mod = (await import("@continuum/contracts")) as Record<string, unknown>;
   const reader = mod.readVaultState as ((v: EvmAddress) => Promise<VaultState>) | undefined;
   if (reader) return reader(vault);

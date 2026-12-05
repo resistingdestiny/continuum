@@ -1,6 +1,6 @@
 # Evidence manifest
 
-Generated: 2026-12-05T10:04:46.919Z by `scripts/evidence.ts` (all inputs read live).
+Generated: 2026-12-05T10:09:18.968Z by `scripts/evidence.ts` (all inputs read live).
 
 Networks: **Hedera testnet** (chainId 296) and **Sepolia** (chainId 11155111). Testnets only; no mainnet value is involved anywhere below.
 
@@ -18,13 +18,24 @@ Continuum API: `https://continuum.benedictaltier.com` (reachable)
 |---|---|---|
 | Continuum business account (x402 payTo, purchases, HCS) | `0.0.11743330` | [account](https://hashscan.io/testnet/account/0.0.11743330) |
 | Continuum guardian (freeze / revoke / rotate only) | `0.0.11743331` | [account](https://hashscan.io/testnet/account/0.0.11743331) |
-| HCS attestation topic | `0.0.11743343` (3 messages on mirror node) | [topic](https://hashscan.io/testnet/topic/0.0.11743343) |
+| HCS attestation topic | `0.0.11743343` (4 messages on mirror node) | [topic](https://hashscan.io/testnet/topic/0.0.11743343) |
 
-## Identity (Sepolia testnet)
+## Identity
+
+### ENS names (Sepolia testnet)
 
 | Item | Value | Links |
 |---|---|---|
-| ERC8004_IDENTITY_REGISTRY | `0x8004A818BFB912233c491871b3d84c89A494BD9e` ([Sepolia Etherscan](https://sepolia.etherscan.io/address/0x8004A818BFB912233c491871b3d84c89A494BD9e)) | |
+
+### ERC-8004 agents (Hedera testnet registry)
+
+IdentityRegistry: `0x8004A818BFB912233c491871b3d84c89A494BD9e` = Hedera contract `0.0.7919997` ([HashScan](https://hashscan.io/testnet/contract/0.0.7919997))
+
+| Agent | agentId | Owner | Registration tx |
+|---|---|---|---|
+| Continuum | 330 | `0x4795cdd6c3933ad406fb246700f0563d865f46a3` | [tx](https://hashscan.io/testnet/transaction/0x564ee4dd3f5d626a687a3329733e6aee0700a22c9773f39e4e3d036389ca5a81) |
+| Atlas | 331 | `0x317b775c4f851445fe5eef5d0c2da3b6753be555` | [tx](https://hashscan.io/testnet/transaction/0xfa3aea0870a41e64d55955b9a0463d3671dc71d53b2bd18e70221f8f0f201f76) |
+
 
 ## Recovery exercises
 
