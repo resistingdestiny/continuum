@@ -4,7 +4,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 
 | Component | Owner | Status | Blocker | Branch |
 |---|---|---|---|---|
-| Shared interfaces, root config, API wiring, go-live | lead (Claude) | 12:56Z: definition of done met on the public URL with the windowed verifier: att_a5af7906c2424f61 passes 10/10 checks (102 s run, all real txs), posture after recovery 100/100; final vault 0xaa371836a5af0f049e32be72ddeb81a865610b4a; Kimi quota out 10:41-14:35Z, workstreams continue on Grok | external revenue needs outside teams | main |
+| Shared interfaces, root config, API wiring, go-live | lead (Claude) | 11:35Z: definition of done met on the public URL with the windowed verifier: att_a5af7906c2424f61 passes 10/10 checks (102 s run, all real txs), posture after recovery 100/100; final vault 0xaa371836a5af0f049e32be72ddeb81a865610b4a; Kimi quota out 10:41-14:35Z, workstreams continue on Grok | external revenue needs outside teams | main |
 | Hedera accounts + funding + HCS topic | lead | done 09:50Z: 7 ECDSA accounts (0.0.11743329-35), topic 0.0.11743343 | | main |
 | Vault contract + deploy + TS client | Kimi 1 | done: vault 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 funded 40 HBAR, smoke passed, 20 forge tests green | none | ws/contracts |
 | Security agent (LLM + policy + orchestration) | Kimi 2 | exercise lock, policy-gated freeze, signal checks, and review tests in; 44 package tests green | none | ws/security-agent |
