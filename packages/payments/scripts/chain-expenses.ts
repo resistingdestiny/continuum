@@ -1,0 +1,71 @@
+/**
+ * Read-only: classify HBAR that left the business account, from the public
+ * mirror node. No key is read or printed.
+ *
+ * Run: pnpm exec tsx packages/payments/scripts/chain-expenses.ts
+ */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+// A throwaway store, so this script never writes the box's ledger.
+process.env.CONTINUUM_DB = join(mkdtempSync(join(tmpdir(), "chain-expenses-")), "empty.db");
+
+const { env } = await import("@continuum/shared");
+const { readChainExpenses, inputSellersFrom } = await import("../src/expenses.ts");
+const { formatBaseUnits } = await import("../src/format.ts");
+
+const accountId = env.req("CONTINUUM_ACCOUNT_ID");
+const chain = await readChainExpenses(accountId, { sellers: inputSellersFrom([]) });
+
+function hbar(tinybars: string): string {
+  return `${formatBaseUnits(tinybars, 8)} HBAR (${tinybars} tinybars)`;
+}
+
+const bySeller = new Map<string, { count: number; total: bigint }>();
+for (const item of chain.paidInputs) {
+  const seller = item.counterparty ?? "unknown";
+  const cur = bySeller.get(seller) ?? { count: 0, total: 0n };
+  cur.count += 1;
+  cur.total += BigInt(item.amount);
+  bySeller.set(seller, cur);
+}
+
+console.log(`business account ${accountId}`);
+console.log(`mirror ${env.mirrorNodeUrl()}`);
+console.log(`window: full history (no local ledger entries on this box to bound it)`);
+console.log("");
+console.log(`paid inputs: ${chain.paidInputs.length}  total ${hbar(chain.paidInputsTotal)}`);
+if (bySeller.size === 0) console.log("  (none; no seller list on this box, and no recorded paid-input entries)");
+for (const [seller, agg] of bySeller) {
+  console.log(`  seller ${seller}: ${agg.count}  ${hbar(agg.total.toString())}`);
+}
+console.log(`network fees: ${chain.networkFees.length}  total ${hbar(chain.networkFeesTotal)}`);
+console.log(`other outflows: ${chain.otherOutflows.length}  total ${hbar(chain.otherOutflowsTotal)}`);
+
+// The ledger on this box is not the live one. Count how many of these debits
+// a local data/continuum.db would already have recorded, if that file exists.
+const localDb = join(env.repoRoot, "data", "continuum.db");
+let recorded = 0;
+let localRows = 0;
+try {
+  const db = new DatabaseSync(localDb, { readOnly: true });
+  const rows = db.prepare(`SELECT json FROM docs WHERE kind = 'payment'`).all() as { json: string }[];
+  localRows = rows.length;
+  const known = new Set<string>();
+  for (const row of rows) {
+    const doc = JSON.parse(row.json) as { transactionId?: string; paymentId?: string };
+    if (doc.transactionId) known.add(doc.transactionId);
+    if (doc.paymentId) known.add(doc.paymentId);
+  }
+  const debits = [...chain.paidInputs, ...chain.networkFees, ...chain.otherOutflows];
+  recorded = new Set(debits.map((d) => d.transactionId).filter((id) => known.has(id))).size;
+  console.log("");
+  console.log(`local ledger ${localDb}: ${localRows} payment rows, ${recorded} of ${new Set(debits.map((d) => d.transactionId)).size} chain debit transactions already recorded`);
+  console.log("that file is this box's store, not the live deployment's ledger");
+} catch {
+  console.log("");
+  console.log(`local ledger: no data/continuum.db on this box, so 0 of these debits are recorded here`);
+  console.log("the live deployment keeps its own store; this box's data/ directory is not that ledger");
+}

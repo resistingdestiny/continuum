@@ -21,7 +21,7 @@ export interface MirrorTransaction {
   transfers?: MirrorTransfer[];
   token_transfers?: { token_id: string; account: string; amount: number; is_approval?: boolean }[];
 }
-interface TransactionListPage {
+export interface TransactionListPage {
   transactions?: MirrorTransaction[];
   links?: { next?: string | null };
 }
@@ -42,11 +42,6 @@ async function getJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-/**
- * Pick the consensus entry that matters when the mirror node returns one row
- * per nonce/duplicate of a transaction id. A SUCCESS entry wins; otherwise
- * the first row (so a genuine failure is still visible).
- */
 /**
  * The record that decides a transaction's outcome: the parent (nonce 0). Child records (nonce > 0,
  * e.g. an auto-created account) never stand in for it; among duplicate parents a SUCCESS wins.
@@ -92,15 +87,62 @@ export async function getAccount(idOrAddress: string): Promise<MirrorAccount | u
   return (await res.json()) as MirrorAccount;
 }
 
-/** Transactions touching an account, oldest first (bounded). */
+/** Transactions touching an account, oldest first (bounded, one page). */
 export async function accountTransactions(
   accountId: string,
   opts: { order?: "asc" | "desc"; limit?: number } = {},
 ): Promise<MirrorTransaction[]> {
+  const page = await accountTransactionsPage(accountId, opts);
+  return page.transactions ?? [];
+}
+
+/**
+ * One page of an account's transactions. `links.next` is the mirror node's
+ * continuation path; pass it back as `next` to walk the rest.
+ */
+export async function accountTransactionsPage(
+  accountId: string,
+  opts: { order?: "asc" | "desc"; limit?: number; timestamp?: string; next?: string } = {},
+): Promise<TransactionListPage> {
   const base = env.mirrorNodeUrl().replace(/\/+$/, "");
-  const url = `${base}/api/v1/transactions?account.id=${encodeURIComponent(accountId)}&order=${opts.order ?? "asc"}&limit=${opts.limit ?? 10}`;
-  const body = await getJson<TransactionListPage>(url);
-  return body.transactions ?? [];
+  if (opts.next) {
+    const path = opts.next.startsWith("http") ? opts.next : `${base}${opts.next.startsWith("/") ? "" : "/"}${opts.next}`;
+    return getJson<TransactionListPage>(path);
+  }
+  const params = new URLSearchParams({
+    "account.id": accountId,
+    order: opts.order ?? "asc",
+    limit: String(opts.limit ?? 100),
+  });
+  if (opts.timestamp) params.set("timestamp", `gte:${opts.timestamp}`);
+  return getJson<TransactionListPage>(`${base}/api/v1/transactions?${params}`);
+}
+
+/**
+ * Every transaction touching an account, oldest first, following `links.next`.
+ * `fromTimestamp` is an inclusive lower bound (`seconds.nanos`). Pages are
+ * capped so a busy account cannot turn one read into an unbounded crawl.
+ */
+export async function accountTransactionsAll(
+  accountId: string,
+  opts: { fromTimestamp?: string; pageSize?: number; maxPages?: number } = {},
+): Promise<MirrorTransaction[]> {
+  const out: MirrorTransaction[] = [];
+  let next: string | undefined;
+  const maxPages = opts.maxPages ?? 50;
+  for (let page = 0; page < maxPages; page++) {
+    const body = await accountTransactionsPage(accountId, {
+      order: "asc",
+      limit: opts.pageSize ?? 100,
+      timestamp: next ? undefined : opts.fromTimestamp,
+      next,
+    });
+    out.push(...(body.transactions ?? []));
+    const link = body.links?.next;
+    if (!link) break;
+    next = link;
+  }
+  return out;
 }
 
 /** Transactions at an exact consensus timestamp (used to find an account's creation record). */

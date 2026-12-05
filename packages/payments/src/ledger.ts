@@ -17,6 +17,13 @@ import {
 import { HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
 import { classifyCounterparty } from "./classify.ts";
 import { getTransaction, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
+import {
+  earliestEntryTimestamp,
+  inputSellersFrom,
+  readChainExpenses,
+  type ChainExpense,
+  type ChainExpenses,
+} from "./expenses.ts";
 
 export const ledger: Ledger = {
   async record(p: PaymentRecord): Promise<void> {
@@ -84,24 +91,84 @@ async function recheckExternalRevenue(entries: PaymentRecord[]): Promise<Payment
   return out;
 }
 
+/** Consensus-time lower bound: the earliest recorded entry, unless overridden. */
+function expenseStart(entries: PaymentRecord[], override?: string): string | undefined {
+  if (override) return override;
+  if (process.env.LEDGER_EXPENSE_FROM) return process.env.LEDGER_EXPENSE_FROM;
+  return earliestEntryTimestamp(entries.map((p) => p.timestamp));
+}
+
+/**
+ * Expenses from the business account's chain history. Paid inputs are HBAR
+ * sent to a known seller; network fees use the per-transaction fee share;
+ * everything else that left the account is an other outflow. Recorded entries
+ * stay on the summary so a purchase can still be linked to its local record.
+ * Falls back to the recorded totals when the mirror node cannot be read.
+ */
+export async function chainExpenseView(
+  entries: PaymentRecord[],
+  opts: { fromTimestamp?: string } = {},
+): Promise<ChainExpenses | undefined> {
+  const accountId = env.opt("CONTINUUM_ACCOUNT_ID");
+  if (!accountId) return undefined;
+  const sellers = inputSellersFrom(
+    entries
+      .filter((p) => p.direction === "expense" && p.serviceType === "external_input")
+      .map((p) => p.serviceProviderAccount),
+  );
+  return readChainExpenses(accountId, { fromTimestamp: expenseStart(entries, opts.fromTimestamp), sellers });
+}
+
 export async function ledgerSummary(): Promise<LedgerSummary> {
   const entries = await recheckExternalRevenue(await ledger.list());
-  let networkFees = 0n;
+  let chain: ChainExpenses | undefined;
   let feesNote: string | undefined;
   try {
-    networkFees = await ownNetworkFeesTinybars();
+    chain = await chainExpenseView(entries);
   } catch {
-    feesNote = "mirror node unreachable; network fees not included";
+    feesNote = "mirror node unreachable; expenses taken from recorded entries only";
   }
-  const summary: LedgerSummary = {
+  let networkFees = chain?.networkFeesTotal;
+  if (networkFees === undefined) {
+    try {
+      networkFees = (await ownNetworkFeesTinybars()).toString();
+    } catch {
+      networkFees = "0";
+      feesNote ??= "mirror node unreachable; network fees not included";
+    }
+  }
+  const summary: LedgerSummary & {
+    expenses: LedgerSummary["expenses"] & {
+      paidInputCount?: number;
+      otherOutflows?: string;
+      otherOutflowCount?: number;
+      chain?: {
+        paidInputs: ChainExpense[];
+        networkFees: ChainExpense[];
+        otherOutflows: ChainExpense[];
+      };
+    };
+  } = {
     asOf: nowIso(),
     revenue: {
       external: sum(entries, (p) => p.direction === "revenue" && p.externalCounterparty).toString(),
       demo: sum(entries, (p) => p.direction === "revenue" && !p.externalCounterparty).toString(),
     },
     expenses: {
-      paidInputs: sum(entries, (p) => p.direction === "expense").toString(),
-      networkFees: networkFees.toString(),
+      paidInputs: chain?.paidInputsTotal ?? sum(entries, (p) => p.direction === "expense").toString(),
+      networkFees,
+      ...(chain
+        ? {
+            paidInputCount: chain.paidInputs.length,
+            otherOutflows: chain.otherOutflowsTotal,
+            otherOutflowCount: chain.otherOutflows.length,
+            chain: {
+              paidInputs: chain.paidInputs,
+              networkFees: chain.networkFees,
+              otherOutflows: chain.otherOutflows,
+            },
+          }
+        : {}),
     },
     asset: "HBAR",
     assetDecimals: HBAR_DECIMALS,
@@ -119,6 +186,15 @@ export interface ReconcileMismatch {
   expected: string;
   actual: string;
 }
+/** A chain debit the local ledger has no entry for. Reported, not a failure. */
+export interface UnrecordedDebit {
+  transactionId: string;
+  txUrl: string;
+  kind: ChainExpense["kind"];
+  amount: string;
+  counterparty?: string;
+}
+
 export interface ReconcileReport {
   checkedAt: string;
   mirrorNode: string;
@@ -127,6 +203,8 @@ export interface ReconcileReport {
   mismatches: ReconcileMismatch[];
   /** Records whose mirror-node read failed (timeout, 5xx): neither confirmed nor counted as missing. */
   unreadable: { paymentId: string; error: string }[];
+  /** Chain debits of the business account with no local ledger entry. */
+  unrecorded: UnrecordedDebit[];
   networkFeesTinybars: { continuum: string; guardian: string };
   ok: boolean;
 }
@@ -241,6 +319,28 @@ export async function reconcile(): Promise<ReconcileReport> {
     continuum: continuum ? (await networkFeesPaidBy(continuum).catch(() => 0n)).toString() : "0",
     guardian: guardian ? (await networkFeesPaidBy(guardian).catch(() => 0n)).toString() : "0",
   };
+  // Chain debits with no local entry are reported, never treated as a failure.
+  // `ok` stays about recorded entries matching what the chain shows.
+  let unrecorded: UnrecordedDebit[] = [];
+  if (continuum) {
+    try {
+      const chain = await chainExpenseView(entries);
+      if (chain) {
+        const known = new Set(entries.map((p) => p.transactionId));
+        unrecorded = [...chain.paidInputs, ...chain.networkFees, ...chain.otherOutflows]
+          .filter((d) => !known.has(d.transactionId))
+          .map((d) => ({
+            transactionId: d.transactionId,
+            txUrl: d.txUrl,
+            kind: d.kind,
+            amount: d.amount,
+            ...(d.counterparty ? { counterparty: d.counterparty } : {}),
+          }));
+      }
+    } catch {
+      /* a chain-history read failure does not fail the recorded-entry checks */
+    }
+  }
   return {
     checkedAt: nowIso(),
     mirrorNode: env.mirrorNodeUrl(),
@@ -248,6 +348,7 @@ export async function reconcile(): Promise<ReconcileReport> {
     settled,
     mismatches,
     unreadable,
+    unrecorded,
     networkFeesTinybars: fees,
     ok: mismatches.length === 0 && unreadable.length === 0,
   };

@@ -33,7 +33,13 @@ external inputs.
   re-reads every settled and pending payment on the mirror node (amount, payer,
   payee, success), upgrades a pending record once the mirror node confirms it,
   and totals our own network fees. When the mirror node returns several rows
-  for one transaction id, the SUCCESS row is the one checked.
+  for one transaction id, the parent SUCCESS row is the one checked.
+- `expenses.ts` — HBAR that left the business account, read from the mirror
+  node (paginated, oldest first, parent records only). A debit to a known
+  input seller is a paid input; the per-transaction fee share is a network
+  fee; anything else is an other outflow. The ledger summary reports those
+  totals. `reconcile()` lists chain debits with no local entry as unrecorded;
+  that list does not fail the check.
 - `classify.ts` — the external-revenue boundary (below).
 
 ## How external revenue is decided
