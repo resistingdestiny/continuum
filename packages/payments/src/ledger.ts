@@ -20,6 +20,7 @@ import { HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
 import { classifyCounterparty } from "./classify.ts";
 import {
   createAccountHistoryWalk,
+  pinnedHistory,
   getTransaction,
   mirrorTxId,
   networkFeesPaidBy,
@@ -183,14 +184,18 @@ export async function chainRevenueView(
   });
 }
 
+/** One history walk for the process, so repeated ledger reads inside 45 s do not walk the mirror again. */
+const sharedHistory = createAccountHistoryWalk();
+
 export async function ledgerSummary(): Promise<LedgerSummary> {
   const entries = await recheckExternalRevenue(await ledger.list());
   let chain: ChainExpenses | undefined;
   let incoming: ChainRevenue | undefined;
   let feesNote: string | undefined;
   let source: "chain" | "recorded" = "recorded";
-  // One cached walk for this request, so revenue and expenses classify the same pages.
-  const history = createAccountHistoryWalk();
+  // The shared walk is cached for 45 s across requests; the pinned view keeps this
+  // request on one walk, so revenue and expenses classify the same pages.
+  const history = pinnedHistory(sharedHistory);
   const fromTimestamp = chainHistoryStart();
   try {
     chain = await chainExpenseView(entries, { fromTimestamp, history });
@@ -432,7 +437,7 @@ export async function reconcile(): Promise<ReconcileReport> {
   let chain: ChainExpenses | undefined;
   if (continuum) {
     try {
-      chain = await chainExpenseView(entries, { history: createAccountHistoryWalk(), fromTimestamp: chainHistoryStart() });
+      chain = await chainExpenseView(entries, { history: pinnedHistory(sharedHistory), fromTimestamp: chainHistoryStart() });
       if (chain) {
         chainRead = { ok: true, truncated: chain.truncated };
         const known = recordedKeys(entries.flatMap((p) => [p.transactionId, p.paymentId]));

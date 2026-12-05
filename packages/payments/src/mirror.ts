@@ -228,6 +228,26 @@ export function createAccountHistoryWalk(ttlMs = HISTORY_CACHE_MS): AccountHisto
 }
 
 /**
+ * A per-request view over a shared source: the first load of each account and window
+ * is reused for the rest of the request, so expenses and revenue classify the same
+ * pages even if the shared cache expires between their two reads.
+ */
+export function pinnedHistory(source: AccountHistorySource): AccountHistorySource {
+  const seen = new Map<string, Promise<AccountHistory>>();
+  return {
+    load(accountId, opts = {}) {
+      const key = historyCacheKey(accountId, opts);
+      let pending = seen.get(key);
+      if (!pending) {
+        pending = source.load(accountId, opts);
+        seen.set(key, pending);
+      }
+      return pending;
+    },
+  };
+}
+
+/**
  * Process-wide history cache, same 45 second window and the same failure rule.
  * A ledger request should pass `createAccountHistoryWalk` instead, so one
  * request cannot mix two walks.

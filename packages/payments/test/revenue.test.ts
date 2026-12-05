@@ -236,3 +236,24 @@ test("a truncated history is reported", async () => {
   assert.equal(view.total, "0");
   assert.equal(view.unrecordedCount, 0);
 });
+
+test("a pinned request view keeps its first walk even after the shared cache expires", async () => {
+  const { pinnedHistory } = await import("../src/mirror.ts");
+  let loads = 0;
+  const shared = {
+    load: async () => {
+      loads++;
+      return { transactions: [], truncated: false, pages: loads };
+    },
+  };
+  const request = pinnedHistory(shared);
+  const a = await request.load("0.0.1", { fromTimestamp: "1" });
+  const b = await request.load("0.0.1", { fromTimestamp: "1" });
+  assert.equal(loads, 1);
+  assert.equal(a, b);
+  await request.load("0.0.1", { fromTimestamp: "2" });
+  assert.equal(loads, 2, "another window is its own walk");
+  const next = pinnedHistory(shared);
+  await next.load("0.0.1", { fromTimestamp: "1" });
+  assert.equal(loads, 3, "a new request goes back to the shared source");
+});
