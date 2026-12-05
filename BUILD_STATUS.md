@@ -13,7 +13,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | older documents take the vault from the rotation and report a legacy outcome for the missing refused-call field; re-run script checks the digest and signer itself | none | ws/recovery |
 | Frontend + deploy | Kimi 6 | live: judge page, hot-key comparison, be-a-customer page, browser check page; diagram polish, times from the leaked key, owner row | none | ws/web |
 | Old-key try (API + component) | api-oldkey | live: POST /api/demo/try-old-key mounted on /judges; sends only on a NotExecutor dry run, fees counted per sent attempt, 3 per visitor, 30 and 3 HBAR per day | live send happens after merge, this box holds no keys | ws/api-oldkey |
-| Browser attestation check | web-check | check page lists every host, suggestion is on request, a cleared name stays empty | none | ws/web-check |
+| Browser attestation check | web-check | one verdict banner; anchor pinned to the ENS topic; typed name must match the vault; suggest fills the box and shows the note | none | ws/web-check |
 | DeFi execution | Kimi 7 | done: final vault 0x8eea840badea6049e5161079515c22669c5356a9 live, swaps both directions + HCS audit confirmed, runTreasuryCycle exported for the recovery flow, 23 forge tests green | none | ws/defi |
 | Independent QA | Kimi 8 | done: findings fixed on main with tests | | ws/review |
 | PQ identity statements (optional) | Kimi 9 | done 10:00Z: ML-DSA-65 statements + verify + tests; hashes published to HCS topic 0.0.11743343 seq 2 | | ws/pq |

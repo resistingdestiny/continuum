@@ -7,13 +7,21 @@
  * The ENS name used for the guardian and identity checks is the one the caller
  * passes in. This module never reads process.env and never signs or sends a transaction.
  */
-import { isAddress, recoverMessageAddress, type Hex } from "viem";
+import { createPublicClient, http, isAddress, recoverMessageAddress, type Hex } from "viem";
+import { hederaTestnet } from "viem/chains";
 import { ENS_KEYS } from "@continuum/shared/ens-records";
 import type { RecoveryAttestation, TxRef } from "@continuum/shared/schemas";
-import { compareAnchoredTxs, txIdOf } from "@continuum/recovery/boundaries";
+import {
+  compareAnchoredTxs,
+  legacyConsistent,
+  legacyOutcome,
+  predatesRefusedCallField,
+  REFUSED_CALL_SKIP_DETAIL,
+  txIdOf,
+} from "@continuum/recovery/boundaries";
 import { evidenceDigest } from "@continuum/recovery/digest";
 import { getContractResult, getTopicMessage, type MirrorClient } from "@continuum/recovery/mirror";
-import { verifyRecovery, type VerifierEndpoints } from "@continuum/recovery/verify";
+import { VAULT_ABI, verifyRecovery, type VerifierEndpoints } from "@continuum/recovery/verify";
 import { resolveEnsLive, recordOf } from "./ens";
 
 export const CONTINUUM_ENS = "continuum-security.eth";
@@ -32,6 +40,34 @@ export const SEPOLIA_RPC_URL = `https://${PUBLIC_HOSTS.sepoliaRpc}`;
 export const PUBLIC_API_ORIGIN = `https://${PUBLIC_HOSTS.api}`;
 
 export type StepStatus = "pass" | "fail" | "skipped";
+
+export type BannerKind = "pass" | "fail" | "incomplete" | "legacy";
+
+export interface CheckBanner {
+  kind: BannerKind;
+  /** Short label shown at the top: PASS, FAIL, INCOMPLETE, or LEGACY. */
+  label: string;
+  /** The outcome sentence. For LEGACY this is the shared legacy outcome text. */
+  text: string;
+}
+
+/** Steps that must run whenever the document can be checked. The document step is not one of them. */
+const REQUIRED_STEP_IDS = new Set([
+  "signer",
+  "anchor",
+  "rotation_by_guardian",
+  "attack_refused",
+  "old_authority_rejected",
+  "permitted_payment",
+  "treasury_reconciliation",
+  "identity_continuity",
+]);
+
+/**
+ * Notes the page adds beside the verifier. A skip here is not a gap in the
+ * document, so it does not turn a legacy outcome into incomplete.
+ */
+const NOTE_STEP_IDS = new Set(["ens_update_tx"]);
 
 export interface CheckStep {
   id: string;
@@ -52,6 +88,12 @@ export interface BrowserCheckResult {
   skipped: number;
   /** Steps that ran (pass or fail). Skipped steps are not in the denominator. */
   ran: number;
+  /**
+   * One verdict for the page. FAIL if any counted step failed. INCOMPLETE if a
+   * required step was skipped. LEGACY for a document that predates the refused-call
+   * field and whose only gap is that check. Otherwise PASS.
+   */
+  banner: CheckBanner;
   /**
    * Set when the chain checks could not run, so the recorded testResult is the
    * only verdict. Absent when the chain was re-read.
@@ -128,6 +170,41 @@ export interface SignerCheckInput {
   ensSigner: string | null;
 }
 
+/**
+ * The typed name must publish this vault as continuum.treasury. A mismatch fails
+ * the identity and guardian steps: the name is not this vault's name.
+ */
+/** Address comparison that does not require a mixed-case checksum. */
+function sameAddress(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  if (!isAddress(a, { strict: false }) || !isAddress(b, { strict: false })) return false;
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+export function treasuryMatchesVault(record: string | null | undefined, vault: string | undefined): { ok: boolean; detail: string } {
+  if (!vault) return { ok: false, detail: "no vault to compare with continuum.treasury" };
+  if (!record) return { ok: false, detail: `continuum.treasury is unset, so the name is not tied to vault ${vault}` };
+  if (!isAddress(record, { strict: false })) return { ok: false, detail: `continuum.treasury is ${record}, which is not an address` };
+  if (!sameAddress(record, vault)) {
+    return { ok: false, detail: `continuum.treasury is ${record}, not this attestation's vault ${vault}` };
+  }
+  return { ok: true, detail: `continuum.treasury is ${record}, the same as this attestation's vault` };
+}
+
+/** The guardian record must be the address the vault itself names. */
+export function guardianMatchesVault(ensGuardian: string | null | undefined, onChain: string | undefined): { ok: boolean; detail: string } {
+  if (!ensGuardian || !isAddress(ensGuardian, { strict: false })) {
+    return { ok: false, detail: `continuum.guardian is ${ensGuardian ?? "unset"}, so it cannot be compared with the vault` };
+  }
+  if (!onChain || !isAddress(onChain, { strict: false })) {
+    return { ok: false, detail: `the vault's guardian() was not read (${onChain ?? "unset"})` };
+  }
+  if (!sameAddress(ensGuardian, onChain)) {
+    return { ok: false, detail: `continuum.guardian is ${ensGuardian}, but the vault's guardian() is ${onChain}` };
+  }
+  return { ok: true, detail: `continuum.guardian ${ensGuardian} matches the vault's guardian()` };
+}
+
 /** The recovered key must match both the document and the live ENS record. */
 export function signerMatches(input: SignerCheckInput): { passed: boolean; detail: string } {
   const recovered = input.recovered.toLowerCase();
@@ -174,9 +251,20 @@ export interface AnchorCheck {
  * topic must be the one published on ENS. Tx ids are compared with the same function
  * the server uses when it publishes.
  */
+export interface AnchorMessage {
+  topic_id?: string;
+  sequence_number?: number;
+}
+
 export function checkAnchor(args: {
+  /** Topic the document names. */
   topicId: string;
+  /** Sequence the document names. */
+  sequenceNumber: number;
+  /** Topic id from continuum.attestation-topic. */
   ensTopicId: string;
+  /** The message the mirror returned, including its own topic and sequence. */
+  message: AnchorMessage;
   decoded: Record<string, unknown>;
   att: Pick<
     RecoveryAttestation,
@@ -188,22 +276,37 @@ export function checkAnchor(args: {
     | "verificationTransaction"
     | "rejectedOldAuthorityTransaction"
     | "ensUpdateTransaction"
+    | "attackTransaction"
   >;
 }): AnchorCheck {
   if (args.topicId !== args.ensTopicId) {
-    return { passed: false, detail: `message topic ${args.topicId} is not the ENS topic ${args.ensTopicId}` };
+    return { passed: false, detail: `document topic ${args.topicId} is not the ENS topic ${args.ensTopicId}` };
+  }
+  if (args.message.topic_id !== args.ensTopicId) {
+    return {
+      passed: false,
+      detail: `mirror returned topic ${args.message.topic_id ?? "(none)"}, not the ENS topic ${args.ensTopicId}`,
+    };
+  }
+  if (args.message.sequence_number !== args.sequenceNumber) {
+    return {
+      passed: false,
+      detail: `mirror returned sequence ${String(args.message.sequence_number)}, not the document's ${args.sequenceNumber}`,
+    };
   }
   const idOk = args.decoded.attestationId === args.att.attestationId;
   const hashOk = args.decoded.evidenceHash === args.att.evidenceHash;
+  const sigOk = args.decoded.signature === args.att.signature;
   const txs = compareAnchoredTxs(args.decoded.txs, args.att);
-  const passed = idOk && hashOk && txs.passed;
+  const passed = idOk && hashOk && sigOk && txs.passed;
   return {
     passed,
     detail: passed
-      ? `topic ${args.topicId} carries attestation ${args.att.attestationId} and hash ${args.att.evidenceHash}; ${txs.detail}`
+      ? `topic ${args.message.topic_id} sequence ${args.message.sequence_number} carries attestation ${args.att.attestationId}, its hash and its signature; ${txs.detail}`
       : [
-          idOk ? "id matches" : `id ${String(args.decoded.attestationId)} != ${args.att.attestationId}`,
-          hashOk ? "hash matches" : `hash ${String(args.decoded.evidenceHash)} != ${args.att.evidenceHash}`,
+          idOk ? "id matches" : `anchored id ${String(args.decoded.attestationId)} != document ${args.att.attestationId}`,
+          hashOk ? "hash matches" : `anchored hash ${String(args.decoded.evidenceHash)} != document ${args.att.evidenceHash}`,
+          sigOk ? "signature matches" : "anchored signature does not match the document",
           txs.detail,
         ].join("; "),
   };
@@ -255,7 +358,14 @@ export function planChainChecks(att: RecoveryAttestation, ensName: string | unde
 
   const rotation = att.replacementTransaction ?? att.revocationTransaction;
   if (!rotation) lack("rotation_by_guardian", "no rotation transaction in the document");
-  if (!att.attackTransaction) lack("attack_refused", "no attack transaction in the document (attestations issued before this field omit it)");
+  if (!att.attackTransaction) {
+    lack(
+      "attack_refused",
+      predatesRefusedCallField(att)
+        ? REFUSED_CALL_SKIP_DETAIL
+        : "no attack transaction in the document, and it was issued after that field was added",
+    );
+  }
   if (!att.rejectedOldAuthorityTransaction) lack("old_authority_rejected", "no rejected-old-authority transaction in the document");
   if (!att.verificationTransaction) lack("permitted_payment", "no permitted payment transaction in the document");
   if (!rotation || !att.verificationTransaction) {
@@ -327,15 +437,63 @@ export function chainStep(
   return step(name, title, ran.passed ? "pass" : "fail", ran.detail, hosts);
 }
 
+/** Steps that count toward the banner. Fetching the document is not a check. */
+export function countedSteps(steps: CheckStep[]): CheckStep[] {
+  return steps.filter((s) => s.id !== "document");
+}
+
+/**
+ * One banner. A failure wins. A required skip is incomplete, unless the document
+ * predates the refused-call field and that check is the only gap: then it is legacy.
+ * The document step is not counted.
+ */
+export function verdictBanner(steps: CheckStep[], predates: boolean): CheckBanner {
+  const counted = countedSteps(steps);
+  const failed = counted.filter((s) => s.status === "fail");
+  if (failed.length > 0) {
+    return {
+      kind: "fail",
+      label: "FAIL",
+      text: `${failed.length} check${failed.length === 1 ? "" : "s"} failed. A skipped check is not a pass.`,
+    };
+  }
+  const asChecks = counted
+    .filter((s) => !NOTE_STEP_IDS.has(s.id))
+    .map((s) => ({
+      name: s.id,
+      passed: s.status === "pass",
+      status: (s.status === "skipped" ? "skip" : s.status) as "pass" | "fail" | "skip",
+      detail: s.read,
+    }));
+  if (predates && legacyConsistent(asChecks)) {
+    return { kind: "legacy", label: "LEGACY", text: legacyOutcome(asChecks) };
+  }
+  const requiredSkip = counted.filter((s) => s.status === "skipped" && REQUIRED_STEP_IDS.has(s.id));
+  if (requiredSkip.length > 0) {
+    return {
+      kind: "incomplete",
+      label: "INCOMPLETE",
+      text: `${requiredSkip.length} required check${requiredSkip.length === 1 ? "" : "s"} did not run: ${requiredSkip.map((s) => s.title).join(", ")}. A skipped check is not a pass.`,
+    };
+  }
+  const passed = counted.filter((s) => s.status === "pass").length;
+  return {
+    kind: "pass",
+    label: "PASS",
+    text: `${passed} of ${counted.length} checks passed in your browser.`,
+  };
+}
+
 export function summarise(
   steps: CheckStep[],
   hosts: string[],
   attestationId: string,
-  extra?: { verdictNote?: string; vaultNote?: string },
+  extra?: { verdictNote?: string; vaultNote?: string; predates?: boolean },
 ): BrowserCheckResult {
-  const passed = steps.filter((s) => s.status === "pass").length;
-  const failed = steps.filter((s) => s.status === "fail").length;
-  const skipped = steps.filter((s) => s.status === "skipped").length;
+  const counted = countedSteps(steps);
+  const passed = counted.filter((s) => s.status === "pass").length;
+  const failed = counted.filter((s) => s.status === "fail").length;
+  const skipped = counted.filter((s) => s.status === "skipped").length;
   return {
     attestationId,
     steps,
@@ -344,6 +502,7 @@ export function summarise(
     failed,
     skipped,
     ran: passed + failed,
+    banner: verdictBanner(steps, extra?.predates === true),
     verdictNote: extra?.verdictNote,
     vaultNote: extra?.vaultNote,
   };
@@ -408,12 +567,12 @@ export async function fetchEnsSuggestion(
 }
 
 /**
- * Keep a name the user typed or cleared. A suggestion may fill the box only
- * when the user has not touched it.
+ * What a Suggest click writes. A returned name fills the box, even if the user
+ * had typed or cleared one. A failed suggestion leaves the box as it is.
  */
-export function ensNameAfterTouch(current: string, touched: boolean, suggestion: string | undefined): string {
-  if (touched) return current;
-  return suggestion ?? current;
+export function applySuggestion(current: string, suggestion: { ensName?: string; note: string }): { name: string; note: string; filled: boolean } {
+  if (suggestion.ensName) return { name: suggestion.ensName, note: suggestion.note, filled: true };
+  return { name: current, note: suggestion.note, filled: false };
 }
 
 /** A name the page may use. Empty or non-ENS input is treated as absent. */
@@ -470,6 +629,8 @@ export interface RunCheckOptions {
   /** Injected so unit tests never touch the network. */
   readEns?: typeof resolveEnsLive;
   readTopic?: typeof getTopicMessage;
+  /** Vault guardian() on Hedera. Injected in tests. */
+  readVaultGuardian?: (vault: string) => Promise<string>;
   /** Mirror contract result, used only when the document has no vault. */
   readContractResult?: typeof getContractResult;
   verify?: typeof verifyRecovery;
@@ -480,6 +641,7 @@ const ENS_TEXT_KEYS = [
   ENS_KEYS.attestationSigner,
   ENS_KEYS.attestationTopic,
   ENS_KEYS.guardian,
+  ENS_KEYS.treasury,
   ENS_KEYS.executionAccount,
   ENS_KEYS.credentialVersion,
 ] as const;
@@ -495,6 +657,11 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   const readEns = opts.readEns ?? resolveEnsLive;
   const readTopic = opts.readTopic ?? getTopicMessage;
   const readContractResult = opts.readContractResult ?? getContractResult;
+  const readVaultGuardian = opts.readVaultGuardian ?? (async (vault: string) => {
+    const client = createPublicClient({ chain: hederaTestnet, transport: http(HEDERA_RPC_URL) });
+    const g = await client.readContract({ address: vault as Hex, abi: VAULT_ABI, functionName: "guardian" });
+    return g as string;
+  });
   const verify = opts.verify ?? verifyRecovery;
   const ensName = normaliseEnsInput(opts.ensName);
 
@@ -598,12 +765,15 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   const mirror: MirrorClient = { baseUrl: MIRROR_URL };
   log.note(PUBLIC_HOSTS.mirror);
   if (!att.hcsReference) {
+    const current = !predatesRefusedCallField(att);
     steps.push(
       step(
         "anchor",
         "Anchor",
-        "skipped",
-        "This attestation has no HCS reference, so there is no topic and sequence to read.",
+        current ? "fail" : "skipped",
+        current
+          ? "This document was issued after the refused-call field and has no HCS reference, so the anchor cannot be read."
+          : "This attestation has no HCS reference, so there is no topic and sequence to read.",
         [],
       ),
     );
@@ -644,7 +814,9 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
       } else {
         const anchor = checkAnchor({
           topicId: att.hcsReference.topicId,
+          sequenceNumber: att.hcsReference.sequenceNumber,
           ensTopicId,
+          message: msg,
           decoded: decoded.body,
           att,
         });
@@ -711,21 +883,41 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   } else {
     log.note(PUBLIC_HOSTS.hederaRpc);
     let guardian = "";
+    let nameTied = true;
+    let tieDetail = "";
+    let guardianFail = "";
     let guardianNote = ensName
       ? `no ${ENS_KEYS.guardian} record on ${ensName}`
       : "no ENS name entered, so no guardian record was read";
     if (ensName) {
       try {
-        const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian] });
+        const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian, ENS_KEYS.treasury] });
+        const treasury = treasuryMatchesVault(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
+        nameTied = treasury.ok;
+        tieDetail = `${ensName}: ${treasury.detail}`;
         const g = recordOf(agentEns, ENS_KEYS.guardian);
-        if (g && isAddress(g)) {
-          guardian = g;
-          guardianNote = `${ENS_KEYS.guardian} on ${ensName} is ${g}`;
+        if (!treasury.ok) {
+          guardianNote = tieDetail;
         } else {
-          guardianNote = `${ENS_KEYS.guardian} on ${ensName} is ${g ?? "unset"}`;
+          let onChain: string | undefined;
+          try {
+            onChain = await readVaultGuardian(vault.address!);
+          } catch (err) {
+            guardianFail = `vault.guardian() could not be read: ${(err as Error).message}`;
+          }
+          const match = guardianMatchesVault(g, onChain);
+          if (match.ok && g) {
+            guardian = g;
+            guardianNote = `${ENS_KEYS.guardian} on ${ensName} is ${g}, and it matches vault.guardian(). ${tieDetail}`;
+          } else {
+            guardianFail = `${match.detail}. ${tieDetail}`;
+            guardianNote = guardianFail;
+          }
         }
       } catch (err) {
-        guardianNote = `could not read ${ENS_KEYS.guardian} on ${ensName}: ${(err as Error).message}`;
+        nameTied = false;
+        tieDetail = `could not read ${ensName}: ${(err as Error).message}`;
+        guardianNote = tieDetail;
       }
     }
     const endpoints: VerifierEndpoints = {
@@ -766,11 +958,18 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         continue;
       }
       const rendered = chainStep(name, chainTitle(name), found, planned, chainHosts);
-      if (name === "rotation_by_guardian") {
+      if (ensName && !nameTied && (name === "rotation_by_guardian" || name === "identity_continuity")) {
+        rendered.status = "fail";
+        rendered.read = tieDetail;
+        rendered.hosts = ensHosts;
+      } else if (name === "rotation_by_guardian" && guardianFail && rendered.status !== "skipped") {
+        rendered.status = "fail";
+        rendered.read = guardianFail;
+      } else if (name === "rotation_by_guardian") {
         rendered.read = `${guardianNote}. ${rendered.read}`;
       }
-      if (name === "identity_continuity" && ensName && rendered.status !== "skipped") {
-        rendered.read = `ENS name entered: ${ensName}. ${rendered.read}`;
+      if (name === "identity_continuity" && ensName && rendered.status === "pass") {
+        rendered.read = `ENS name entered: ${ensName}. ${tieDetail}. ${rendered.read}`;
       }
       if (vault.fromRotation && rendered.status !== "skipped") {
         rendered.read = `${vault.note}. ${rendered.read}`;
@@ -793,6 +992,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
   return summarise(steps, log.hosts, att.attestationId, {
     verdictNote,
     vaultNote: vault.note,
+    predates: predatesRefusedCallField(att),
   });
 }
 

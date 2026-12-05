@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { encodeAbiParameters, encodeErrorResult, encodeEventTopics, parseAbi, stringToHex, type Hex } from "viem";
 import type { RecoveryAttestation, TxRef } from "@continuum/shared";
+import { topicMessagePath } from "../src/mirror.ts";
 import {
   balanceBeforeTimestamp,
   checkLabel,
@@ -284,6 +285,14 @@ test("a legacy document is consistent only when the refused call is its sole gap
   const otherSkip = [...ok, skippedCheck("identity_continuity", "no ENS name")];
   assert.equal(legacyConsistent(otherSkip), false);
   assert.match(legacyOutcome(otherSkip), /1 not checked/);
+});
+
+test("topic message path encodes both segments and refuses a walk", () => {
+  assert.equal(topicMessagePath("0.0.11743343", 23), "/api/v1/topics/0.0.11743343/messages/23");
+  assert.throws(() => topicMessagePath("1/../../../0.0.X", 1), /not a Hedera topic id/);
+  assert.throws(() => topicMessagePath("0.0.1", 0), /not a positive integer/);
+  assert.throws(() => topicMessagePath("0.0.1", 1.5), /not a positive integer/);
+  assert.throws(() => topicMessagePath("0.0.1", Number.NaN), /not a positive integer/);
 });
 
 test("rotation_by_guardian requires the event signer and the tx sender", () => {

@@ -15,6 +15,18 @@ const DAILY_CAP = Number(env.opt("DEMO_DAILY_CAP") ?? 24);
 let running = false;
 
 /** Cooldown and daily cap persist in the store, so a restart does not reset them. */
+/** The paid exercise route answered with an error; status is that route's own HTTP status. */
+export class PaidRequestRefused extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+/** Status for the demo route's own answer: a refusal's 409 or 429 passes through, anything else is 503 (never 502). */
+export function demoFailureStatus(e: unknown): number {
+  return e instanceof PaidRequestRefused && (e.status === 409 || e.status === 429) ? e.status : 503;
+}
+
 function demoState(): { lastStart: number; day: string; count: number } {
   return store.get("kv", "demo-state") ?? { lastStart: 0, day: "", count: 0 };
 }
@@ -74,7 +86,7 @@ export async function runDemoExercise(req: Request, res: Response) {
       body: JSON.stringify({ agentId: atlas.agentId }),
     });
     const body = (await response.json()) as { jobId?: string; error?: string };
-    if (!response.ok || !body.jobId) throw new Error(`Paid request failed (${response.status}): ${body.error ?? "no job id"}`);
+    if (!response.ok || !body.jobId) throw new PaidRequestRefused(response.status, `Paid request failed (${response.status}): ${body.error ?? "no job id"}`);
     pre.push({
       at: nowIso(),
       step: "customer.pay",
@@ -92,9 +104,8 @@ export async function runDemoExercise(req: Request, res: Response) {
     console.error("[demo] failed:", msg);
     // Pass a refusal's own status through (429 cooling down or limit used up, 409 busy).
     // Not 502: the edge proxy replaces a 502 body with its own error page.
-    const refused = /\((409|429)\)/.exec(msg);
-    const status = refused ? Number(refused[1]) : 503;
-    const retry = /retry in (\d+)s/.exec(msg);
+    const status = demoFailureStatus(e);
+    const retry = status === 429 ? /retry in (\d+)s/.exec(msg) : null;
     if (retry) res.setHeader("Retry-After", retry[1]);
     res.status(status).json({ error: `The live exercise could not start: ${sanitize(msg).slice(0, 160)}`, steps: pre });
   } finally {
