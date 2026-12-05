@@ -70,6 +70,32 @@ const ENS_LAG_RETRIES = 6;
 const ENS_LAG_DELAY_MS = 5_000;
 
 /**
+ * Re-read ENS records while the credential-version record is older than this rotation's
+ * version: a load-balanced RPC can answer from a node a block behind the update. A record
+ * that is current, newer, missing or not a number returns at once, so re-verifying an older
+ * attestation (whose name has since moved on) never waits.
+ */
+export async function readEnsUntilCaughtUp<T extends readonly [unknown, string | null]>(
+  read: () => Promise<T>,
+  rotationVersion: bigint | undefined,
+  opts: { retries?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<{ records: T; reads: number }> {
+  const retries = opts.retries ?? ENS_LAG_RETRIES;
+  const delayMs = opts.delayMs ?? ENS_LAG_DELAY_MS;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const behind = (v: string | null) =>
+    typeof rotationVersion === "bigint" && !!v && /^\d+$/.test(v) && BigInt(v) < rotationVersion;
+  let records = await read();
+  let reads = 1;
+  for (let attempt = 0; attempt < retries && behind(records[1]); attempt++) {
+    await sleep(delayMs);
+    records = await read();
+    reads++;
+  }
+  return { records, reads };
+}
+
+/**
  * Server RPC and guardian overrides, set by the package root from env.
  * This file does not import the shared package root, so a browser bundle can
  * load the verifier without node:fs or node:sqlite.
@@ -581,15 +607,10 @@ async function runVerification(
             ensClient.getEnsText({ name, key: ENS_KEYS.executionAccount }),
             ensClient.getEnsText({ name, key: ENS_KEYS.credentialVersion }),
           ]);
-        let [execRecord, versionRecord] = await readRecords();
-        // A load-balanced RPC can answer from a node a block behind the ENS update. Re-read
-        // only while the record is older than this rotation; any other mismatch fails at once.
-        const behind = (v: string | null) =>
-          typeof rotationVersion === "bigint" && !!v && /^\d+$/.test(v) && BigInt(v) < rotationVersion;
-        for (let attempt = 0; attempt < ENS_LAG_RETRIES && behind(versionRecord); attempt++) {
-          await new Promise((r) => setTimeout(r, ENS_LAG_DELAY_MS));
-          [execRecord, versionRecord] = await readRecords();
-        }
+        // Re-read only while the record is older than this rotation; any other mismatch fails at once.
+        const {
+          records: [execRecord, versionRecord],
+        } = await readEnsUntilCaughtUp(readRecords, rotationVersion);
         // The name must still point at the replacement from this rotation, or at a
         // later executor whose credential version is strictly newer. A stale or
         // unrelated record fails.
