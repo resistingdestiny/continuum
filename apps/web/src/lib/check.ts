@@ -31,7 +31,7 @@ import {
   type MirrorClient,
 } from "@continuum/recovery/mirror";
 import { VAULT_ABI, verifyRecovery, type VerifierEndpoints } from "@continuum/recovery/verify";
-import { resolveEnsLive, recordOf } from "./ens";
+import { resolveEnsLive, recordOf, recordRead } from "./ens";
 
 export const CONTINUUM_ENS = "continuum-security.eth";
 
@@ -187,8 +187,14 @@ export function parseAttestation(raw: unknown): { ok: true; att: RecoveryAttesta
 /** The record is `hedera:testnet:0.0.N`. A bare topic id is not accepted. */
 const ENS_TOPIC = /^hedera:testnet:(\d+\.\d+\.\d+)$/;
 
-export function topicIdFromEns(record: string | null | undefined): { id?: string; reason?: string } {
-  if (!record) return { reason: "continuum.attestation-topic is unset on continuum-security.eth" };
+export function topicIdFromEns(record: string | null | undefined, readError?: string): { id?: string; reason?: string } {
+  if (!record) {
+    return {
+      reason: readError
+        ? `continuum.attestation-topic could not be read (${readError})`
+        : "continuum.attestation-topic is unset on continuum-security.eth",
+    };
+  }
   const match = ENS_TOPIC.exec(record);
   if (!match) {
     return { reason: `continuum.attestation-topic is ${record}, which is not hedera:testnet:0.0.N` };
@@ -224,13 +230,20 @@ export interface NameTie {
 /**
  * Whether the typed name publishes this attestation's vault. A different address is a
  * candidate move only; the caller confirms it from the document's ENS update transaction.
+ * `readError` is set when the record could not be read at all (as opposed to unset).
  */
-export function nameTreasuryTie(record: string | null | undefined, vault: string | undefined): NameTie {
+export function nameTreasuryTie(record: string | null | undefined, vault: string | undefined, readError?: string): NameTie {
   if (!vault) {
     return { tied: false, moved: false, detail: "no vault to compare with continuum.treasury" };
   }
   if (!record) {
-    return { tied: false, moved: false, detail: `continuum.treasury is unset, so the name is not tied to vault ${vault}` };
+    return {
+      tied: false,
+      moved: false,
+      detail: readError
+        ? `continuum.treasury could not be read (${readError}), so the name is not tied to vault ${vault}`
+        : `continuum.treasury is unset, so the name is not tied to vault ${vault}`,
+    };
   }
   if (!isAddress(record, { strict: false })) {
     return { tied: false, moved: false, detail: `continuum.treasury is ${record}, which is not an address` };
@@ -910,21 +923,24 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
           ),
         );
       } else {
-        ensSigner = recordOf(ens, ENS_KEYS.attestationSigner);
-        const topicRecord = recordOf(ens, ENS_KEYS.attestationTopic);
+        const signerRec = recordRead(ens, ENS_KEYS.attestationSigner);
+        ensSigner = signerRec.value;
+        const topicRec = recordRead(ens, ENS_KEYS.attestationTopic);
+        const topicRecord = topicRec.value;
         ensTopicRecord = topicRecord;
-        const topic = topicIdFromEns(topicRecord);
+        const topic = topicIdFromEns(topicRecord, topicRec.readError);
         ensTopicId = topic.id;
         const topicNote = topic.id ? `Topic record ${topicRecord} is ${topic.id}.` : topic.reason ?? "No topic record.";
         if (!ensSigner) {
-          // An unset record and a record whose read failed look the same here: neither
-          // confirms the signer, and neither shows the document is wrong.
+          const signerNote = signerRec.readError
+            ? `${ENS_KEYS.attestationSigner} on ${CONTINUUM_ENS} could not be read (${signerRec.readError})`
+            : `${ENS_KEYS.attestationSigner} on ${CONTINUUM_ENS} is not set`;
           steps.push(
             step(
               "signer",
               "Who signed it",
               "skipped",
-              `The document matches its signature (recovered ${recovered}, the signer it names), but ${ENS_KEYS.attestationSigner} on ${CONTINUUM_ENS} was not read or is unset, so it is not confirmed as Continuum's published signer. ${topicNote}`,
+              `The document matches its signature (recovered ${recovered}, the signer it names), but ${signerNote}, so it is not confirmed as Continuum's published signer. ${topicNote}`,
               ensHosts,
             ),
           );
@@ -1158,11 +1174,16 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
       if (belongs) {
         try {
           const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian, ENS_KEYS.treasury] });
-          const treasury = nameTreasuryTie(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
+          const treasuryRead = recordRead(agentEns, ENS_KEYS.treasury);
+          const treasury = nameTreasuryTie(treasuryRead.value, vault.address, treasuryRead.readError);
           tieDetail = `${ensName}: ${treasury.detail}`;
           if (treasury.tied) {
             // The name's own guardian record counts only while the name points at this vault.
-            ensGuardian = recordOf(agentEns, ENS_KEYS.guardian) ?? undefined;
+            const guardianRead = recordRead(agentEns, ENS_KEYS.guardian);
+            ensGuardian = guardianRead.value ?? undefined;
+            if (!guardianRead.value && guardianRead.readError) {
+              tieDetail = `${tieDetail}. continuum.guardian could not be read (${guardianRead.readError})`;
+            }
           } else if (treasury.moved) {
             // The attestation updated this name and it now points at another vault: a move.
             nameIssue = tieDetail;
