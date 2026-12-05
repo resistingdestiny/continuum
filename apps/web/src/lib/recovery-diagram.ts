@@ -151,7 +151,7 @@ export function buildRecoveryDiagram(
   return {
     mode: "live",
     header: `A real recovery${when ? `, ${when}` : ""}: leaked key to anchored proof in ${spanText}`,
-    durationNote: differ ? `rotation measured by the attestation: ${measured.toFixed(1)} s` : undefined,
+    durationNote: differ ? `leak report to attestation, as the attestation records it: ${measured.toFixed(1)} s` : undefined,
     jobId: job.jobId,
     attestationId: attestation.attestationId,
     arrows,

@@ -53,7 +53,7 @@ test("binds real txs and elapsed times, and leaves a gap blank", () => {
   // Attack is +0.0s. Last arrow is attest, 54.8 s later. The attestation's
   // 58.9 s is a different span, so it stays on the secondary line.
   assert.match(d.header, /54\.8 s/);
-  assert.equal(d.durationNote, "rotation measured by the attestation: 58.9 s");
+  assert.equal(d.durationNote, "leak report to attestation, as the attestation records it: 58.9 s");
   assert.equal(d.arrows[0].hash, "0x964a…d8b2");
   assert.equal(d.arrows[0].elapsed, "+0.0s");
   assert.equal(d.arrows[0].href?.includes("hashscan.io"), true);

@@ -7,7 +7,7 @@ const STEPS = [
   { n: "01", title: "Find it on ENS", body: "continuum-security.eth" },
   { n: "02", title: "Read the manifest", body: "endpoint from ENS, prices from the manifest" },
   { n: "03", title: "Pay over x402", body: "in HBAR on Hedera" },
-  { n: "04", title: "Get the result", body: "a posture report, or a signed attestation anchored on HCS" },
+  { n: "04", title: "Get the result", body: "a posture report, a signed attestation anchored on HCS, or a verification of one" },
 ];
 
 export function HirePipeline() {
