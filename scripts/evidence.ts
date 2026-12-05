@@ -159,6 +159,53 @@ interface LedgerLite {
   }[];
 }
 
+// keccak256("Registered(uint256,string,address)") on the ERC-8004 IdentityRegistry
+const REGISTERED_TOPIC = "0xca52e62c367d81bb2e328eb795f7c7ba24afb478408a26c0e201d155c449bc4a";
+
+/** long-zero EVM form of a Hedera account id (0.0.N -> 0x...N in hex) */
+const longZero = (hederaId: string): string => `0x${BigInt(hederaId.split(".")[2]).toString(16).padStart(40, "0")}`;
+
+interface Erc8004Registration {
+  label: string;
+  agentId: string;
+  owner: string;
+  txHash: string;
+}
+
+/** Read ERC-8004 Registered events live from the mirror node, filtered by our owner accounts. */
+async function erc8004Registrations(registry: string): Promise<{ contractId?: string; registrations: Erc8004Registration[] }> {
+  const meta = await fetchJson<{ contract_id?: string }>(`${mirror}/api/v1/contracts/${registry}`);
+  const owners: Record<string, string> = {};
+  const candidates: [string, string | undefined][] = [
+    ["Continuum", env.opt("CONTINUUM_ACCOUNT_ID")],
+    ["Atlas", env.opt("ATLAS_RECOVERY_ACCOUNT_ID")],
+  ];
+  for (const [label, id] of candidates) {
+    if (!id) continue;
+    owners[longZero(id)] = label;
+    const acct = await fetchJson<{ evm_address?: string }>(`${mirror}/api/v1/accounts/${id}`);
+    if (acct?.evm_address) owners[acct.evm_address.toLowerCase()] = label;
+  }
+
+  const registrations: Erc8004Registration[] = [];
+  let url: string | undefined = `${mirror}/api/v1/contracts/${registry}/results/logs?order=asc&limit=100`;
+  let pages = 0;
+  while (url && pages < 30) {
+    pages++;
+    const body = await fetchJson<{ logs?: MirrorLog[]; links?: { next?: string | null } }>(url);
+    if (!body) break;
+    for (const l of body.logs ?? []) {
+      if (l.topics[0]?.toLowerCase() !== REGISTERED_TOPIC) continue;
+      const owner = topicAddr(l.topics[2]).toLowerCase();
+      const label = owners[owner];
+      if (!label) continue;
+      registrations.push({ label, agentId: BigInt(l.topics[1]).toString(), owner: topicAddr(l.topics[2]), txHash: l.transaction_hash });
+    }
+    url = body.links?.next ? mirror + body.links.next : undefined;
+  }
+  return { contractId: meta?.contract_id, registrations };
+}
+
 // ---------- main ----------
 
 async function main() {
@@ -268,7 +315,8 @@ async function main() {
   push("");
 
   // Identity
-  push("## Identity (Sepolia testnet)", "");
+  push("## Identity", "");
+  push("### ENS names (Sepolia testnet)", "");
   push("| Item | Value | Links |", "|---|---|---|");
   for (const nameVar of ["CONTINUUM_ENS_NAME", "ATLAS_ENS_NAME"]) {
     const name = env.opt(nameVar);
@@ -278,7 +326,22 @@ async function main() {
       );
     }
   }
-  for (const key of Object.keys(process.env).filter((k) => k.startsWith("ERC8004")).sort()) {
+  push("");
+  push("### ERC-8004 agents (Hedera testnet registry)", "");
+  const registry = env.opt("ERC8004_IDENTITY_REGISTRY");
+  if (!registry) {
+    push("ERC8004_IDENTITY_REGISTRY not set.", "");
+  } else {
+    const { contractId, registrations } = await erc8004Registrations(registry);
+    push(`IdentityRegistry: \`${registry}\` = Hedera contract \`${contractId ?? "unknown"}\` (${link("HashScan", hashscanContractUrl(contractId ?? registry))})`, "");
+    push("| Agent | agentId | Owner | Registration tx |", "|---|---|---|---|");
+    for (const r of registrations) {
+      push(`| ${r.label} | ${r.agentId} | \`${r.owner}\` | ${link("tx", hashscanTxUrl(r.txHash))} |`);
+    }
+    if (registrations.length === 0) push("| (no registrations by known owner accounts found on the mirror node) | | | |");
+    push("");
+  }
+  for (const key of Object.keys(process.env).filter((k) => k.startsWith("ERC8004") && k !== "ERC8004_IDENTITY_REGISTRY").sort()) {
     const value = process.env[key];
     if (!value) continue;
     let valueCell = `\`${value}\``;
