@@ -8,7 +8,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Hedera accounts + funding + HCS topic | lead | done 09:50Z: 7 ECDSA accounts (0.0.11743329-35), topic 0.0.11743343 | | main |
 | Vault contract + deploy + TS client | Kimi 1 | running since 09:43Z | | ws/contracts |
 | Security agent (LLM + policy + orchestration) | Kimi 2 | running since 09:43Z | | ws/security-agent |
-| ENS identity | Kimi 3 | running since 09:43Z | none: Sepolia ETH received 09:48Z, ENS keys funded 0.1 each | ws/identity |
+| ENS identity | Kimi 3 | done 10:15Z: continuum-security.eth + atlas.continuum-security.eth live on Sepolia ENSv2 (resolvers 0x742391c65D06E5d98E78164e34A573f8bc15572F / 0xBBEb038416A96EC628BeA3196b07EC81Ca576f19), records + EAC delegation set, discoverService verified against live API | none | ws/identity |
 | x402 payments + ledger + purchase | Kimi 4 | running since 09:43Z | | ws/payments |
 | Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
 | Frontend + deploy | Kimi 6 | running since 09:43Z | | ws/web |

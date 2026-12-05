@@ -84,6 +84,18 @@ async function main() {
     console.log(`\nverifyContinuity(${atlasName}): ${result.verified ? "VERIFIED" : "FAILED"}`);
     for (const c of result.checks) console.log(`  ${c.passed ? "PASS" : "FAIL"} ${c.name}: ${c.detail}`);
   }
+
+  // Optional: one real operator-signed write through the delegated EAC path.
+  if (process.argv.includes("--live")) {
+    if (!currentExec) throw new Error("cannot do a live write: continuum.execution unset");
+    const tx = await identity.setExecutionRecords(atlasName, {
+      executionAccount: currentExec as `0x${string}`,
+      credentialVersion: currentVersion,
+      status: "protected",
+    });
+    console.log(`\nlive setExecutionRecords: ${tx.url} (${tx.status})`);
+    if (tx.status !== "success") process.exitCode = 1;
+  }
 }
 
 main().catch((e) => {

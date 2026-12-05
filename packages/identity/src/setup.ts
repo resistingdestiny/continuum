@@ -186,10 +186,16 @@ export async function ensureRegistered(opts: {
   const commitReceipt = await client.getTransactionReceipt({ hash: commitHash });
   const commitBlock = await client.getBlock({ blockNumber: commitReceipt.blockNumber });
 
-  const waitMs = Number(commitBlock.timestamp + 61n) * 1000 - Date.now();
-  if (waitMs > 0) {
-    report.push({ step: "register.wait", detail: `waiting ${Math.ceil(waitMs / 1000)}s for the commit/reveal window` });
-    await new Promise((r) => setTimeout(r, waitMs));
+  // Wall-clock waits are not enough: the reveal is valid only once a mined block (as seen by
+  // this RPC, which can lag) has timestamp >= commitTime + MIN_COMMITMENT_AGE. Poll blocks,
+  // then simulate and retry while the registrar still says CommitmentTooNew.
+  const validFrom = commitBlock.timestamp + 61n;
+  for (;;) {
+    const latest = await client.getBlock();
+    if (latest.timestamp >= validFrom) break;
+    const waitMs = Number(validFrom - latest.timestamp) * 1000 + 3000;
+    report.push({ step: "register.wait", detail: `waiting ~${Math.ceil(waitMs / 1000)}s for the commit/reveal window` });
+    await new Promise((r) => setTimeout(r, Math.min(waitMs, 20_000)));
   }
 
   const registerData = encodeFunctionData({
@@ -197,6 +203,25 @@ export async function ensureRegistered(opts: {
     functionName: "register",
     args: [label, owner, secret, zeroAddress, resolver, duration, ENSV2_SEPOLIA.paymentToken, zeroHash],
   });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await client.simulateContract({
+        account: owner as never,
+        address: ENSV2_SEPOLIA.registrar,
+        abi: ethRegistrarAbi,
+        functionName: "register",
+        args: [label, owner, secret, zeroAddress, resolver, duration, ENSV2_SEPOLIA.paymentToken, zeroHash],
+      });
+      break;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("0x6be614e3") && attempt < 6) {
+        await new Promise((r) => setTimeout(r, 15_000));
+        continue;
+      }
+      throw new Error(`register simulation failed for ${name}: ${msg.slice(0, 300)}`);
+    }
+  }
   await sendAndWait(client, wallet, { to: ENSV2_SEPOLIA.registrar, data: registerData }, "register.reveal", report, `${name} registered`);
   return { name, already: false };
 }
