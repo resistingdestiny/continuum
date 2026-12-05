@@ -60,3 +60,9 @@ if (result.tx) {
   console.log("\nno execution (hold or guard rejection); decision recorded only.");
 }
 console.log(`decision id:  ${result.decisionId} (stored, kind=decision, defi=true)`);
+if (result.hcs) {
+  console.log(`hcs audit:    seq ${result.hcs.sequenceNumber} at ${result.hcs.consensusTimestamp}`);
+  console.log(`hcs tx:       ${result.hcs.txRef.url}`);
+} else if (result.hcsError) {
+  console.log(`hcs audit:    FAILED (${result.hcsError})`);
+}

@@ -8,6 +8,9 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { env, store, type EvmAddress, type TxRef } from "@continuum/shared";
+import { publishTopicMessage } from "@continuum/recovery";
+
+type HcsPublishResult = Awaited<ReturnType<typeof publishTopicMessage>>;
 import { publicClient, readMarket, tokenBalance, hbarUsd, type HbarUsdPrice } from "./market.ts";
 import { readDefiVault, type DefiVaultState } from "./vault.ts";
 import { decide, type DecisionContext, type DefiDecision, type PostureContext } from "./decision.ts";
@@ -33,6 +36,8 @@ export interface DefiCycleResult {
   guard: GuardResult;
   tx?: TxRef;
   amountOut?: bigint;
+  hcs?: HcsPublishResult;
+  hcsError?: string;
 }
 
 const DEFAULT_POSTURE: PostureContext = {
@@ -88,6 +93,8 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
   const decisionId = `defi-${randomUUID()}`;
   let tx: TxRef | undefined;
   let amountOut: bigint | undefined;
+  let hcs: HcsPublishResult | undefined;
+  let hcsError: string | undefined;
 
   if (guard.ok && guard.execution && !opts.dryRun) {
     const token = guard.execution.path[guard.execution.path.length - 1];
@@ -98,6 +105,33 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
     const out = await executeSwap(client, vaultAddress, guard.execution);
     tx = out.ref;
     amountOut = out.amountOut;
+  }
+
+  // HCS audit trail for an executed swap: one short line, confirmed by the
+  // publisher via receipt + mirror read-back. Never blocks the cycle on failure.
+  if (tx?.status === "success" && guard.execution) {
+    const topicId = env.opt("CONTINUUM_HCS_TOPIC_ID");
+    if (topicId) {
+      try {
+        hcs = await publishTopicMessage(
+          topicId,
+          JSON.stringify({
+            kind: "continuum.defi",
+            decisionId,
+            vault: vaultAddress,
+            action: guard.execution.kind,
+            path: guard.execution.path,
+            amountIn: guard.execution.amountIn.toString(),
+            amountOut: amountOut?.toString(),
+            txHash: tx.evmHash,
+            model: decision.model,
+            inputHash: decision.inputHash.slice(0, 16),
+          }),
+        );
+      } catch (err) {
+        hcsError = err instanceof Error ? err.message.slice(0, 200) : "hcs publish failed";
+      }
+    }
   }
 
   store.put(
@@ -117,15 +151,14 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
         : undefined,
       tx,
       amountOut: amountOut?.toString(),
+      hcs: hcs ? { topicId: env.opt("CONTINUUM_HCS_TOPIC_ID"), sequenceNumber: hcs.sequenceNumber, consensusTimestamp: hcs.consensusTimestamp, txRef: hcs.txRef } : undefined,
+      hcsError,
       dryRun: opts.dryRun ?? false,
     },
     "atlas",
   );
 
-  // TODO: publish a one-line audit record to the Continuum HCS topic once
-  // @continuum/recovery exposes its HCS publisher (not yet implemented there).
-
-  return { decisionId, vault, hbarUsd: usd, decision, guard, tx, amountOut };
+  return { decisionId, vault, hbarUsd: usd, decision, guard, tx, amountOut, hcs, hcsError };
 }
 
 export { WHBAR_TOKEN };
