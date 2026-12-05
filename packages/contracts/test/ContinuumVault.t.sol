@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Test} from "forge-std/Test.sol";
+import {ContinuumVault} from "../src/ContinuumVault.sol";
+import {IContinuumVault} from "../src/IContinuumVault.sol";
+
+contract ContinuumVaultTest is Test {
+    ContinuumVault vault;
+
+    address recovery = makeAddr("recovery");
+    address guardian = makeAddr("guardian");
+    address executor = makeAddr("executor");
+    address replacement = makeAddr("replacement");
+    address payee = makeAddr("payee");
+    address rando = makeAddr("rando");
+
+    uint256 constant PER_TX = 2 ether; // "ether" here stands in for tinybar-denominated units
+    uint256 constant DAILY = 10 ether;
+
+    event Payment(address indexed executor, address indexed recipient, uint256 amount, string memo);
+    event ExecutorRotated(
+        address indexed previous, address indexed replacement, uint64 credentialVersion, address indexed by, string reason
+    );
+    event ExecutorRevoked(address indexed executor, uint64 indexed credentialVersion, address indexed by, string reason);
+    event Frozen(address indexed by, string reason);
+    event Deposit(address indexed from, uint256 amount);
+    event Swept(address indexed to, uint256 amount);
+
+    function setUp() public {
+        address[] memory allowed = new address[](1);
+        allowed[0] = payee;
+        vault = new ContinuumVault(recovery, guardian, executor, PER_TX, DAILY, allowed);
+        vm.deal(address(vault), 100 ether);
+    }
+
+    function _payAs(address who, address to, uint256 amount) internal {
+        vm.prank(who);
+        vault.pay(payable(to), amount, "memo");
+    }
+
+    // ---------- permitted paths ----------
+
+    function test_PermittedPayWorks() public {
+        vm.expectEmit(true, true, false, true);
+        emit Payment(executor, payee, 1 ether, "memo");
+        _payAs(executor, payee, 1 ether);
+        assertEq(payee.balance, 1 ether);
+        assertEq(vault.spentToday(), 1 ether);
+    }
+
+    function test_ReceiveEmitsDeposit() public {
+        vm.expectEmit(true, false, false, true);
+        emit Deposit(rando, 5 ether);
+        vm.deal(rando, 5 ether);
+        vm.prank(rando);
+        (bool ok,) = address(vault).call{value: 5 ether}("");
+        assertTrue(ok);
+    }
+
+    function test_RecoverySweep() public {
+        vm.expectEmit(true, false, false, true);
+        emit Swept(recovery, 3 ether);
+        vm.prank(recovery);
+        vault.sweep(payable(recovery), 3 ether);
+    }
+
+    // ---------- executor pay rejects ----------
+
+    function test_RevertWhen_PayToNonAllowlisted() public {
+        vm.prank(executor);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.RecipientNotAllowed.selector, rando));
+        vault.pay(payable(rando), 1 ether, "x");
+    }
+
+    function test_RevertWhen_PayOverPerTx() public {
+        vm.prank(executor);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.PerTxLimitExceeded.selector, PER_TX + 1, PER_TX));
+        vault.pay(payable(payee), PER_TX + 1, "x");
+    }
+
+    function test_RevertWhen_PayOverDailyExactly() public {
+        for (uint256 i = 0; i < 5; i++) _payAs(executor, payee, PER_TX);
+        vm.prank(executor);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, DAILY + 1, DAILY));
+        vault.pay(payable(payee), 1, "x");
+    }
+
+    function test_RevertWhen_PayWhileFrozen() public {
+        vm.prank(guardian);
+        vault.freeze("incident");
+        vm.prank(executor);
+        vm.expectRevert(IContinuumVault.VaultFrozen.selector);
+        vault.pay(payable(payee), 1, "x");
+    }
+
+    function test_RevertWhen_PayByNonExecutor() public {
+        vm.prank(rando);
+        vm.expectRevert(IContinuumVault.NotExecutor.selector);
+        vault.pay(payable(payee), 1, "x");
+        vm.prank(recovery);
+        vm.expectRevert(IContinuumVault.NotExecutor.selector);
+        vault.pay(payable(payee), 1, "x");
+        vm.prank(guardian);
+        vm.expectRevert(IContinuumVault.NotExecutor.selector);
+        vault.pay(payable(payee), 1, "x");
+    }
+
+    // ---------- guardian restrictions ----------
+
+    function test_GuardianCannotAdminister() public {
+        vm.startPrank(guardian);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.sweep(payable(guardian), 1);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.setLimits(1, 1);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.setRecipientAllowed(rando, true);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.setGuardian(rando);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.setRecoveryAuthority(rando);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.unfreeze();
+        vm.stopPrank();
+    }
+
+    function test_GuardianCanFreeze() public {
+        vm.expectEmit(true, false, false, true);
+        emit Frozen(guardian, "suspicious");
+        vm.prank(guardian);
+        vault.freeze("suspicious");
+        assertTrue(vault.frozen());
+    }
+
+    // ---------- revoke / rotate ----------
+
+    function test_RevokedExecutorCannotPay() public {
+        vm.expectEmit(true, true, true, false);
+        emit ExecutorRevoked(executor, 0, guardian, "leak");
+        vm.prank(guardian);
+        vault.revokeExecutor("leak");
+        assertEq(vault.executor(), address(0));
+        assertTrue(vault.isRevoked(executor));
+        vm.prank(executor);
+        vm.expectRevert(IContinuumVault.NotExecutor.selector);
+        vault.pay(payable(payee), 1, "x");
+    }
+
+    function test_RotateExecutor() public {
+        vm.prank(guardian);
+        vault.freeze("incident");
+        vm.expectEmit(true, true, false, true);
+        emit ExecutorRotated(executor, replacement, 1, guardian, "rotate");
+        vm.prank(guardian);
+        vault.rotateExecutor(replacement, "rotate");
+        assertEq(vault.executor(), replacement);
+        assertEq(vault.credentialVersion(), 1);
+        assertFalse(vault.frozen(), "rotation unfreezes");
+        assertTrue(vault.isRevoked(executor));
+
+        // old key cannot pay
+        vm.prank(executor);
+        vm.expectRevert(IContinuumVault.NotExecutor.selector);
+        vault.pay(payable(payee), 1, "x");
+
+        // replacement can pay
+        _payAs(replacement, payee, 1 ether);
+        assertEq(payee.balance, 1 ether);
+    }
+
+    function test_RevertWhen_RotateToInvalid() public {
+        vm.startPrank(guardian);
+        vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
+        vault.rotateExecutor(address(0), "x");
+        vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
+        vault.rotateExecutor(executor, "x"); // current
+        vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
+        vault.rotateExecutor(guardian, "x");
+        vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
+        vault.rotateExecutor(recovery, "x");
+        vm.stopPrank();
+
+        // previously revoked cannot come back
+        vm.prank(guardian);
+        vault.rotateExecutor(replacement, "first");
+        vm.prank(guardian);
+        vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
+        vault.rotateExecutor(executor, "revoked key cannot return");
+    }
+
+    function test_RotateByNonGuardianReverts() public {
+        vm.prank(rando);
+        vm.expectRevert(IContinuumVault.NotGuardianOrRecovery.selector);
+        vault.rotateExecutor(replacement, "x");
+        vm.prank(executor);
+        vm.expectRevert(IContinuumVault.NotGuardianOrRecovery.selector);
+        vault.rotateExecutor(replacement, "x");
+    }
+
+    function test_RecoveryAuthorityCanRotate() public {
+        vm.prank(recovery);
+        vault.rotateExecutor(replacement, "owner rotate");
+        assertEq(vault.executor(), replacement);
+    }
+
+    function test_RecoveryAuthorityUnfreezes() public {
+        vm.prank(guardian);
+        vault.freeze("x");
+        vm.prank(recovery);
+        vault.unfreeze();
+        assertFalse(vault.frozen());
+    }
+
+    // ---------- recovery authority admin ----------
+
+    function test_RecoverySetsLimitsAndAllowlist() public {
+        vm.prank(recovery);
+        vault.setLimits(3 ether, 30 ether);
+        assertEq(vault.perTxLimit(), 3 ether);
+        vm.prank(recovery);
+        vault.setRecipientAllowed(rando, true);
+        assertTrue(vault.isAllowedRecipient(rando));
+        address[] memory list = vault.allowedRecipients();
+        assertEq(list.length, 2);
+        vm.prank(recovery);
+        vault.setRecipientAllowed(rando, false);
+        assertFalse(vault.isAllowedRecipient(rando));
+        assertEq(vault.allowedRecipients().length, 1);
+    }
+
+    function test_RevertWhen_SweepByNonRecovery() public {
+        vm.prank(executor);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.sweep(payable(executor), 1 ether);
+    }
+
+    // ---------- daily window ----------
+
+    function test_DailyWindowResetsNextDay() public {
+        for (uint256 i = 0; i < 5; i++) _payAs(executor, payee, PER_TX);
+        assertEq(vault.spentToday(), DAILY);
+        vm.warp(block.timestamp + 1 days + 1);
+        _payAs(executor, payee, PER_TX);
+        assertEq(vault.spentToday(), PER_TX);
+    }
+
+    // ---------- fuzz ----------
+
+    function testFuzz_LimitEnforcement(uint256 amount, uint256 perTx, uint256 daily) public {
+        perTx = bound(perTx, 1, 100 ether);
+        daily = bound(daily, 1, 100 ether);
+        amount = bound(amount, 0, 200 ether);
+
+        address[] memory allowed = new address[](1);
+        allowed[0] = payee;
+        ContinuumVault v = new ContinuumVault(recovery, guardian, executor, perTx, daily, allowed);
+        vm.deal(address(v), 1_000 ether);
+
+        bool shouldPass = amount <= perTx && amount <= daily;
+        vm.prank(executor);
+        if (shouldPass) {
+            v.pay(payable(payee), amount, "f");
+        } else if (amount > perTx) {
+            vm.expectRevert(abi.encodeWithSelector(IContinuumVault.PerTxLimitExceeded.selector, amount, perTx));
+            v.pay(payable(payee), amount, "f");
+        } else {
+            vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, amount, daily));
+            v.pay(payable(payee), amount, "f");
+        }
+    }
+}
