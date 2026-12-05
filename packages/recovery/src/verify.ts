@@ -144,6 +144,17 @@ export function pqMatchesChain(args: {
   return eqAddr(statement.executionAccount, rotation.replacement) && statement.credentialVersion === Number(rotation.credentialVersion);
 }
 
+/** Event replacement is used only after the rotation check passed. A caller-supplied address is not. */
+export function pqRotationFromEvent(
+  rotationOk: boolean,
+  eventReplacement: string | undefined,
+  eventVersion: bigint | undefined,
+  vault: string,
+): { replacement: string; credentialVersion: bigint; vault: string } | undefined {
+  if (!rotationOk || eventReplacement === undefined || eventVersion === undefined) return undefined;
+  return { replacement: eventReplacement, credentialVersion: eventVersion, vault };
+}
+
 type VerifyResult = {
   passed: boolean;
   checks: { name: string; passed: boolean; status?: "pass" | "fail" | "skip"; detail: string }[];
@@ -201,6 +212,7 @@ async function runVerification(
 
     // ---- rotation tx: sent to the vault, success, and the vault itself emitted ExecutorRotated
     let rotationVersion: bigint | undefined;
+    let rotationReplacement: string | undefined;
     let rotationTimestamp: string | undefined;
     try {
       const rotRes = await getContractResult(txIdOf(input.rotationTx), { mirror });
@@ -221,6 +233,7 @@ async function runVerification(
         addressesEqual(ev.args.previous as string, input.previousExecutor) &&
         addressesEqual(ev.args.replacement as string, input.replacementExecutor);
       rotationVersion = ev?.args.credentialVersion as bigint | undefined;
+      if (ok && ev) rotationReplacement = ev.args.replacement as string;
       // An explicit guardian wins, else the endpoints pin, else the server default.
       // A missing address is a skip, not a pass.
       const guardian = input.guardian || pinnedGuardian(endpoints);
@@ -573,10 +586,7 @@ async function runVerification(
         vault,
         executor: executor as string,
         credentialVersion,
-        rotation:
-          rotationVersion !== undefined
-            ? { replacement: input.replacementExecutor, credentialVersion: rotationVersion, vault }
-            : undefined,
+        rotation: pqRotationFromEvent(rotationReplacement !== undefined, rotationReplacement, rotationVersion, vault),
       });
     }
 
