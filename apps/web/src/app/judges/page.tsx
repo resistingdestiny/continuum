@@ -128,7 +128,9 @@ export default function JudgesPage() {
           <div className="rounded-lg border border-line bg-paper p-5">
             <div className="mono text-xs text-accent">02</div>
             <h3 className="mt-2 text-base font-semibold text-ink">Check the proof in your browser</h3>
-            <p className="mt-1 text-sm text-ink-3">Re-check the latest passing attestation without trusting this site.</p>
+            <p className="mt-1 text-sm text-ink-3">
+              Re-check the latest passing attestation in your browser. This site supplies the document and a suggested ENS name. The signature, the anchor and the chain evidence are read from Hedera's mirror node and Sepolia.
+            </p>
             <div className="mt-4">
               {passing ? (
                 <Link href={`/check?id=${passing.attestationId}`} className="rounded-md bg-ink px-3 py-1.5 text-sm font-semibold text-bg hover:bg-white">
