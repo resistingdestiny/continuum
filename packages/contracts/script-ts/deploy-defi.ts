@@ -95,6 +95,26 @@ const DER_ECDSA_PREFIX = "3030020100300706052b8104000a04220420";
 const KEYSTORE = resolve(PACKAGE_DIR, "../../data/keystore/atlas.json");
 const fmt = (wei: bigint) => `${formatUnits(wei, 18)} HBAR`;
 
+/**
+ * The held-key check is only as good as the environment it sees. Deploy and ENS keys live in
+ * .env.owner; require that every key named there is loaded, so none of them can be missed.
+ */
+function requireOwnerEnv(): void {
+  if (process.env.CONTINUUM_OWNER_ENV !== "1") {
+    throw new Error("run with CONTINUUM_OWNER_ENV=1 from the main checkout (it loads .env.owner); not deploying");
+  }
+  const ownerFile = resolve(PACKAGE_DIR, "../../.env.owner");
+  if (!existsSync(ownerFile)) throw new Error(`${ownerFile} not found; the deploy keys live there. Not deploying`);
+  const names = readFileSync(ownerFile, "utf8")
+    .split("\n")
+    .map((l) => l.match(/^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*\S/)?.[1])
+    .filter((n): n is string => !!n);
+  const missing = names.filter((n) => !process.env[n]);
+  if (missing.length > 0) {
+    throw new Error(`keys named in .env.owner are not loaded (${missing.join(", ")}); run from the main checkout with CONTINUUM_OWNER_ENV=1. Not deploying`);
+  }
+}
+
 /** Every address this machine can sign for: env keys and the Atlas keystore. */
 function addressesWeHold(): Set<string> {
   const held = new Set<string>();
@@ -263,6 +283,7 @@ function freshArtifact(): { bytecode: Hex; deployedBytecode: Hex } {
 
 async function main() {
   const { checkOnly, out } = parseArgs();
+  requireOwnerEnv();
   const artifact = freshArtifact();
   const source = sourceCommit();
   if (source.dirty && !checkOnly) throw new Error("src/, lib/ or foundry.toml has uncommitted changes; deploy from a clean commit so the record names the code deployed");
@@ -345,7 +366,11 @@ async function main() {
   console.log(`wrote ${out} (status sent, expected vault ${predictedVault})`);
   const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
   const vault = receipt.contractAddress;
-  if (!vault || receipt.status !== "success") throw new Error(`deployment failed: ${hash}`);
+  if (!vault || receipt.status !== "success") {
+    writeFileSync(out, JSON.stringify({ network: "hedera-testnet", status: "reverted", deployTx: hash, deployer: deployer.address, nonce, note: "deploy reverted: no vault at the predicted address" }, null, 2) + "\n");
+    throw new Error(`deployment failed: ${hash}`);
+  }
+  if (getAddress(vault) !== getAddress(predictedVault)) console.log(`note: receipt vault ${vault} differs from the predicted ${predictedVault}; recording the receipt's`);
   console.log(`vault: ${vault}`);
   console.log(`deploy tx: ${hashscanTxUrl(hash)}`);
 
