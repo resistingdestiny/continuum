@@ -1,0 +1,231 @@
+/**
+ * Recovery exercise orchestration. Emits a timeline event for every step so the
+ * dashboard can follow along. Every on-chain claim carries a real TxRef from a
+ * receipt or mirror node read, produced by the dependency packages.
+ */
+import {
+  canonicalJson,
+  newId,
+  nowIso,
+  sha256Hex,
+  store,
+  type EmitFn,
+  type RecoveryAttestation,
+  type SecurityIncident,
+  type TxRef,
+} from "@continuum/shared";
+import {
+  getAttestationService,
+  getCustomerAgent,
+  getGuardianVault,
+  getIdentity,
+  getRecoveryVerifier,
+} from "./deps.ts";
+import { decide } from "./decide.ts";
+import { signalToIncident, withEvidence } from "./monitor.ts";
+import { assessAgent } from "./assess.ts";
+import { requireAgent } from "./registry.ts";
+
+const PERMITTED_PAYMENT_TINYBARS = 10_000_000n; // 0.1 HBAR
+
+function setIncidentStatus(incident: SecurityIncident, status: SecurityIncident["status"]): SecurityIncident {
+  const next = { ...incident, status };
+  store.put("incident", next.incidentId, next, next.agentId);
+  return next;
+}
+
+export async function runRecoveryExercise(
+  agentId: string,
+  emit: EmitFn,
+): Promise<{ incidentId: string; decisionId: string; attestationId?: string }> {
+  const agent = requireAgent(agentId);
+  if (!agent.exerciseEligible) throw new Error(`Agent ${agentId} is not registered as exercise-eligible`);
+
+  // 1. Assess: captures the treasury balance before anything happens.
+  const posture = await assessAgent(agentId, emit);
+  const balanceBefore = BigInt(posture.vault?.balance ?? "0");
+  const previousExecutor = agent.executionAccount;
+  const detectedAt = Date.now();
+
+  // 2. Controlled compromise: leak report + real reverted attacker withdrawal.
+  emit({ step: "exercise.leak", title: `Harness marks executor ${previousExecutor} as leaked`, status: "running" });
+  const atlas = await getCustomerAgent(agentId);
+  const attackerTx = await atlas.simulateAttackerWithdrawal(previousExecutor);
+  emit({
+    step: "exercise.attack",
+    title: "Leaked key attempted a non-permitted withdrawal; the vault rejected it",
+    status: "warning",
+    txRef: attackerTx,
+  });
+
+  // 3. Monitor: leak report + failed transaction become an incident.
+  let incident = signalToIncident(
+    { kind: "leak_report", agentId, leakedCredential: previousExecutor, reporter: "exercise-harness", detail: `Controlled exercise: executor ${previousExecutor} marked as leaked.` },
+    { exercise: true },
+  );
+  incident = withEvidence(incident, [
+    {
+      kind: "failed_transaction",
+      source: "exercise-harness",
+      observedAt: nowIso(),
+      summary: `Attacker withdrawal with the leaked key reverted (${attackerTx.id}).`,
+      txRef: attackerTx,
+    },
+  ]);
+  store.put("incident", incident.incidentId, incident, agentId);
+  incident = setIncidentStatus(incident, "assessing");
+  emit({ step: "monitor.incident", title: `Incident ${incident.incidentId}: credential compromise reported`, status: "warning" });
+
+  // 4. Decide (LLM proposes, policy disposes).
+  const decision = await decide(incident, posture, { emit });
+  incident = setIncidentStatus(incident, "decided");
+
+  // 5. Anything other than an approved rotation is a valid terminal outcome.
+  if (decision.recommendedAction !== "rotate_credentials" || !decision.policyValidationResult.allowed) {
+    const reason =
+      decision.recommendedAction !== "rotate_credentials"
+        ? `Decision was ${decision.recommendedAction}; no rotation performed.`
+        : `Policy rejected rotation: ${decision.policyValidationResult.rejectedReason ?? "unknown"}.`;
+    emit({ step: "exercise.stop", title: reason, status: "info" });
+    setIncidentStatus(incident, "resolved");
+    return { incidentId: incident.incidentId, decisionId: decision.decisionId };
+  }
+
+  incident = setIncidentStatus(incident, "responding");
+  try {
+    // 6. Atlas generates the replacement key; Continuum only sees the address.
+    emit({ step: "exercise.provision", title: "Atlas provisions a fresh replacement executor key", status: "running" });
+    const replacement = await atlas.provisionReplacementExecutor();
+    emit({ step: "exercise.provision", title: `Replacement executor ${replacement.address} provisioned by Atlas`, status: "success", txRef: replacement.fundingTx });
+
+    // 7. Guardian rotates atomically (revoke old + authorise new, same limits).
+    emit({ step: "guardian.rotate", title: "Guardian rotates the executor on the vault", status: "running" });
+    const guardian = await getGuardianVault();
+    const rotationTx = await guardian.rotateExecutor(
+      agent.treasuryAddress,
+      replacement.address,
+      `Continuum recovery exercise ${incident.incidentId}`,
+    );
+    emit({ step: "guardian.rotate", title: `Executor rotated: ${previousExecutor} replaced by ${replacement.address}`, status: "success", txRef: rotationTx });
+
+    // 8. Atlas switches to the new key.
+    atlas.activateExecutor(replacement.address);
+
+    // 9. Old key must now be rejected.
+    emit({ step: "exercise.retired_key", title: "Retired key attempts a vault call (must revert)", status: "running" });
+    const rejectedTx = await atlas.attemptWithRetiredKey(previousExecutor);
+    const oldRejected = rejectedTx.status === "reverted";
+    emit({
+      step: "exercise.retired_key",
+      title: oldRejected ? "Vault rejected the retired key" : "Retired key was NOT rejected; exercise fails",
+      status: oldRejected ? "success" : "error",
+      txRef: rejectedTx,
+    });
+    if (!oldRejected) throw new Error("retired key was still accepted by the vault");
+
+    // 10. New key performs a permitted payment (0.1 HBAR).
+    emit({ step: "exercise.permitted_payment", title: "New executor performs a permitted payment (0.1 HBAR)", status: "running" });
+    const permittedTx = await atlas.performPermittedPayment(PERMITTED_PAYMENT_TINYBARS);
+    const paymentOk = permittedTx.status === "success";
+    emit({
+      step: "exercise.permitted_payment",
+      title: paymentOk ? "Permitted payment succeeded under the new key" : "Permitted payment failed; exercise fails",
+      status: paymentOk ? "success" : "error",
+      txRef: permittedTx,
+    });
+    if (!paymentOk) throw new Error("permitted payment with the new executor failed");
+
+    // 11. ENS records point at the new executor.
+    emit({ step: "ens.update", title: `Updating ENS records on ${agent.ensName}`, status: "running" });
+    const identity = await getIdentity();
+    const ensTx = await identity.setExecutionRecords(agent.ensName, {
+      executionAccount: replacement.address,
+      credentialVersion: agent.credentialVersion + 1,
+      treasuryAddress: agent.treasuryAddress,
+      status: "protected",
+    });
+    emit({ step: "ens.update", title: "ENS execution record now names the new executor", status: "success", txRef: ensTx });
+
+    // 12. Independent verification (the verifier re-reads the chain itself).
+    incident = setIncidentStatus(incident, "verifying");
+    emit({ step: "verify", title: "Independent verifier re-checks the chain", status: "running" });
+    const verifier = await getRecoveryVerifier();
+    const verification = await verifier.verify({
+      agentId,
+      ensName: agent.ensName,
+      vault: agent.treasuryAddress,
+      previousExecutor,
+      replacementExecutor: replacement.address,
+      revocationTx: rotationTx, // rotateExecutor revokes and authorises atomically
+      rotationTx,
+      rejectedOldAuthorityTx: rejectedTx,
+      permittedActionTx: permittedTx,
+      treasuryBalanceBefore: balanceBefore,
+      permittedOutflows: PERMITTED_PAYMENT_TINYBARS,
+      ensUpdateTx: ensTx,
+    });
+    emit({
+      step: "verify",
+      title: verification.passed ? "Verification passed" : "Verification failed",
+      status: verification.passed ? "success" : "error",
+      data: { checks: verification.checks },
+    });
+
+    // 13. Attestation.
+    emit({ step: "attest", title: "Issuing recovery attestation", status: "running" });
+    const attestationService = await getAttestationService();
+    const draft: Omit<RecoveryAttestation, "evidenceHash" | "signature" | "hcsReference" | "issuer"> = {
+      attestationId: newId("att"),
+      agentId,
+      incidentId: incident.incidentId,
+      testScenario: "controlled_executor_key_compromise",
+      configurationHash: sha256Hex(canonicalJson({ vault: posture.vault, policy: agent.policy })),
+      previousExecutionAccount: previousExecutor,
+      replacementExecutionAccount: replacement.address,
+      revocationTransaction: rotationTx,
+      replacementTransaction: rotationTx,
+      verificationTransaction: permittedTx,
+      rejectedOldAuthorityTransaction: rejectedTx,
+      ensUpdateTransaction: ensTx,
+      treasuryBalanceBefore: balanceBefore.toString(),
+      treasuryBalanceAfter: verification.treasuryBalanceAfter.toString(),
+      recoveryDurationMs: Date.now() - detectedAt,
+      identityContinuityVerified: verification.identityContinuityVerified,
+      testResult: verification.passed ? "passed" : "failed",
+      checks: verification.checks,
+      issuedAt: nowIso(),
+      expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
+      limitations: [
+        "Exercise performed on Hedera testnet with a controlled, consented key compromise.",
+        "Revocation and rotation are a single atomic rotateExecutor transaction.",
+        "Covers executor key compromise only; recovery authority and guardian compromise are out of scope.",
+      ],
+    };
+    const attestation = await attestationService.issue(draft);
+    store.put("attestation", attestation.attestationId, attestation, agentId);
+    emit({
+      step: "attest",
+      title: `Attestation ${attestation.attestationId} issued`,
+      status: "success",
+      txRef: attestation.hcsReference ? hcsRefAsTxRef(attestation.hcsReference) : undefined,
+    });
+
+    setIncidentStatus(incident, verification.passed ? "resolved" : "escalated");
+    return { incidentId: incident.incidentId, decisionId: decision.decisionId, attestationId: attestation.attestationId };
+  } catch (e) {
+    setIncidentStatus(incident, "failed");
+    emit({ step: "exercise.error", title: `Recovery exercise failed: ${(e as Error).message}`, status: "error" });
+    throw e;
+  }
+}
+
+function hcsRefAsTxRef(ref: NonNullable<RecoveryAttestation["hcsReference"]>): TxRef {
+  return {
+    network: "hedera-testnet",
+    id: `${ref.topicId}#${ref.sequenceNumber}`,
+    url: ref.url,
+    status: "success",
+    consensusTimestamp: ref.consensusTimestamp,
+    description: "HCS attestation message",
+  };
+}
