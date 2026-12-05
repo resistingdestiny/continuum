@@ -9,6 +9,7 @@ export * from "./mirror.ts";
 export * from "./classify.ts";
 export * from "./ledger.ts";
 export * from "./expenses.ts";
+export * from "./revenue.ts";
 export * from "./payer.ts";
 export * from "./gate-core.ts";
 export * from "./external-input.ts";

@@ -134,7 +134,7 @@ agents the builders control. A reconciliation pass runs every five minutes; its 
 three hops on the mirror node) has no link to a builder account; anything unclear is not counted.
 
 Not every input purchase on chain was a business decision. Until 2026-12-05 the exercise unit tests ran real
-assessments, and each one bought threat intel from the live account: most of the account's paid inputs that
+assessments, and each one bought inputs from the live seller with the business account: most of the account's paid inputs that
 day were test runs, not demand. They are still real outflows, so they stay in the costs, which understates
 profit. The tests no longer reach the live seller.
 

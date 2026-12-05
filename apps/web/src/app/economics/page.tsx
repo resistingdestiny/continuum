@@ -31,7 +31,7 @@ export default function EconomicsPage() {
           <div className="space-y-6">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
               <div className="rounded-lg border border-accent/40 bg-accent-soft p-5">
-                <div className="label text-accent">External revenue</div>
+                <div className="label text-accent">Recorded external revenue</div>
                 <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-ink">
                   {formatBaseUnits(ledger.data.revenue.external, ledger.data.assetDecimals, ledger.data.asset)}
                 </div>
@@ -40,7 +40,7 @@ export default function EconomicsPage() {
                 </p>
               </div>
               <MoneyCard
-                label="Demo revenue"
+                label="Recorded demo revenue"
                 amount={formatBaseUnits(ledger.data.revenue.demo, ledger.data.assetDecimals, ledger.data.asset)}
               />
               <MoneyCard
@@ -52,7 +52,27 @@ export default function EconomicsPage() {
                 amount={formatBaseUnits(ledger.data.expenses.networkFees, ledger.data.assetDecimals, ledger.data.asset, 2)}
               />
             </div>
-            <p className="text-xs text-ink-3">As of {formatTime(ledger.data.asOf)}.</p>
+            <p className="text-xs text-ink-3">As of {formatTime(ledger.data.asOf)}. Headline revenue is what this ledger recorded.</p>
+            {ledger.data.revenue.chain && (
+              <p className="text-sm text-ink-2">
+                The chain shows{" "}
+                {formatBaseUnits(
+                  (BigInt(ledger.data.revenue.chain.external) + BigInt(ledger.data.revenue.chain.demo)).toString(),
+                  ledger.data.assetDecimals,
+                  ledger.data.asset,
+                )}{" "}
+                received in total ({formatBaseUnits(ledger.data.revenue.chain.unrecordedAmount, ledger.data.assetDecimals, ledger.data.asset)} from payments that never reached the ledger).
+                {ledger.data.revenue.chain.accountUrl && (
+                  <>
+                    {" "}
+                    <a href={ledger.data.revenue.chain.accountUrl} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+                      Business account on HashScan
+                    </a>
+                  </>
+                )}
+                {ledger.data.revenue.chain.truncated ? " The chain read stopped early, so this total may be short." : ""}
+              </p>
+            )}
             {ledger.data.expenses.source === "chain" ? (
               <p className="text-sm text-ink-2">
                 Costs are read from the chain: every HBAR that left Continuum&apos;s business account and its guardian

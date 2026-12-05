@@ -26,6 +26,7 @@ import {
   type ChainExpense,
   type ChainExpenses,
 } from "./expenses.ts";
+import { readChainRevenue, type ChainRevenue } from "./revenue.ts";
 
 export const ledger: Ledger = {
   async record(p: PaymentRecord): Promise<void> {
@@ -130,9 +131,43 @@ export async function chainExpenseView(
   return combineAccountExpenses(business, guardian);
 }
 
+/** Payees of recorded expenses, plus the guardian. Credits from them are not revenue. */
+function outflowPayees(entries: PaymentRecord[], guardianId: string | undefined): Set<string> {
+  const payees = new Set<string>();
+  if (guardianId) payees.add(guardianId);
+  for (const p of entries) {
+    if (p.direction === "expense" && /^\d+\.\d+\.\d+$/.test(p.serviceProviderAccount)) {
+      payees.add(p.serviceProviderAccount);
+    }
+  }
+  return payees;
+}
+
+/**
+ * Incoming HBAR since the business account was created. External only when the
+ * payer classifier says so. Guardian credits and refunds of our own outflows
+ * are left out.
+ */
+export async function chainRevenueView(
+  entries: PaymentRecord[],
+  extraPayees?: Iterable<string>,
+): Promise<ChainRevenue | undefined> {
+  const accountId = env.opt("CONTINUUM_ACCOUNT_ID");
+  if (!accountId) return undefined;
+  const guardianId = env.opt("CONTINUUM_GUARDIAN_ACCOUNT_ID");
+  const payees = outflowPayees(entries, guardianId);
+  for (const id of extraPayees ?? []) if (/^\d+\.\d+\.\d+$/.test(id)) payees.add(id);
+  return readChainRevenue(accountId, {
+    guardianId,
+    outflowPayees: payees,
+    recordedIds: entries.filter((p) => p.direction === "revenue").flatMap((p) => [p.transactionId, p.paymentId]),
+  });
+}
+
 export async function ledgerSummary(): Promise<LedgerSummary> {
   const entries = await recheckExternalRevenue(await ledger.list());
   let chain: ChainExpenses | undefined;
+  let incoming: ChainRevenue | undefined;
   let feesNote: string | undefined;
   let source: "chain" | "recorded" = "recorded";
   try {
@@ -140,6 +175,14 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
     if (chain) source = "chain";
   } catch {
     feesNote = "mirror node unreachable; expenses taken from recorded entries only";
+  }
+  try {
+    const paidTo = chain
+      ? [...chain.paidInputs, ...chain.otherOutflows].map((item) => item.counterparty).filter((id): id is string => !!id)
+      : [];
+    incoming = await chainRevenueView(entries, paidTo);
+  } catch {
+    feesNote = feesNote ? `${feesNote}; incoming HBAR could not be read` : "incoming HBAR could not be read";
   }
   if (chain?.truncated) {
     const trunc = "expenses may be incomplete";
@@ -171,6 +214,18 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
     revenue: {
       external: sum(entries, (p) => p.direction === "revenue" && p.externalCounterparty).toString(),
       demo: sum(entries, (p) => p.direction === "revenue" && !p.externalCounterparty).toString(),
+      ...(incoming
+        ? {
+            chain: {
+              external: incoming.external,
+              demo: incoming.demo,
+              unrecordedCount: incoming.unrecordedCount,
+              unrecordedAmount: incoming.unrecordedAmount,
+              truncated: incoming.truncated,
+              accountUrl: incoming.accountUrl,
+            },
+          }
+        : {}),
     },
     expenses: {
       source,
