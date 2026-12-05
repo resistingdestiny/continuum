@@ -8,6 +8,7 @@ import { env, store, newId, nowIso, type Job, type TimelineEvent, type ServiceMa
 import { paymentGate } from "./gate.ts";
 import { buildManifest } from "./manifest.ts";
 import { runJob } from "./jobs.ts";
+import { runDemoExercise } from "./demo.ts";
 
 const app = express();
 app.use(cors());
@@ -108,6 +109,8 @@ app.get("/api/ledger", async (_req, res, next) => {
   }
 });
 
+app.post("/api/demo/run-exercise", (req, res) => void runDemoExercise(req, res));
+
 app.get("/api/events", (_req, res) => {
   res.json(store.list<TimelineEvent>("event", { limit: 200 }));
 });
@@ -119,4 +122,16 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
 });
 
 const port = env.apiPort();
-app.listen(port, "127.0.0.1", () => console.log(`[api] continuum listening on 127.0.0.1:${port}`));
+app.listen(port, "127.0.0.1", async () => {
+  console.log(`[api] continuum listening on 127.0.0.1:${port}`);
+  try {
+    const sa = (await import("@continuum/security-agent")) as Record<string, unknown>;
+    const reg = sa.registerAtlasFromEnv as (() => Promise<unknown>) | undefined;
+    if (reg) {
+      await reg();
+      console.log("[api] registered protected agents from env");
+    }
+  } catch (e) {
+    console.error("[api] agent registration skipped:", e instanceof Error ? e.message : e);
+  }
+});
