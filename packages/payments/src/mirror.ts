@@ -180,8 +180,8 @@ const historyCache = new Map<string, { at: number; value: AccountHistory }>();
 const historyInflight = new Map<string, Promise<AccountHistory>>();
 
 /**
- * Cached account history. A failed read is not stored. Expenses and incoming
- * credits share one walk per account and window.
+ * Cached account history. A failed read is not stored. Callers that pass the
+ * same account and window share one walk.
  */
 export async function loadAccountHistory(
   accountId: string,

@@ -7,8 +7,8 @@
 import { hashscanTxUrl } from "@continuum/shared";
 import { configuredInputSellers } from "./config.ts";
 import {
-  accountTransactionsAll,
   feePaidBy,
+  loadAccountHistory,
   mirrorTxId,
   pickConsensusTransaction,
   txPayerAccount,
@@ -236,7 +236,7 @@ export async function readChainExpenses(
   opts: { fromTimestamp?: string; sellers?: ReadonlySet<string>; maxPages?: number } = {},
 ): Promise<ChainExpenses> {
   const sellers = opts.sellers ?? configuredInputSellers();
-  const history = await accountTransactionsAll(accountId, {
+  const history = await loadAccountHistory(accountId, {
     fromTimestamp: opts.fromTimestamp,
     maxPages: opts.maxPages,
   });
