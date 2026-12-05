@@ -3,7 +3,7 @@
  * client on the Hedera JSON-RPC, transactions and logs via the mirror node, ENS records via
  * its own Sepolia viem client. It trusts nothing the security agent claims.
  */
-import { createPublicClient, http, parseEventLogs, stringToHex, type Hex, type Log } from "viem";
+import { createPublicClient, http, parseEventLogs, stringToHex, type Hex } from "viem";
 import { hederaTestnet, sepolia } from "viem/chains";
 import { normalize } from "viem/ens";
 import {
@@ -13,30 +13,37 @@ import {
   type RecoveryVerificationInput,
   type RecoveryVerifier,
 } from "@continuum/shared";
+import {
+  addressesEqual,
+  balanceBeforeTimestamp,
+  decodeVaultRevert,
+  sumVaultFlows,
+  toViemLogs,
+  txIdOf,
+  vaultLogs,
+} from "./boundaries.ts";
 import { VAULT_ABI } from "./vault-abi.ts";
 import {
+  getAccountId,
   getAccountTokens,
+  getAccountTransfers,
   getContractLogs,
   getContractResult,
   getBalanceTinybars,
   getTokenInfo,
+  type MirrorContractResult,
   type MirrorLog,
 } from "./mirror.ts";
 
 type Check = { name: string; passed: boolean; detail: string };
 
-const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
 function hederaClient() {
   return createPublicClient({ chain: hederaTestnet, transport: http(env.hederaRpcUrl()) });
 }
 
-function mirrorLogs(logs: MirrorLog[] | undefined) {
-  return (logs ?? []).map((l) => ({
-    address: l.address as Hex,
-    data: l.data as Hex,
-    topics: l.topics as [Hex, ...Hex[]],
-  })) as unknown as Log[];
+/** Logs of one tx, kept only when the contract that emitted them is the vault. */
+function vaultEventLogs(res: MirrorContractResult, vault: string) {
+  return toViemLogs(vaultLogs(res.logs as MirrorLog[] | undefined, vault));
 }
 
 /** Action identifiers from ContinuumVaultDefi.sol (bytes32 of the short string). */
@@ -57,44 +64,69 @@ export const recoveryVerifier: RecoveryVerifier = {
     const client = hederaClient();
     const vault = input.vault as Hex;
 
-    // ---- vault state: executor == replacement, previous revoked, credential version advanced
+    // ---- vault state: previous revoked, credential version advanced. The executor check
+    // waits for the rotation event: a later exercise may have rotated again, and that
+    // must not fail this one if the vault still records the rotation we were given.
     const [executor, prevRevoked, credentialVersion] = await Promise.all([
       client.readContract({ address: vault, abi: VAULT_ABI, functionName: "executor" }),
       client.readContract({ address: vault, abi: VAULT_ABI, functionName: "isRevoked", args: [input.previousExecutor as Hex] }),
       client.readContract({ address: vault, abi: VAULT_ABI, functionName: "credentialVersion" }),
     ]);
     push(
-      "executor_is_replacement",
-      eq(executor as string, input.replacementExecutor),
-      `vault.executor() = ${executor} (expected ${input.replacementExecutor})`,
-    );
-    push(
       "previous_executor_revoked",
       prevRevoked === true,
       `vault.isRevoked(${input.previousExecutor}) = ${prevRevoked}`,
     );
 
-    // ---- rotation tx: success and emitted ExecutorRotated(previous, replacement, ...)
+    // ---- rotation tx: sent to the vault, success, and the vault itself emitted ExecutorRotated
     let rotationVersion: bigint | undefined;
+    let rotationTimestamp: string | undefined;
     try {
-      const rotRes = await getContractResult(input.rotationTx.evmHash ?? input.rotationTx.id);
-      const events = parseEventLogs({ abi: VAULT_ABI, logs: mirrorLogs(rotRes.logs), eventName: "ExecutorRotated" });
+      const rotRes = await getContractResult(txIdOf(input.rotationTx));
+      rotationTimestamp = rotRes.timestamp;
+      const rotHash = (rotRes.hash ?? txIdOf(input.rotationTx)) as Hex;
+      const rotTx = await client.getTransaction({ hash: rotHash });
+      const sentToVault = addressesEqual(rotRes.to ?? "", vault) && addressesEqual(rotTx.to ?? "", vault);
+      const events = parseEventLogs({
+        abi: VAULT_ABI,
+        logs: vaultEventLogs(rotRes, vault),
+        eventName: "ExecutorRotated",
+      });
       const ev = events[0];
       const ok =
+        sentToVault &&
         rotRes.result === "SUCCESS" &&
         !!ev &&
-        eq(ev.args.previous as string, input.previousExecutor) &&
-        eq(ev.args.replacement as string, input.replacementExecutor);
+        addressesEqual(ev.args.previous as string, input.previousExecutor) &&
+        addressesEqual(ev.args.replacement as string, input.replacementExecutor);
       rotationVersion = ev?.args.credentialVersion as bigint | undefined;
       push(
         "rotation_event",
         ok,
         ok
-          ? `ExecutorRotated(${input.previousExecutor} -> ${input.replacementExecutor}) confirmed in ${rotRes.hash}`
-          : `rotation tx result=${rotRes.result}, events found=${events.length}`,
+          ? `ExecutorRotated(${input.previousExecutor} -> ${input.replacementExecutor}) confirmed in ${rotRes.hash} to ${rotRes.to}`
+          : `rotation tx result=${rotRes.result}, to=${rotRes.to} (tx.to=${rotTx.to}), vault events found=${events.length}`,
+      );
+      // Current executor must be the replacement, unless a later rotation (higher
+      // credential version, still recorded on this vault) has superseded it.
+      const stillCurrent = addressesEqual(executor as string, input.replacementExecutor);
+      const superseded =
+        !stillCurrent &&
+        typeof rotationVersion === "bigint" &&
+        credentialVersion > rotationVersion &&
+        prevRevoked === true;
+      push(
+        "executor_is_replacement",
+        stillCurrent || superseded,
+        stillCurrent
+          ? `vault.executor() = ${executor}`
+          : superseded
+            ? `vault.executor() = ${executor}; this rotation set version ${rotationVersion}, vault is now at ${credentialVersion}`
+            : `vault.executor() = ${executor} (expected ${input.replacementExecutor})`,
       );
     } catch (err) {
       push("rotation_event", false, `could not confirm rotation tx: ${(err as Error).message}`);
+      push("executor_is_replacement", false, `could not confirm the replacement from the rotation tx: ${(err as Error).message}`);
     }
 
     // credential version advanced (and matches the rotation event when available)
@@ -106,35 +138,50 @@ export const recoveryVerifier: RecoveryVerifier = {
         (rotationVersion !== undefined ? ` (rotation event reports ${rotationVersion})` : ""),
     );
 
-    // ---- rejected old-authority tx: failed on chain, from == previous executor.
+    // ---- rejected old-authority tx: sent to the vault, from the previous executor, and the
+    // revert decodes to NotExecutor or RecipientNotAllowed. Any other failure (out of gas,
+    // a call to some other contract) is not proof the vault rejected the old key.
     // The mirror node's `from` is the account-num (long-zero) address, so read the sender
-    // from the JSON-RPC transaction itself instead.
+    // from the JSON-RPC transaction itself.
     try {
-      const rejHash = (input.rejectedOldAuthorityTx.evmHash ?? input.rejectedOldAuthorityTx.id) as Hex;
+      const rejHash = txIdOf(input.rejectedOldAuthorityTx) as Hex;
       const rejRes = await getContractResult(rejHash);
-      const rejTx = await client.getTransaction({ hash: rejHash });
-      const ok = rejRes.result !== "SUCCESS" && eq(rejTx.from, input.previousExecutor);
+      const rejTx = await client.getTransaction({ hash: (rejRes.hash ?? rejHash) as Hex });
+      const sentToVault = addressesEqual(rejRes.to ?? "", vault) && addressesEqual(rejTx.to ?? "", vault);
+      const decoded = decodeVaultRevert(rejRes.error_message);
+      const ok =
+        rejRes.result !== "SUCCESS" &&
+        sentToVault &&
+        addressesEqual(rejTx.from, input.previousExecutor) &&
+        decoded?.accepted === true;
+      const reason = !sentToVault
+        ? `not sent to the vault (to=${rejRes.to}, tx.to=${rejTx.to})`
+        : decoded
+          ? `revert ${decoded.errorName}${decoded.accepted ? "" : " is not NotExecutor or RecipientNotAllowed"}`
+          : `revert data ${rejRes.error_message ?? "(none)"} did not decode to a vault rejection`;
       push(
         "old_authority_rejected",
         ok,
-        `tx ${rejRes.hash}: result=${rejRes.result}` +
-          (rejRes.error_message ? `, error=${rejRes.error_message}` : "") +
-          `, from=${rejTx.from}`,
+        ok
+          ? `tx ${rejRes.hash}: vault rejected ${rejTx.from} with ${decoded?.errorName}`
+          : `tx ${rejRes.hash}: result=${rejRes.result}, from=${rejTx.from}, ${reason}`,
       );
     } catch (err) {
       push("old_authority_rejected", false, `could not confirm rejected tx: ${(err as Error).message}`);
     }
 
-    // ---- permitted tx: success, from == replacement, Payment event to an allowlisted recipient
-    // The tx's consensus timestamp also starts the reconciliation window: any DefiAction swap
-    // between the balance snapshot and verification must be counted.
-    let windowStart: string | undefined;
+    // ---- permitted tx: sent to the vault, success, from == replacement, vault Payment event
+    // to an allowlisted recipient.
     try {
-      const payHash = (input.permittedActionTx.evmHash ?? input.permittedActionTx.id) as Hex;
+      const payHash = txIdOf(input.permittedActionTx) as Hex;
       const payRes = await getContractResult(payHash);
-      windowStart = payRes.timestamp;
-      const payTx = await client.getTransaction({ hash: payHash });
-      const events = parseEventLogs({ abi: VAULT_ABI, logs: mirrorLogs(payRes.logs), eventName: "Payment" });
+      const payTx = await client.getTransaction({ hash: (payRes.hash ?? payHash) as Hex });
+      const sentToVault = addressesEqual(payRes.to ?? "", vault) && addressesEqual(payTx.to ?? "", vault);
+      const events = parseEventLogs({
+        abi: VAULT_ABI,
+        logs: vaultEventLogs(payRes, vault),
+        eventName: "Payment",
+      });
       const ev = events[0];
       let recipientAllowed = false;
       if (ev) {
@@ -146,74 +193,109 @@ export const recoveryVerifier: RecoveryVerifier = {
         });
       }
       const ok =
+        sentToVault &&
         payRes.result === "SUCCESS" &&
-        eq(payTx.from, input.replacementExecutor) &&
+        addressesEqual(payTx.from, input.replacementExecutor) &&
         !!ev &&
-        eq(ev.args.executor as string, input.replacementExecutor) &&
+        addressesEqual(ev.args.executor as string, input.replacementExecutor) &&
         recipientAllowed;
       push(
         "permitted_payment",
         ok,
-        payRes.result === "SUCCESS" && ev
-          ? `Payment by ${payTx.from} to ${ev.args.recipient} amount=${ev.args.amount} (allowlisted=${recipientAllowed})`
-          : `permitted tx result=${payRes.result}, Payment events found=${events.length}, from=${payTx.from}`,
+        ok && ev
+          ? `Payment by ${payTx.from} to ${ev.args.recipient} amount=${ev.args.amount} on vault ${payRes.to} (allowlisted=${recipientAllowed})`
+          : `permitted tx result=${payRes.result}, to=${payRes.to} (tx.to=${payTx.to}), vault Payment events=${events.length}, from=${payTx.from}`,
       );
     } catch (err) {
       push("permitted_payment", false, `could not confirm permitted tx: ${(err as Error).message}`);
     }
 
-    // ---- DeFi flows in the reconciliation window (DefiAction events emitted by the vault).
-    // HBAR sent into hbar->token swaps counts as an outflow; HBAR received from token->hbar
-    // swaps counts as an inflow. Exact integer tinybars, no tolerance.
+    // ---- Flows are read from the vault's own events since the rotation, never from the
+    // caller. Payments, sweeps and hbar->token swaps leave; deposits and token->hbar swaps
+    // enter. Later activity on the same vault moves the same balance, so it is included.
+    // Caller-supplied treasuryBalanceBefore and permittedOutflows are ignored.
+    let paymentOut = 0n;
+    let depositIn = 0n;
+    let sweepOut = 0n;
     let defiHbarOut = 0n;
     let defiHbarIn = 0n;
-    let defiError: string | undefined;
-    // token address -> { hbarIn: HBAR spent, units: tokens received }
+    let flowsError: string | undefined;
     const tokensBought = new Map<string, { hbarIn: bigint; units: bigint }>();
     try {
-      const logs = await getContractLogs(vault, windowStart ? { timestampGte: windowStart } : {});
-      const events = parseEventLogs({ abi: VAULT_ABI, logs: mirrorLogs(logs), eventName: "DefiAction" });
-      for (const ev of events) {
-        const action = ev.args.action as Hex;
-        const amountIn = ev.args.amountIn as bigint;
-        const amountOut = ev.args.amountOut as bigint;
-        const target = (ev.args.target as string).toLowerCase();
-        if (action.toLowerCase() === ACTION_SWAP_HBAR_FOR_TOKENS.toLowerCase()) {
-          defiHbarOut += amountIn;
-          const cur = tokensBought.get(target) ?? { hbarIn: 0n, units: 0n };
-          tokensBought.set(target, { hbarIn: cur.hbarIn + amountIn, units: cur.units + amountOut });
-        } else if (action.toLowerCase() === ACTION_SWAP_TOKENS_FOR_HBAR.toLowerCase()) {
-          defiHbarIn += amountOut;
-        }
-      }
+      if (!rotationTimestamp) throw new Error("rotation timestamp unknown, so the flow window cannot start");
+      const logs = await getContractLogs(vault, { timestampGte: rotationTimestamp });
+      const viemLogs = toViemLogs(vaultLogs(logs, vault));
+      const payments = parseEventLogs({ abi: VAULT_ABI, logs: viemLogs, eventName: "Payment" }).map((ev) => ({
+        amount: ev.args.amount as bigint,
+      }));
+      const deposits = parseEventLogs({ abi: VAULT_ABI, logs: viemLogs, eventName: "Deposit" }).map((ev) => ({
+        amount: ev.args.amount as bigint,
+      }));
+      const sweeps = parseEventLogs({ abi: VAULT_ABI, logs: viemLogs, eventName: "Swept" }).map((ev) => ({
+        amount: ev.args.amount as bigint,
+      }));
+      const defi = parseEventLogs({ abi: VAULT_ABI, logs: viemLogs, eventName: "DefiAction" }).map((ev) => ({
+        action: ev.args.action as Hex,
+        amountIn: ev.args.amountIn as bigint,
+        amountOut: ev.args.amountOut as bigint,
+        target: ev.args.target as string,
+      }));
+      const flows = sumVaultFlows({
+        payments,
+        deposits,
+        sweeps,
+        defi,
+        swapHbarForTokens: ACTION_SWAP_HBAR_FOR_TOKENS,
+        swapTokensForHbar: ACTION_SWAP_TOKENS_FOR_HBAR,
+      });
+      paymentOut = flows.paymentOut;
+      depositIn = flows.depositIn;
+      sweepOut = flows.sweepOut;
+      defiHbarOut = flows.defiHbarOut;
+      defiHbarIn = flows.defiHbarIn;
+      for (const [k, v] of flows.tokensBought) tokensBought.set(k, v);
     } catch (err) {
-      defiError = (err as Error).message;
+      flowsError = (err as Error).message;
     }
 
-    // ---- treasury reconciliation: before - permitted outflows - swap outflows + swap inflows == after
-    // (executors pay their own gas, so this must be exact)
+    // ---- treasury reconciliation. Balance before is the sum of the vault's own mirror-node
+    // transfers strictly before the rotation timestamp, not the caller's figure. Expected
+    // after = that balance - Payment outflows - swap outflows + swap inflows. Exact.
     let treasuryBalanceAfter = 0n;
     try {
-      if (defiError) throw new Error(`could not read DefiAction events: ${defiError}`);
+      if (flowsError) throw new Error(`could not read vault flow events: ${flowsError}`);
+      if (!rotationTimestamp) throw new Error("rotation timestamp unknown");
+      const accountId = await getAccountId(vault);
+      const transfers = await getAccountTransfers(accountId, { timestampLt: rotationTimestamp });
+      const balanceBefore = balanceBeforeTimestamp(transfers, rotationTimestamp);
       treasuryBalanceAfter = await getBalanceTinybars(vault);
-      const expected = input.treasuryBalanceBefore - input.permittedOutflows - defiHbarOut + defiHbarIn;
+      const expected = balanceBefore - paymentOut - sweepOut - defiHbarOut + depositIn + defiHbarIn;
       const diff = treasuryBalanceAfter - expected;
-      const swapNotes: string[] = [];
+      const notes: string[] = [];
       for (const [token, t] of tokensBought) {
         const info = await getTokenInfo(tokenIdFromAddress(token));
         const label = info?.symbol ?? "token";
-        swapNotes.push(`${formatHbar(t.hbarIn)} swapped to ${t.units} ${label} units, held by the vault`);
+        notes.push(`${formatHbar(t.hbarIn)} swapped to ${t.units} ${label} units, held by the vault`);
       }
-      if (defiHbarIn > 0n) swapNotes.push(`${formatHbar(defiHbarIn)} received from token-to-HBAR swaps`);
+      if (defiHbarIn > 0n) notes.push(`${formatHbar(defiHbarIn)} received from token-to-HBAR swaps`);
+      if (depositIn > 0n) notes.push(`${formatHbar(depositIn)} deposited since the rotation`);
+      if (sweepOut > 0n) notes.push(`${formatHbar(sweepOut)} swept since the rotation`);
+      const callerNote =
+        input.treasuryBalanceBefore !== balanceBefore || input.permittedOutflows !== paymentOut
+          ? ` (caller supplied before ${input.treasuryBalanceBefore} / outflows ${input.permittedOutflows}; ignored)`
+          : "";
       push(
         "treasury_reconciliation",
         diff === 0n,
         diff === 0n
-          ? `vault balance ${treasuryBalanceAfter} tinybars = before ${input.treasuryBalanceBefore} - outflows ${input.permittedOutflows}` +
+          ? `vault balance ${treasuryBalanceAfter} tinybars = mirror before ${balanceBefore} - payments ${paymentOut}` +
+            (sweepOut > 0n ? ` - sweeps ${sweepOut}` : "") +
             (defiHbarOut > 0n ? ` - swap outflows ${defiHbarOut}` : "") +
+            (depositIn > 0n ? ` + deposits ${depositIn}` : "") +
             (defiHbarIn > 0n ? ` + swap inflows ${defiHbarIn}` : "") +
-            (swapNotes.length ? ` (${swapNotes.join("; ")})` : "")
-          : `expected ${expected} tinybars, mirror node reports ${treasuryBalanceAfter} (diff ${diff})`,
+            (notes.length ? ` (${notes.join("; ")})` : "") +
+            callerNote
+          : `expected ${expected} tinybars from mirror transfers before ${rotationTimestamp} (${balanceBefore}) and vault events since, mirror node reports ${treasuryBalanceAfter} (diff ${diff})`,
       );
     } catch (err) {
       push("treasury_reconciliation", false, `could not reconcile treasury: ${(err as Error).message}`);
@@ -221,7 +303,7 @@ export const recoveryVerifier: RecoveryVerifier = {
 
     // ---- token side of swaps: swap output must be held by the vault, not sent elsewhere
     try {
-      if (defiError) throw new Error(`could not read DefiAction events: ${defiError}`);
+      if (flowsError) throw new Error(`could not read DefiAction events: ${flowsError}`);
       if (tokensBought.size === 0) {
         push("treasury_assets_retained", true, "no token purchases in the reconciliation window");
       } else {
@@ -262,13 +344,28 @@ export const recoveryVerifier: RecoveryVerifier = {
           sepoliaClient.getEnsText({ name, key: ENS_KEYS.executionAccount }),
           sepoliaClient.getEnsText({ name, key: ENS_KEYS.credentialVersion }),
         ]);
-        const execOk = !!execRecord && eq(execRecord, input.replacementExecutor);
-        const versionOk = !!versionRecord && BigInt(versionRecord) === credentialVersion;
+        // The name must still point at the replacement from this rotation, or at a
+        // later executor whose credential version is strictly newer. A stale or
+        // unrelated record fails.
+        const pointsAtReplacement = !!execRecord && addressesEqual(execRecord, input.replacementExecutor);
+        const versionNum = versionRecord && /^-?\d+$/.test(versionRecord) ? BigInt(versionRecord) : undefined;
+        const laterRotation =
+          typeof rotationVersion === "bigint" &&
+          versionNum !== undefined &&
+          versionNum > rotationVersion &&
+          versionNum === credentialVersion &&
+          !!execRecord &&
+          addressesEqual(execRecord, executor as string);
+        const execOk = pointsAtReplacement || laterRotation;
+        const versionOk = pointsAtReplacement
+          ? versionNum !== undefined && (typeof rotationVersion === "bigint" ? versionNum >= rotationVersion : versionNum === credentialVersion)
+          : laterRotation;
         identityContinuityVerified = execOk && versionOk;
         push(
           "identity_continuity",
           identityContinuityVerified,
-          `ENS ${name}: ${ENS_KEYS.executionAccount}=${execRecord ?? "(unset)"}, ${ENS_KEYS.credentialVersion}=${versionRecord ?? "(unset)"}`,
+          `ENS ${name}: ${ENS_KEYS.executionAccount}=${execRecord ?? "(unset)"}, ${ENS_KEYS.credentialVersion}=${versionRecord ?? "(unset)"}` +
+            (laterRotation ? ` (name matches vault version ${versionNum}; this rotation was version ${rotationVersion})` : ""),
         );
       }
     } catch (err) {

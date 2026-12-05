@@ -88,6 +88,22 @@ export const VAULT_ABI = [
   },
   {
     type: "event",
+    name: "Deposit",
+    inputs: [
+      { name: "from", type: "address", indexed: true },
+      { name: "amount", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
+    name: "Swept",
+    inputs: [
+      { name: "to", type: "address", indexed: true },
+      { name: "amount", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
     name: "ExecutorRotated",
     inputs: [
       { name: "previous", type: "address", indexed: true },
@@ -107,4 +123,7 @@ export const VAULT_ABI = [
       { name: "reason", type: "string", indexed: false },
     ],
   },
+  // ---- errors the verifier must recognise on a rejected old-authority call ----
+  { type: "error", name: "NotExecutor", inputs: [] },
+  { type: "error", name: "RecipientNotAllowed", inputs: [{ name: "recipient", type: "address" }] },
 ] as const;
