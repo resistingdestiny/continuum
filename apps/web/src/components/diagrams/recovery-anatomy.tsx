@@ -7,10 +7,12 @@ import { usePoll } from "@/lib/usePoll";
 import { buildRecoveryDiagram, jobForAttestation, LANES, type DiagramArrow, type Lane } from "@/lib/recovery-diagram";
 import { useDraw } from "./use-draw";
 
-const LANE_X = [92, 236, 380, 524, 668];
-const WIDTH = 760;
-const TOP = 54;
-const ROW = 64;
+/** viewBox width. Lanes are spread across it, with room for the end marks. */
+const WIDTH = 1120;
+const PAD = 88;
+const TOP = 52;
+const ROW = 72;
+const LANE_X = LANES.map((_, i) => PAD + (i * (WIDTH - PAD * 2)) / (LANES.length - 1));
 
 function laneIndex(id: Lane): number {
   return LANES.findIndex((l) => l.id === id);
@@ -30,12 +32,15 @@ export function RecoveryAnatomy() {
     return buildRecoveryDiagram(passed && job ? passed : undefined, job);
   }, [attestations, jobs]);
 
+  const height = TOP + diagram.arrows.length * ROW + 8;
+
   return (
     <section ref={setNode} className="overflow-hidden rounded-lg border border-line bg-paper">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line px-5 py-4">
         <div>
           <div className="label">Anatomy of a recovery</div>
           <h2 className="mt-1 text-lg font-semibold tracking-tight text-ink">{diagram.header}</h2>
+          {diagram.durationNote && <p className="mt-1 text-xs text-ink-3">{diagram.durationNote}</p>}
           {diagram.mode === "illustration" && (
             <p className="mt-1 text-xs text-ink-3">No passed run is loaded, so this shows the steps without times or hashes.</p>
           )}
@@ -59,21 +64,21 @@ export function RecoveryAnatomy() {
         </div>
       </div>
 
-      <div className="hidden overflow-x-auto px-2 py-4 md:block">
-        <svg viewBox={`0 0 ${WIDTH} ${TOP + diagram.arrows.length * ROW + 16}`} className="mx-auto h-auto w-full max-w-4xl" role="img" aria-label={diagram.header}>
+      <div className="hidden px-3 py-4 md:block">
+        <svg viewBox={`0 0 ${WIDTH} ${height}`} className="h-auto w-full" role="img" aria-label={diagram.header}>
           {LANES.map((lane, i) => (
             <g key={lane.id}>
-              <text x={LANE_X[i]} y={18} textAnchor="middle" className="fill-ink" fontSize="12" fontFamily="ui-sans-serif, system-ui, sans-serif">
+              <text x={LANE_X[i]} y={16} textAnchor="middle" fill="#e9eef5" fontSize="13" fontFamily="ui-sans-serif, system-ui, sans-serif">
                 {lane.label}
               </text>
-              <text x={LANE_X[i]} y={32} textAnchor="middle" className="fill-ink-3" fontSize="9" fontFamily="ui-monospace, monospace" letterSpacing="0.08em">
+              <text x={LANE_X[i]} y={32} textAnchor="middle" fill="#8090a6" fontSize="9" fontFamily="ui-monospace, monospace" letterSpacing="0.08em">
                 {lane.where.toUpperCase()}
               </text>
-              <line x1={LANE_X[i]} y1={42} x2={LANE_X[i]} y2={TOP + diagram.arrows.length * ROW} stroke="#1b2330" strokeWidth="1" />
+              <line x1={LANE_X[i]} y1={42} x2={LANE_X[i]} y2={height - 6} stroke="#1b2330" strokeWidth="1" />
             </g>
           ))}
           {diagram.arrows.map((arrow, i) => (
-            <ArrowRow key={arrow.id} arrow={arrow} index={i} drawn={drawn} />
+            <ArrowRow key={`${arrow.id}-${replay}`} arrow={arrow} index={i} drawn={drawn} reduce={reduce} />
           ))}
         </svg>
       </div>
@@ -95,42 +100,77 @@ export function RecoveryAnatomy() {
   );
 }
 
-function ArrowRow({ arrow, index, drawn }: { arrow: DiagramArrow; index: number; drawn: boolean }) {
-  const y = TOP + index * ROW + 28;
+function ArrowRow({
+  arrow,
+  index,
+  drawn,
+  reduce,
+}: {
+  arrow: DiagramArrow;
+  index: number;
+  drawn: boolean;
+  reduce: boolean;
+}) {
+  const y = TOP + index * ROW + 30;
   const from = laneIndex(arrow.from);
   const to = laneIndex(arrow.to);
   const x1 = LANE_X[from];
   const x2 = LANE_X[to];
   const self = from === to;
-  const left = Math.min(from, to);
+  const goingRight = x2 >= x1;
+  // Line ends before the lane. The head sits just left of it. The tick or
+  // cross sits just past the lane, so the three never pile on one pixel.
+  const tip = goingRight ? x2 - 16 : x2 + 16;
+  const colour = arrow.mark === "revert" ? "#ff6b6b" : "#5b9bff";
+  const delay = reduce ? 0 : index * 0.45;
+
+  // A self arrow is a small loop on its own lane.
+  const loopW = 26;
   const path = self
-    ? `M ${x1} ${y - 8} C ${x1 + 42} ${y - 20}, ${x1 + 42} ${y + 16}, ${x1 + 2} ${y + 8}`
-    : `M ${x1} ${y} L ${x2} ${y}`;
-  const endX = self ? x1 + 2 : x2;
-  const endY = self ? y + 8 : y;
-  const delay = index * 0.45;
-  const labelX = self ? x1 + 50 : LANE_X[left] + 10;
+    ? `M ${x1} ${y - 1} C ${x1 + loopW} ${y - 18}, ${x1 + loopW} ${y + 14}, ${x1 + 1.5} ${y + 5}`
+    : `M ${x1} ${y} L ${tip - (goingRight ? 6 : -6)} ${y}`;
+  const markX = self ? x1 : goingRight ? x2 + 6 : x2 - 6;
+  const markY = self ? y + 5 : y;
+  const mid = (x1 + x2) / 2;
+  const labelX = self ? x1 + loopW + 10 : mid;
+  const labelAnchor = self ? "start" : "middle";
   const meta = [arrow.elapsed, arrow.hash].filter(Boolean).join("  ");
+  const headPath = self
+    ? ""
+    : `M ${tip - (goingRight ? 7 : -7)} ${y - 3.5} L ${tip} ${y} L ${tip - (goingRight ? 7 : -7)} ${y + 3.5}`;
+
   return (
     <g>
       <path
         d={path}
         fill="none"
-        stroke={arrow.mark === "revert" ? "#ff6b6b" : "#5b9bff"}
-        strokeWidth="1"
-        strokeDasharray="280"
-        strokeDashoffset={drawn ? 0 : 280}
-        style={{ transition: `stroke-dashoffset 0.45s ease ${delay}s` }}
+        stroke={colour}
+        strokeWidth="1.25"
+        pathLength={100}
+        strokeDasharray="100"
+        strokeDashoffset={drawn ? 0 : 100}
+        style={reduce ? undefined : { transition: `stroke-dashoffset 0.45s ease ${delay}s` }}
       />
-      <g style={{ opacity: drawn ? 1 : 0, transition: `opacity 0.2s ease ${delay + 0.4}s` }}>
-        {arrow.mark === "revert" ? <Cross x={endX} y={endY} /> : <Tick x={endX} y={endY} />}
+      {!self && (
+        <path
+          d={headPath}
+          fill="none"
+          stroke={colour}
+          strokeWidth="1.25"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={reduce ? { opacity: 1 } : { opacity: drawn ? 1 : 0, transition: `opacity 0.15s ease ${delay + 0.4}s` }}
+        />
+      )}
+      <g style={reduce ? { opacity: 1 } : { opacity: drawn ? 1 : 0, transition: `opacity 0.2s ease ${delay + 0.4}s` }}>
+        {arrow.mark === "revert" ? <Cross x={markX} y={markY} /> : <Tick x={markX} y={markY} />}
       </g>
-      <text x={labelX} y={y - 10} textAnchor="start" fontSize="11" className="fill-ink-2" fontFamily="ui-sans-serif, system-ui, sans-serif">
+      <text x={labelX} y={y - 14} textAnchor={labelAnchor} fill="#b6c2d2" fontSize="12" fontFamily="ui-sans-serif, system-ui, sans-serif">
         {arrow.label}
       </text>
       {meta && (
         <a href={arrow.href} target="_blank" rel="noopener noreferrer">
-          <text x={labelX} y={y + 16} textAnchor="start" fontSize="10" className="fill-ink-3" fontFamily="ui-monospace, monospace">
+          <text x={labelX} y={y + (self ? 22 : 18)} textAnchor={labelAnchor} fill="#8090a6" fontSize="11" fontFamily="ui-monospace, monospace">
             {meta}
           </text>
         </a>
@@ -140,14 +180,23 @@ function ArrowRow({ arrow, index, drawn }: { arrow: DiagramArrow; index: number;
 }
 
 function Tick({ x, y }: { x: number; y: number }) {
-  return <path d={`M ${x - 4} ${y} l 2.5 2.5 l 5 -5`} fill="none" stroke="#3ddc97" strokeWidth="1.4" strokeLinecap="round" />;
+  return (
+    <path
+      d={`M ${x - 5} ${y} l 3.2 3.2 l 6 -6.2`}
+      fill="none"
+      stroke="#3ddc97"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  );
 }
 
 function Cross({ x, y }: { x: number; y: number }) {
   return (
-    <g stroke="#ff6b6b" strokeWidth="1.4" strokeLinecap="round">
-      <line x1={x - 3.5} y1={y - 3.5} x2={x + 3.5} y2={y + 3.5} />
-      <line x1={x + 3.5} y1={y - 3.5} x2={x - 3.5} y2={y + 3.5} />
+    <g stroke="#ff6b6b" strokeWidth="1.6" strokeLinecap="round">
+      <line x1={x - 4} y1={y - 4} x2={x + 4} y2={y + 4} />
+      <line x1={x + 4} y1={y - 4} x2={x - 4} y2={y + 4} />
     </g>
   );
 }

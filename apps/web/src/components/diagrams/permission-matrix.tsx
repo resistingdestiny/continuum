@@ -31,8 +31,8 @@ export function PermissionMatrix() {
             <tr className="border-b border-line">
               <th className="px-4 py-3" />
               {PERMISSION_COLUMNS.map((col) => (
-                <th key={col.id} className="px-2 py-3 text-center text-[11px] font-medium leading-tight text-ink-3">
-                  {col.label}
+                <th key={col.id} className="w-[11%] px-1.5 py-3 text-center text-xs font-medium leading-snug text-ink-2">
+                  <span className="inline-block max-w-[7.5rem]">{col.label}</span>
                 </th>
               ))}
             </tr>
@@ -40,7 +40,10 @@ export function PermissionMatrix() {
           <tbody>
             {PERMISSION_ROWS.map((row) => (
               <tr key={row.id} className="border-b border-line last:border-0">
-                <th className="whitespace-nowrap px-4 py-3 text-left text-sm font-medium text-ink">{row.label}</th>
+                <th className="px-4 py-3 text-left align-top">
+                  <div className="whitespace-nowrap text-sm font-medium text-ink">{row.label}</div>
+                  {row.note && <div className="mt-0.5 max-w-40 text-[11px] font-normal leading-snug text-ink-3">{row.note}</div>}
+                </th>
                 {PERMISSION_COLUMNS.map((col) => {
                   const cell = row.cells[col.id];
                   const key = `${row.id}:${col.id}`;
@@ -73,6 +76,7 @@ export function PermissionMatrix() {
         {PERMISSION_ROWS.map((row) => (
           <div key={row.id} className="px-4 py-3">
             <div className="text-sm font-medium text-ink">{row.label}</div>
+            {row.note && <div className="mt-0.5 text-[11px] text-ink-3">{row.note}</div>}
             <ul className="mt-2 space-y-1.5">
               {PERMISSION_COLUMNS.map((col) => {
                 const cell = row.cells[col.id];

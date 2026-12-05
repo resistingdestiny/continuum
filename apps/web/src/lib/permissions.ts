@@ -1,9 +1,12 @@
 /**
  * Who can do what, read from the vault contracts and the ENS operator grant.
  *
- * Owner's recovery key: ContinuumVault.sol onlyRecovery (setLimits, setRecipientAllowed,
- * sweep, unfreeze) and onlyGuardianOrRecovery (freeze, rotateExecutor). sweep moves funds
- * anywhere. pay and swaps are executor-only.
+ * Agent's owner: two keys, one row. Hedera recovery authority is onlyRecovery
+ * (setLimits, setRecipientAllowed, sweep, unfreeze) and onlyGuardianOrRecovery
+ * (freeze, rotateExecutor). sweep moves funds anywhere. pay and swaps are executor-only.
+ * The same owner's ENS controller deploys the PermissionedResolver and holds ALL_ROLES
+ * (packages/identity setup.ts: the resolver owner initializes with every role, then
+ * grants the operator a subset). It can edit execution records and the treasury record.
  * Continuum's guardian key: onlyGuardianOrRecovery for freeze and rotateExecutor.
  * IContinuumVault.sol: the guardian can never move funds, raise limits, or edit the allowlist.
  * Agent's execution key: pay() to allowlisted recipients within per-tx and daily limits.
@@ -11,7 +14,8 @@
  * allowlisted path, output back to the vault, within the day's limits.
  * Continuum's model: no signer. The LLM proposes; policy and a key act. All cells empty.
  * Continuum's ENS operator: packages/identity OPERATOR_DELEGATED_KEYS (execution,
- * credential version, status, attestation). Treasury is owner-only and not in that list.
+ * credential version, status, attestation) plus setAddress on the Hedera coin type.
+ * Treasury is not in that grant. An operator write to it reverts.
  */
 
 export type Cell = "yes" | "no" | "limits";
@@ -19,6 +23,7 @@ export type Cell = "yes" | "no" | "limits";
 export interface PermissionRow {
   id: string;
   label: string;
+  note?: string;
   cells: Record<string, { mark: Cell; reason: string }>;
 }
 
@@ -40,7 +45,8 @@ const limits = (reason: string) => ({ mark: "limits" as const, reason });
 export const PERMISSION_ROWS: PermissionRow[] = [
   {
     id: "owner",
-    label: "Owner's recovery key",
+    label: "Agent's owner",
+    note: "recovery key on Hedera, ENS controller on Sepolia",
     cells: {
       anywhere: yes("sweep: recovery authority only, to any address"),
       pay: no("pay: executor only"),
@@ -48,8 +54,8 @@ export const PERMISSION_ROWS: PermissionRow[] = [
       freeze: yes("freeze: guardian or recovery authority"),
       rotate: yes("rotateExecutor: guardian or recovery authority"),
       limits: yes("setLimits and setRecipientAllowed: recovery authority only"),
-      ensExec: no("execution records are delegated to the ENS operator, not this key"),
-      ensTreasury: yes("treasury is owner-only. The operator grant does not include it"),
+      ensExec: yes("the owner's ENS controller holds every resolver role, including execution records"),
+      ensTreasury: yes("the owner's ENS controller holds every resolver role, including treasury"),
     },
   },
   {

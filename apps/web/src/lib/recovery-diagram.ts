@@ -17,13 +17,15 @@ export interface DiagramArrow {
   href?: string;
   /** Short id for the label. Empty when the record has no tx. */
   hash?: string;
-  /** Seconds from the first timeline event, one decimal. Absent when unknown. */
+  /** Seconds from the leaked key's attempt, one decimal. Absent when unknown. */
   elapsed?: string;
 }
 
 export interface RecoveryDiagram {
   mode: "live" | "illustration";
   header: string;
+  /** Present when the attestation duration is not the same span as the diagram. */
+  durationNote?: string;
   jobId?: string;
   attestationId?: string;
   arrows: DiagramArrow[];
@@ -78,6 +80,16 @@ function elapsed(startMs: number, at: string | undefined): string | undefined {
   return `+${seconds.toFixed(1)}s`;
 }
 
+/** Seconds of the last arrow that has a time, measured from the attack. */
+export function spanSeconds(arrows: DiagramArrow[]): number | undefined {
+  let last: number | undefined;
+  for (const arrow of arrows) {
+    const n = arrow.elapsed ? Number(arrow.elapsed.slice(1, -1)) : NaN;
+    if (Number.isFinite(n)) last = n;
+  }
+  return last;
+}
+
 function headerDate(iso: string | undefined): string | undefined {
   if (!iso) return undefined;
   const d = new Date(iso);
@@ -111,8 +123,6 @@ export function buildRecoveryDiagram(
     };
   }
   const timeline = job.timeline ?? [];
-  const start = timeline[0] ? new Date(timeline[0].at).getTime() : undefined;
-  const startMs = start !== undefined && Number.isFinite(start) ? start : undefined;
   const byId: Record<string, { tx?: TxRef; at?: string }> = {
     attack: { tx: attestation.attackTransaction ?? eventTx(timeline, "exercise.attack"), at: eventAt(timeline, "exercise.attack") },
     incident: { at: eventAt(timeline, "monitor.incident") },
@@ -128,15 +138,23 @@ export function buildRecoveryDiagram(
       at: eventAt(timeline, "attest"),
     },
   };
-  const seconds = attestation.recoveryDurationMs / 1000;
-  const duration = Number.isFinite(seconds) ? `${seconds.toFixed(1)} s end to end` : "duration not recorded";
+  const attackAt = byId.attack?.at;
+  const attackMs = attackAt ? new Date(attackAt).getTime() : NaN;
+  const startMs = Number.isFinite(attackMs) ? attackMs : undefined;
+  const arrows = SCRIPT.map((a) => bind(a, byId[a.id]?.tx, byId[a.id]?.at, startMs));
+  const span = spanSeconds(arrows);
+  const measured = attestation.recoveryDurationMs / 1000;
   const when = headerDate(attestation.issuedAt);
+  const spanText = span !== undefined ? `${span.toFixed(1)} s` : "duration not recorded";
+  const differ =
+    span !== undefined && Number.isFinite(measured) && Math.abs(span - measured) >= 0.05;
   return {
     mode: "live",
-    header: `A real recovery${when ? `, ${when}` : ""}, ${duration}`,
+    header: `A real recovery${when ? `, ${when}` : ""}: leaked key to anchored proof in ${spanText}`,
+    durationNote: differ ? `rotation measured by the attestation: ${measured.toFixed(1)} s` : undefined,
     jobId: job.jobId,
     attestationId: attestation.attestationId,
-    arrows: SCRIPT.map((a) => bind(a, byId[a.id]?.tx, byId[a.id]?.at, startMs)),
+    arrows,
   };
 }
 

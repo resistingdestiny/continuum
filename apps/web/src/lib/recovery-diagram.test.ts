@@ -50,13 +50,18 @@ test("binds real txs and elapsed times, and leaves a gap blank", () => {
   const d = buildRecoveryDiagram(att, job);
   assert.equal(d.mode, "live");
   assert.match(d.header, /5 Dec 2026/);
-  assert.match(d.header, /58\.9 s/);
+  // Attack is +0.0s. Last arrow is attest, 54.8 s later. The attestation's
+  // 58.9 s is a different span, so it stays on the secondary line.
+  assert.match(d.header, /54\.8 s/);
+  assert.equal(d.durationNote, "rotation measured by the attestation: 58.9 s");
   assert.equal(d.arrows[0].hash, "0x964a…d8b2");
-  assert.equal(d.arrows[0].elapsed, "+4.2s");
+  assert.equal(d.arrows[0].elapsed, "+0.0s");
   assert.equal(d.arrows[0].href?.includes("hashscan.io"), true);
   assert.equal(d.arrows[6].href?.includes("etherscan.io"), true);
   assert.equal(d.arrows[1].hash, undefined);
+  assert.equal(d.arrows[1].elapsed, "+1.8s");
   assert.equal(d.arrows[7].hash, "0.0.11743343");
+  assert.equal(d.arrows[7].elapsed, "+54.8s");
   assert.match(d.arrows[7].href ?? "", /topic\/0\.0\.11743343/);
   assert.equal(jobForAttestation([job], "att_1")?.jobId, "job_1");
   assert.equal(jobForAttestation([job], "att_missing"), undefined);
