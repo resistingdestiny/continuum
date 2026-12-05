@@ -24,7 +24,16 @@ export const ledger: Ledger = {
   },
   async list(filter?: { direction?: "revenue" | "expense" }): Promise<PaymentRecord[]> {
     const all = store.list<PaymentRecord>("payment", { limit: 1000 });
-    return filter?.direction ? all.filter((p) => p.direction === filter.direction) : all;
+    // One entry per (direction, transaction): the gate may store a settled payment under both the
+    // payload tx id and the facilitator's tx id, and that must never count twice.
+    const seen = new Set<string>();
+    const unique = all.filter((p) => {
+      const k = `${p.direction}:${p.transactionId || p.paymentId}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    return filter?.direction ? unique.filter((p) => p.direction === filter.direction) : unique;
   },
 };
 
