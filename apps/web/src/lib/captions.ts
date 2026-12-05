@@ -76,19 +76,36 @@ function rowWasSkipped(title: string): boolean {
   return /\bskipped\b/i.test(title);
 }
 
+/** A warning is a skip only when the step actually stopped, not when the step is a warning by design. */
+function warningWasSkipped(step: string, title: string): boolean {
+  return rowWasSkipped(title) || step === "exercise.stop";
+}
+
 /**
  * Caption under a row. A completed success or info row uses the fixed sentence.
- * A row whose own title says it was skipped, or a warning, uses that title.
- * An error row uses its title as the failure. A running row shows nothing.
+ * "skipped" is used only when the title says so, or the step is exercise.stop.
+ * A warning that is part of the exercise, such as the refused withdrawal, keeps
+ * the normal sentence. An error row uses the first line of its title. A running
+ * row shows nothing. A step the job stopped mid-run uses "stopped".
  */
 export function captionForStatus(
   step: string,
   status: TimelineEvent["status"],
   title: string,
+  opts?: { stopped?: boolean },
 ): string | undefined {
   if (status === "running") return undefined;
-  if (status === "error") return reasonFromTitle(title, "failed");
-  if (status === "warning" || rowWasSkipped(title)) return reasonFromTitle(title, "skipped");
-  if (status === "success" || status === "info") return captionFor(step);
+  if (opts?.stopped) return reasonFromTitle(firstLine(title), "stopped");
+  if (status === "error") return reasonFromTitle(firstLine(title), "failed");
+  if (rowWasSkipped(title) || (status === "warning" && warningWasSkipped(step, title))) {
+    return reasonFromTitle(title, "skipped");
+  }
+  if (status === "success" || status === "info" || status === "warning") return captionFor(step);
   return undefined;
+}
+
+/** Drop a stack or a client dump after the first line. */
+export function firstLine(title: string): string {
+  const line = title.split(/\r?\n/)[0]?.trim() ?? "";
+  return line;
 }

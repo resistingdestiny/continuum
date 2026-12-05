@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Job, TimelineEvent } from "@continuum/shared";
 import { captionFor, captionForStatus, STEP_CAPTIONS } from "./captions.ts";
+import { collapseTimeline } from "./timeline.ts";
 import {
   delayUntilNext,
   isBudgetUsedUp,
@@ -111,4 +112,48 @@ test("a completed row uses the step sentence, a skipped or failed row uses its o
   assert.equal(captionForStatus("exercise.permitted_payment", "error", failed), `failed: ${failed}`);
   assert.equal(captionForStatus("exercise.permitted_payment", "running", "New executor performs a permitted payment (0.1 HBAR)"), undefined);
   assert.equal(captionForStatus("exercise.stop", "warning", "Decision was to restrict execution."), "skipped: Decision was to restrict execution.");
+});
+
+test("a warning that is part of the exercise keeps its sentence", () => {
+  assert.equal(
+    captionForStatus("exercise.attack", "warning", "Leaked key attempted a non-permitted withdrawal; the vault rejected it"),
+    STEP_CAPTIONS["exercise.attack"],
+  );
+  assert.equal(
+    captionForStatus("monitor.incident", "warning", "Incident inc_1: credential compromise reported"),
+    STEP_CAPTIONS["monitor.incident"],
+  );
+  assert.notEqual(captionForStatus("exercise.attack", "warning", "Leaked key attempted a non-permitted withdrawal"), undefined);
+  assert.equal(
+    String(captionForStatus("exercise.attack", "warning", "Leaked key attempted a non-permitted withdrawal")).startsWith("skipped:"),
+    false,
+  );
+});
+
+test("a step stopped mid-run does not get the success sentence, and errors keep the first line", () => {
+  const running = ev("2026-12-05T12:00:01.000Z", "ens.update");
+  running.status = "running";
+  running.title = "Updating ENS records on atlas.continuum-security.eth";
+  const failed = collapseTimeline([running], "failed");
+  assert.equal(failed[0]?.stopped, true);
+  assert.equal(failed[0]?.latest.status, "info");
+  assert.equal(
+    captionForStatus(failed[0].step, failed[0].latest.status, failed[0].latest.title, { stopped: failed[0].stopped }),
+    "stopped: Updating ENS records on atlas.continuum-security.eth",
+  );
+  assert.notEqual(
+    captionForStatus(failed[0].step, failed[0].latest.status, failed[0].latest.title, { stopped: failed[0].stopped }),
+    STEP_CAPTIONS["ens.update"],
+  );
+
+  const succeeded = collapseTimeline([{ ...running }], "succeeded");
+  assert.equal(succeeded[0]?.stopped, false);
+  assert.equal(succeeded[0]?.latest.status, "success");
+  assert.equal(
+    captionForStatus(succeeded[0].step, succeeded[0].latest.status, succeeded[0].latest.title, { stopped: succeeded[0].stopped }),
+    STEP_CAPTIONS["ens.update"],
+  );
+
+  const dumped = "Permitted payment failed\nRequest Arguments\nchain: 296";
+  assert.equal(captionForStatus("exercise.permitted_payment", "error", dumped), "failed: Permitted payment failed");
 });
