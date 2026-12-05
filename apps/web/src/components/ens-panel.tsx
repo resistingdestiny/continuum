@@ -1,15 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ensAppUrl, recordOf, resolveEnsLive, type EnsResolution } from "@/lib/ens";
+import { ensAppUrl, recordOf, resolveEnsLive, ENS_KEYS, type EnsResolution } from "@/lib/ens";
 import { HashValue, StatusBadge } from "@/components/primitives";
+import { truncMiddle as trunc } from "@/lib/format";
 
 export type EnsPanelState =
   | { state: "loading" }
   | { state: "error"; message: string }
   | { state: "ready"; data: EnsResolution };
 
-function useEnsResolution(name: string | undefined, agentIds: string[]): EnsPanelState & { refresh: () => void } {
+function useEnsResolution(
+  name: string | undefined,
+  textKeys: readonly string[],
+  dataKeys: readonly string[] = [],
+  agentIds: string[] = [],
+): EnsPanelState & { refresh: () => void } {
   const [state, setState] = useState<EnsPanelState>({ state: "loading" });
 
   const run = useCallback(() => {
@@ -17,10 +23,10 @@ function useEnsResolution(name: string | undefined, agentIds: string[]): EnsPane
       setState({ state: "error", message: "no ENS name configured" });
       return;
     }
-    resolveEnsLive(name, agentIds)
+    resolveEnsLive(name, { textKeys, dataKeys, agentIds })
       .then((data) => setState({ state: "ready", data }))
       .catch((e) => setState({ state: "error", message: e instanceof Error ? e.message : String(e) }));
-  }, [name, agentIds.join(",")]);
+  }, [name, textKeys.join(","), dataKeys.join(","), agentIds.join(",")]);
 
   useEffect(() => {
     run();
@@ -37,12 +43,15 @@ function timeHms(d: Date): string {
 export function EnsRecordsTable({
   resolution,
   expectedExecutor,
+  showOwnership = false,
 }: {
   resolution: EnsResolution;
   /** If set, the continuum.execution record is checked against this address. */
   expectedExecutor?: string;
+  /** Show the operator-delegation note and badges (protected agents only). */
+  showOwnership?: boolean;
 }) {
-  const exec = recordOf(resolution, "continuum.execution");
+  const exec = recordOf(resolution, ENS_KEYS.executionAccount);
   const execCheck =
     expectedExecutor === undefined
       ? null
@@ -60,21 +69,33 @@ export function EnsRecordsTable({
         </a>
       </div>
 
+      {showOwnership && (
+        <p className="mt-2 rounded-lg bg-accent-soft p-2.5 text-xs text-ink-2">
+          The operator can update the execution record after a rotation, but can never redirect the treasury.
+        </p>
+      )}
+
       <dl className="mt-3 divide-y divide-line text-sm">
-        <Row label="default address" value={resolution.address} />
+        <Row label="default address (coinType 60)" value={resolution.address} />
         <Row label="Hedera coinType address" value={resolution.hederaAddress} />
         {resolution.records.map((r) => (
           <div key={r.key} className="flex flex-wrap items-center justify-between gap-2 py-2">
             <dt className="text-ink-3">{r.label}</dt>
             <dd className="flex items-center gap-2">
-              {r.key === "continuum.execution" && execCheck !== null && (
+              {showOwnership && (
+                <StatusBadge
+                  value={r.operatorManaged ? "running" : "info"}
+                  label={r.operatorManaged ? "operator managed" : "owner managed"}
+                />
+              )}
+              {r.key === ENS_KEYS.executionAccount && execCheck !== null && (
                 <StatusBadge
                   value={execCheck ? "passed" : "failed"}
                   label={execCheck ? "matches vault executor" : "mismatch with vault executor"}
                 />
               )}
               {r.value ? (
-                r.key.startsWith("continuum.") || r.key === "payment" ? (
+                r.key.startsWith("continuum.") || r.key === "payment-preference" ? (
                   <HashValue value={r.value} />
                 ) : (
                   <span className="mono text-xs text-ink-2">{r.value}</span>
@@ -83,6 +104,32 @@ export function EnsRecordsTable({
                 <span className="text-xs text-ink-3">not set</span>
               )}
               <span className="mono text-[10px] text-ink-3">{r.key}</span>
+            </dd>
+          </div>
+        ))}
+        {resolution.dataRecords.map((d) => (
+          <div key={d.key} className="flex flex-wrap items-start justify-between gap-2 py-2">
+            <dt className="text-ink-3">payment preference</dt>
+            <dd className="text-right">
+              {d.valueHex === null ? (
+                <span className="text-xs text-ink-3">not set</span>
+              ) : d.decoded.length > 0 ? (
+                <ul className="space-y-0.5">
+                  {d.decoded.map((e, i) => (
+                    <li key={i} className="text-sm text-ink-2">
+                      {e.label}
+                      {e.address && (
+                        <span className="mono ml-1 text-xs text-ink-3">{trunc(e.address, 8, 6)}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <span className="mono text-xs text-ink-2" title={d.valueHex}>
+                  {trunc(d.valueHex, 12, 8)} (ENSIP-31 data record, raw)
+                </span>
+              )}
+              <div className="mono mt-0.5 text-[10px] text-ink-3">{d.key}</div>
             </dd>
           </div>
         ))}
@@ -115,14 +162,20 @@ function Row({ label, value }: { label: string; value: string | null }) {
 /** Panel that resolves one ENS name live in the browser and renders the result. */
 export function EnsLivePanel({
   ensName,
+  textKeys,
+  dataKeys = [],
   agentIds = [],
   expectedExecutor,
+  showOwnership = false,
 }: {
   ensName: string | undefined;
+  textKeys: readonly string[];
+  dataKeys?: readonly string[];
   agentIds?: string[];
   expectedExecutor?: string;
+  showOwnership?: boolean;
 }) {
-  const res = useEnsResolution(ensName, agentIds);
+  const res = useEnsResolution(ensName, textKeys, dataKeys, agentIds);
 
   if (res.state === "loading") {
     return (
@@ -142,7 +195,7 @@ export function EnsLivePanel({
   }
   return (
     <div>
-      <EnsRecordsTable resolution={res.data} expectedExecutor={expectedExecutor} />
+      <EnsRecordsTable resolution={res.data} expectedExecutor={expectedExecutor} showOwnership={showOwnership} />
       <button
         type="button"
         onClick={res.refresh}
@@ -159,14 +212,14 @@ export function EnsCompact({
   ensName,
   agentIds = [],
   expectedExecutor,
-  keys = ["continuum.execution", "continuum.credential-version", "continuum.status"],
+  keys,
 }: {
   ensName: string | undefined;
   agentIds?: string[];
   expectedExecutor?: string;
-  keys?: string[];
+  keys: readonly string[];
 }) {
-  const res = useEnsResolution(ensName, agentIds);
+  const res = useEnsResolution(ensName, keys, [], agentIds);
 
   if (res.state === "loading") {
     return <p className="mt-2 text-sm text-ink-3">Resolving live from Sepolia…</p>;
@@ -175,7 +228,7 @@ export function EnsCompact({
     return <p className="mt-2 text-sm text-ink-3">ENS resolution not available yet ({res.message}).</p>;
   }
 
-  const exec = recordOf(res.data, "continuum.execution");
+  const exec = recordOf(res.data, ENS_KEYS.executionAccount);
   const execMatch =
     expectedExecutor !== undefined &&
     !!exec &&
@@ -192,7 +245,7 @@ export function EnsCompact({
         return (
           <div key={key} className="flex flex-wrap items-center gap-2">
             <span className="mono w-56 shrink-0 text-xs text-ink-3">{key}</span>
-            {key === "continuum.execution" && execMatch && (
+            {key === ENS_KEYS.executionAccount && execMatch && (
               <StatusBadge value="passed" label="matches vault executor" />
             )}
             {value ? <HashValue value={value} /> : <span className="text-xs text-ink-3">not set</span>}

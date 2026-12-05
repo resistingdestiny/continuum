@@ -10,6 +10,35 @@ import { TxRow } from "@/components/txrow";
 import { formatHbar, formatTime, truncMiddle } from "@/lib/format";
 import type { AttestationVerification } from "@continuum/shared";
 
+function Checks({ checks }: { checks: { name: string; passed: boolean; detail: string }[] }) {
+  const failed = checks.filter((c) => !c.passed);
+  const passed = checks.filter((c) => c.passed);
+  return (
+    <div className="space-y-2">
+      {failed.map((c) => (
+        <div key={c.name} className="rounded-lg border border-red bg-red-soft p-3 text-sm">
+          <div className="font-semibold text-red">{c.name} failed</div>
+          <div className="mt-0.5 text-ink-2">{c.detail}</div>
+        </div>
+      ))}
+      {passed.length > 0 && (
+        <ul className="space-y-1">
+          {passed.map((c) => (
+            <li key={c.name} className="flex items-baseline gap-2 text-xs text-ink-3">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-green" />
+              <span>
+                <span className="font-medium text-ink-2">{c.name}</span>
+                {c.detail ? ` · ${c.detail}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {checks.length === 0 && <p className="text-sm text-ink-3">No checks recorded.</p>}
+    </div>
+  );
+}
+
 export default function AttestationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const attestation = usePoll(() => api.attestation(id), 5000);
@@ -119,17 +148,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
             </Panel>
 
             <Panel title="Checks" subtitle="results recorded when the attestation was issued">
-              <ul className="space-y-1.5">
-                {attestation.data.checks.map((c) => (
-                  <li key={c.name} className="flex items-start gap-2 text-sm">
-                    <span className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${c.passed ? "bg-green" : "bg-red"}`} />
-                    <span className="text-ink-2">
-                      <span className="font-medium">{c.name}</span>
-                      <span className="text-ink-3"> · {c.detail}</span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              <Checks checks={attestation.data.checks} />
             </Panel>
 
             <Panel
@@ -163,17 +182,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                     Result:{" "}
                     <StatusBadge value={verifyState.data.valid ? "passed" : "failed"} label={verifyState.data.valid ? "valid" : "invalid"} />
                   </p>
-                  <ul className="space-y-1.5">
-                    {verifyState.data.checks.map((c) => (
-                      <li key={c.name} className="flex items-start gap-2 text-sm">
-                        <span className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${c.passed ? "bg-green" : "bg-red"}`} />
-                        <span className="text-ink-2">
-                          <span className="font-medium">{c.name}</span>
-                          <span className="text-ink-3"> · {c.detail}</span>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  <Checks checks={verifyState.data.checks} />
                 </div>
               )}
             </Panel>

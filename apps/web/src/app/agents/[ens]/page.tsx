@@ -5,10 +5,21 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
 import { EnsLivePanel } from "@/components/ens-panel";
-import { erc8004IdOf } from "@/lib/ens";
+import { erc8004IdOf, ENS_KEYS } from "@/lib/ens";
 import { Panel, StateBox } from "@/components/panel";
 import { HashValue } from "@/components/primitives";
 import type { AgentIdentity } from "@continuum/shared";
+
+const ATLAS_TEXT_KEYS = [
+  ENS_KEYS.treasury,
+  ENS_KEYS.executionAccount,
+  ENS_KEYS.credentialVersion,
+  ENS_KEYS.guardian,
+  ENS_KEYS.securityStatus,
+  ENS_KEYS.attestation,
+  ENS_KEYS.agentContext,
+  ENS_KEYS.agentEndpointWeb,
+] as const;
 
 export default function AgentPage({ params }: { params: Promise<{ ens: string }> }) {
   const ens = decodeURIComponent(use(params).ens);
@@ -36,7 +47,13 @@ export default function AgentPage({ params }: { params: Promise<{ ens: string }>
 
       <Panel title="Identity (live ENS)" subtitle="ENSv2 Universal Resolver on Sepolia, via the public RPC">
         <StateBox result={agents} isEmpty={false}>
-          <EnsLivePanel ensName={ens} agentIds={agentIds} expectedExecutor={agent?.executionAccount} />
+          <EnsLivePanel
+            ensName={ens}
+            textKeys={ATLAS_TEXT_KEYS}
+            agentIds={agentIds}
+            expectedExecutor={agent?.executionAccount}
+            showOwnership
+          />
         </StateBox>
       </Panel>
 
