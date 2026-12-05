@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
 import { buildRecoveryDiagram, jobForAttestation, LANES, type DiagramArrow, type Lane } from "@/lib/recovery-diagram";
 import { useDraw } from "./use-draw";
+import { agentEnsName, checkHref } from "@/lib/judge-links";
 
 /** viewBox width. Lanes are spread across it, with room for the end marks. */
 const WIDTH = 1120;
@@ -21,6 +22,7 @@ function laneIndex(id: Lane): number {
 export function RecoveryAnatomy() {
   const attestations = usePoll(api.attestations, 8000);
   const jobs = usePoll(api.jobs, 8000);
+  const agents = usePoll(api.agents, 30000);
   const [node, setNode] = useState<HTMLElement | null>(null);
   const [replay, setReplay] = useState(0);
   const { drawn, reduce } = useDraw(node, replay);
@@ -57,7 +59,14 @@ export function RecoveryAnatomy() {
             </Link>
           )}
           {diagram.attestationId && (
-            <Link href={`/check?id=${diagram.attestationId}`} className="text-accent hover:underline">
+            <Link
+              href={checkHref(
+                diagram.attestationId,
+                agentEnsName(
+                  agents.state === "ready" ? agents.data : undefined,
+                  attestations.state === "ready" ? attestations.data.find((a) => a.attestationId === diagram.attestationId)?.agentId : undefined,
+                ),
+              )} className="text-accent hover:underline">
               Check its proof in your browser
             </Link>
           )}

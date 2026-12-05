@@ -62,10 +62,13 @@ function CheckPageInner() {
   const params = useSearchParams();
   const id = params.get("id")?.trim() ?? "";
   const [paste, setPaste] = useState("");
-  const [ensName, setEnsName] = useState("");
-  const [ensSource, setEnsSource] = useState<"document" | "api" | "typed" | "empty">("empty");
+  // A name in the link is used as typed input: the visitor can change it, and the check
+  // still requires its continuum.treasury to be this attestation's vault.
+  const linkName = params.get("name")?.trim() ?? "";
+  const [ensName, setEnsName] = useState(linkName);
+  const [ensSource, setEnsSource] = useState<"document" | "api" | "typed" | "link" | "empty">(linkName ? "link" : "empty");
   const [suggestionNote, setSuggestionNote] = useState<string | null>(null);
-  const ensTouched = useRef(false);
+  const ensTouched = useRef(linkName !== "");
   const hostLog = useRef(createHostLog());
   const [hosts, setHosts] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
@@ -290,6 +293,9 @@ function CheckPageInner() {
             {suggestionNote && <p className="mt-1 text-xs text-ink-3">{suggestionNote}</p>}
             {ensSource === "api" && (
               <p className="mt-1 text-xs text-ink-3">filled in from Continuum's API; change it to check another name</p>
+            )}
+            {ensSource === "link" && (
+              <p className="mt-1 text-xs text-ink-3">from the link you followed; change it to check another name</p>
             )}
             {ensSource === "document" && (
               <p className="mt-1 text-xs text-ink-3">taken from the attestation document</p>

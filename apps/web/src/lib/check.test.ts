@@ -755,8 +755,10 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
     source: { kind: "paste" },
     ensName: "other.continuum-security.eth",
     readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: other }),
-    readVaultGuardian: async () => {
-      throw new Error("should not read guardian() when the name has moved");
+    // The document's own vault still has the recorded guardian.
+    readVaultGuardian: async (vault) => {
+      assert.equal(vault, VAULT, "guardian() is read from the document's vault, not the name's");
+      return GUARDIAN;
     },
     readBalanceAt: async () => 90n,
     readTopic: async () => ({
@@ -771,13 +773,30 @@ test("a name that now points at another vault is incomplete, and a wrong guardia
   const guardian = mismatched.steps.find((s) => s.id === "rotation_by_guardian");
   assert.equal(identity?.status, "skipped");
   assert.match(identity?.read ?? "", /has since moved to vault/);
-  assert.equal(guardian?.status, "skipped");
+  assert.equal(guardian?.status, "pass", "the guardian check does not depend on where the name points now");
   assert.match(guardian?.read ?? "", /this attestation is for vault/);
   assert.equal(mismatched.banner.kind, "incomplete");
   assert.equal(mismatched.banner.label, "INCOMPLETE");
   assert.match(mismatched.banner.text, /has since moved to vault/);
   assert.notEqual(mismatched.banner.kind, "fail");
   assert.notEqual(mismatched.banner.kind, "pass");
+
+  const noName = await runBrowserCheck({
+    att: draft,
+    source: { kind: "paste" },
+    ensName: "",
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    readVaultGuardian: async () => GUARDIAN,
+    readBalanceAt: async () => 90n,
+    readTopic: async () => ({
+      sequence_number: 1,
+      consensus_timestamp: "1.0",
+      message: btoa(JSON.stringify(anchored)),
+      topic_id: TOPIC,
+    }),
+    verify: passingVerify(),
+  });
+  assert.equal(noName.steps.find((s) => s.id === "rotation_by_guardian")?.status, "pass", "no name: guardian still checked from the vault");
 
   const wrongGuardian = await runBrowserCheck({
     att: draft,

@@ -7,7 +7,7 @@ import { usePoll } from "@/lib/usePoll";
 import { Panel } from "@/components/panel";
 import { HashValue } from "@/components/primitives";
 import { formatBaseUnits, formatHbar } from "@/lib/format";
-import { latestPassingRun } from "@/lib/judge-links";
+import { agentEnsName, checkHref, latestPassingRun } from "@/lib/judge-links";
 import { OldKeyTryPanel } from "@/components/old-key-try";
 import { PermissionMatrix } from "@/components/diagrams/permission-matrix";
 
@@ -134,7 +134,7 @@ export default function JudgesPage() {
             </p>
             <div className="mt-4">
               {passing ? (
-                <Link href={`/check?id=${passing.attestationId}`} className="rounded-md bg-ink px-3 py-1.5 text-sm font-semibold text-bg hover:bg-white">
+                <Link href={checkHref(passing.attestationId, agentEnsName(agents.state === "ready" ? agents.data : undefined, attestations.state === "ready" ? attestations.data.find((a) => a.attestationId === passing.attestationId)?.agentId : undefined))} className="rounded-md bg-ink px-3 py-1.5 text-sm font-semibold text-bg hover:bg-white">
                   Check the proof in your browser
                 </Link>
               ) : (

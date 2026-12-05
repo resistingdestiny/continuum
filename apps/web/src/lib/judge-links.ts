@@ -47,3 +47,18 @@ export function formatDuration(ms: number): string {
   const rest = seconds % 60;
   return rest === 0 ? `${minutes} min` : `${minutes} min ${rest} s`;
 }
+
+/**
+ * Link to the in-browser check. The name is an input the visitor can change; the check
+ * still requires that name's continuum.treasury to be this attestation's vault.
+ */
+export function checkHref(attestationId: string, ensName?: string | null): string {
+  const q = new URLSearchParams({ id: attestationId });
+  if (ensName) q.set("name", ensName);
+  return `/check?${q.toString()}`;
+}
+
+/** The registered ENS name for an attestation's agent, if the registry has one. */
+export function agentEnsName(agents: { agentId: string; ensName?: string | null }[] | undefined, agentId: string | undefined): string | undefined {
+  return agents?.find((a) => a.agentId === agentId)?.ensName ?? undefined;
+}

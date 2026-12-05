@@ -258,8 +258,8 @@ export function guardianMatchesVault(recorded: string | null | undefined, onChai
 /** Guardian the document recorded, from the rotation check it already ran. */
 export function recordedGuardian(att: Pick<RecoveryAttestation, "checks">): string | undefined {
   const row = att.checks.find((c) => c.name === "rotation_by_guardian" && c.passed);
-  const match = row?.detail.match(/0x[a-fA-F0-9]{40}/);
-  return match?.[0];
+  const match = row?.detail.match(/guardian (0x[a-fA-F0-9]{40})(?![a-fA-F0-9])/);
+  return match?.[1];
 }
 
 /** The recovered key must match both the document and the live ENS record. */
@@ -972,41 +972,52 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
     let guardianNote = ensName
       ? `no ${ENS_KEYS.guardian} record on ${ensName}`
       : "no ENS name entered, so no guardian record was read";
+    // The guardian is checked against guardian() of the document's own vault. It does not
+    // need the typed name: the name only adds its guardian record while it still points here.
+    const checkGuardian = async (recorded: string | undefined) => {
+      const suffix = tieDetail ? `. ${tieDetail}` : "";
+      let onChain: string | undefined;
+      try {
+        onChain = await readVaultGuardian(vault.address!);
+      } catch (err) {
+        guardianFail = `vault.guardian() of ${vault.address} could not be read: ${(err as Error).message}${suffix}`;
+        guardianNote = guardianFail;
+        return;
+      }
+      const match = guardianMatchesVault(recorded, onChain);
+      if (match.ok && recorded) {
+        guardian = recorded;
+        guardianNote = `${match.detail}${suffix}`;
+      } else {
+        guardianFail = `${match.detail}${suffix}`;
+        guardianNote = guardianFail;
+      }
+    };
+    const fromDocument = recordedGuardian(att);
     if (ensName) {
       try {
         const agentEns = await readEns(ensName, { textKeys: [ENS_KEYS.guardian, ENS_KEYS.treasury] });
         const treasury = nameTreasuryTie(recordOf(agentEns, ENS_KEYS.treasury), vault.address);
         tieDetail = `${ensName}: ${treasury.detail}`;
-        // A name that now points at another vault is skipped, not failed.
-        // The current ENS guardian record counts only while the name still points here.
         if (treasury.moved) {
+          // A name that now points at another vault: its ENS step is skipped, not failed,
+          // and its current guardian record is not used.
           nameMoved = true;
           guardianNote = tieDetail;
+          if (fromDocument) await checkGuardian(fromDocument);
         } else if (!treasury.tied) {
           guardianNote = tieDetail;
           guardianFail = tieDetail;
         } else {
-          const recorded = recordedGuardian(att) ?? recordOf(agentEns, ENS_KEYS.guardian);
-          let onChain: string | undefined;
-          try {
-            onChain = await readVaultGuardian(vault.address!);
-          } catch (err) {
-            guardianFail = `vault.guardian() of ${vault.address} could not be read: ${(err as Error).message}`;
-          }
-          const match = guardianMatchesVault(recorded, onChain);
-          if (match.ok && recorded) {
-            guardian = recorded;
-            guardianNote = `${match.detail}. ${tieDetail}`;
-          } else {
-            guardianFail = `${match.detail}. ${tieDetail}`;
-            guardianNote = guardianFail;
-          }
+          await checkGuardian(fromDocument ?? recordOf(agentEns, ENS_KEYS.guardian) ?? undefined);
         }
       } catch (err) {
         tieDetail = `could not read ${ensName}: ${(err as Error).message}`;
         guardianNote = tieDetail;
         guardianFail = tieDetail;
       }
+    } else if (fromDocument) {
+      await checkGuardian(fromDocument);
     }
     const endpoints: VerifierEndpoints = {
       hederaRpcUrl: HEDERA_RPC_URL,
@@ -1046,7 +1057,7 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         continue;
       }
       const rendered = chainStep(name, chainTitle(name), found, planned, chainHosts);
-      if (nameMoved && (name === "rotation_by_guardian" || name === "identity_continuity")) {
+      if (nameMoved && (name === "identity_continuity" || (name === "rotation_by_guardian" && !guardian && !guardianFail))) {
         rendered.status = "skipped";
         rendered.read = tieDetail;
         rendered.hosts = ensHosts;

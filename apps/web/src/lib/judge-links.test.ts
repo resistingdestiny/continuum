@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Job, RecoveryAttestation } from "@continuum/shared";
-import { formatDuration, latestPassingRun, recoveryTimeClaim } from "./judge-links.ts";
+import { formatDuration, latestPassingRun, recoveryTimeClaim, checkHref, agentEnsName } from "./judge-links.ts";
 
 function job(partial: Partial<Job> & Pick<Job, "jobId" | "kind" | "status">): Job {
   return {
@@ -76,4 +76,14 @@ test("formats a recovery duration without inventing a minute", () => {
   assert.equal(formatDuration(96_000), "1 min 36 s");
   assert.equal(formatDuration(42_000), "42 seconds");
   assert.equal(formatDuration(120_000), "2 min");
+});
+
+test("a check link carries the agent's registered name, encoded", () => {
+  assert.equal(checkHref("att_1"), "/check?id=att_1");
+  assert.equal(checkHref("att_1", "atlas.continuum-security.eth"), "/check?id=att_1&name=atlas.continuum-security.eth");
+  assert.equal(checkHref("att_1&x=1", "a b"), "/check?id=att_1%26x%3D1&name=a+b");
+  const agents = [{ agentId: "atlas", ensName: "atlas.continuum-security.eth" }];
+  assert.equal(agentEnsName(agents, "atlas"), "atlas.continuum-security.eth");
+  assert.equal(agentEnsName(agents, "other"), undefined);
+  assert.equal(agentEnsName(undefined, "atlas"), undefined);
 });
