@@ -43,12 +43,6 @@ function checksOf(data: TimelineEvent["data"]): CheckRow[] {
   return out;
 }
 
-/**
- * One row per step occurrence, in order. A later event folds into an earlier row only when that
- * row is still "running" for the same step and the new event is a final one (the running -> final
- * pair); a step that starts again later gets its own row, so times never run backwards.
- * When the job has finished, a row that never got a final event is shown as done, not spinning.
- */
 /** Steps a job writes while failing or finishing. They are not progress of the run. */
 const CLEANUP_STEPS = new Set(["registry.sync", "exercise.error", "exercise.stop"]);
 
@@ -56,6 +50,12 @@ export function isCleanupStep(step: string): boolean {
   return CLEANUP_STEPS.has(step) || step.startsWith("job.");
 }
 
+/**
+ * One row per step occurrence, in order. A later event folds into an earlier row only when that
+ * row is still "running" for the same step and the new event is a final one (the running -> final
+ * pair); a step that starts again later gets its own row, so times never run backwards.
+ * When the job has finished, a row that never got a final event is shown as done, not spinning.
+ */
 export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["status"]): CollapsedStep[] {
   const steps: CollapsedStep[] = [];
   for (const ev of timeline) {

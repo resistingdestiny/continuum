@@ -13,7 +13,7 @@ process.env.CONTINUUM_API_NO_LISTEN = "1";
 
 import { store, type EvmAddress } from "@continuum/shared";
 import { setExerciseChainProbeForTests } from "@continuum/security-agent";
-import { exercisePrecheck, exerciseReservationActive, releaseExerciseReservation } from "../src/exercise-precheck.ts";
+import { exercisePrecheck, exerciseReservationActive, resetExerciseReservationsForTests } from "../src/exercise-precheck.ts";
 
 const VAULT = "0x4444444444444444444444444444444444444444" as EvmAddress;
 const EXECUTOR = "0x2222222222222222222222222222222222222222" as EvmAddress;
@@ -178,7 +178,7 @@ test("a client abort mid-gate keeps the reservation until it expires", async () 
   const after = await run({ agentId: "atlas" });
   assert.equal(after.status, 202);
   assert.equal(after.payments, 1);
-  releaseExerciseReservation("atlas");
+  resetExerciseReservationsForTests();
 });
 
 test("a late release from an expired hold does not drop a newer hold", async () => {
