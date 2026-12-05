@@ -105,15 +105,26 @@ async function rotationChecks(ctx: PolicyContext): Promise<Check[]> {
   const { vaultState } = ctx;
   const replacement = ctx.replacementAddress;
 
+  const rateOk = ctx.rotationsToday < ctx.agent.policy.maxRotationsPerDay;
+  const rateCheck: Check = {
+    name: "rotation_rate_limit",
+    passed: rateOk,
+    detail: rateOk
+      ? `${ctx.rotationsToday}/${ctx.agent.policy.maxRotationsPerDay} rotations used today.`
+      : `Daily rotation limit reached (${ctx.agent.policy.maxRotationsPerDay}); refusing further rotations today.`,
+  };
+
   if (!replacement) {
     // Decision-time validation happens before the customer agent provisions the
-    // replacement key. Defer, do not reject: the orchestrator must re-validate
-    // with the concrete replacement before any signer is touched.
+    // replacement key. Defer freshness, do not skip the rate limit: a stored
+    // "allowed" decision must not exceed maxRotationsPerDay. The orchestrator
+    // re-validates the concrete address before any signer is touched.
     checks.push({
       name: "replacement_checks_deferred",
       passed: true,
       detail: "Replacement address not yet provisioned; replacement freshness checks must run again before rotation.",
     });
+    checks.push(rateCheck);
     return checks;
   }
   checks.push({ name: "replacement_supplied", passed: true });
@@ -149,14 +160,7 @@ async function rotationChecks(ctx: PolicyContext): Promise<Check[]> {
     detail: revoked ? "Replacement was previously revoked; a leaked key must never come back." : undefined,
   });
 
-  const rateOk = ctx.rotationsToday < ctx.agent.policy.maxRotationsPerDay;
-  checks.push({
-    name: "rotation_rate_limit",
-    passed: rateOk,
-    detail: rateOk
-      ? `${ctx.rotationsToday}/${ctx.agent.policy.maxRotationsPerDay} rotations used today.`
-      : `Daily rotation limit reached (${ctx.agent.policy.maxRotationsPerDay}); refusing further rotations today.`,
-  });
+  checks.push(rateCheck);
   return checks;
 }
 

@@ -253,7 +253,14 @@ async function executorFailureFinding(vault: VaultState): Promise<PostureFinding
       failed.length === 0,
     );
   } catch (e) {
-    return finding("recent_failed_executor_txs", "low", "Could not check executor failures", `Mirror node read failed: ${(e as Error).message}`, true);
+    // A failed data source is unknown, never a silent pass.
+    return finding(
+      "recent_failed_executor_txs",
+      "medium",
+      "Executor failure check did not run",
+      `Mirror node read failed: ${(e as Error).message}. This check did not pass; the data source was unavailable.`,
+      false,
+    );
   }
 }
 
@@ -283,20 +290,54 @@ export interface AccountAssessmentTarget {
   ensName?: string;
 }
 
+function sourceFailed(id: string, title: string, error: unknown): PostureFinding {
+  const message = error instanceof Error ? error.message : String(error);
+  return finding(
+    id,
+    "medium",
+    title,
+    `Data source failed: ${message}. This check did not run and is not a pass.`,
+    false,
+  );
+}
+
 export async function assessAccount(target: AccountAssessmentTarget): Promise<SecurityPosture> {
   const key = target.hederaAccountId ?? target.evmAddress;
   if (!key) throw new Error("assessAccount needs hederaAccountId or evmAddress");
   const account = await getAccount(key);
   const accountId = account.account;
 
-  const [cryptoAllowances, tokenAllowances, txs] = await Promise.all([
-    getCryptoAllowances(accountId).catch(() => [] as Awaited<ReturnType<typeof getCryptoAllowances>>),
-    getTokenAllowances(accountId).catch(() => [] as Awaited<ReturnType<typeof getTokenAllowances>>),
-    getAccountTransactions(accountId, 25).catch(() => [] as Awaited<ReturnType<typeof getAccountTransactions>>),
+  const [cryptoResult, tokenResult, txResult] = await Promise.all([
+    getCryptoAllowances(accountId).then(
+      (v) => ({ ok: true as const, v }),
+      (e: unknown) => ({ ok: false as const, e }),
+    ),
+    getTokenAllowances(accountId).then(
+      (v) => ({ ok: true as const, v }),
+      (e: unknown) => ({ ok: false as const, e }),
+    ),
+    getAccountTransactions(accountId, 25).then(
+      (v) => ({ ok: true as const, v }),
+      (e: unknown) => ({ ok: false as const, e }),
+    ),
   ]);
 
-  const findings: PostureFinding[] = [...accountFindings(account, cryptoAllowances, tokenAllowances, txs)];
-  const ensFinding = await ensAccountFinding(target, account).catch(() => undefined);
+  const findings: PostureFinding[] = [
+    ...accountFindings(
+      account,
+      cryptoResult.ok ? cryptoResult.v : undefined,
+      tokenResult.ok ? tokenResult.v : undefined,
+      txResult.ok ? txResult.v : undefined,
+    ),
+  ];
+  let ensFinding: PostureFinding | undefined;
+  if (target.ensName) {
+    try {
+      ensFinding = await ensAccountFinding(target, account);
+    } catch (e) {
+      ensFinding = sourceFailed("ens_link", "ENS check did not run", e);
+    }
+  }
   if (ensFinding) findings.push(ensFinding);
 
   const score = scoreFindings(findings);
@@ -315,9 +356,9 @@ export async function assessAccount(target: AccountAssessmentTarget): Promise<Se
 
 function accountFindings(
   account: AccountInfo,
-  cryptoAllowances: { spender: string; amount: number }[],
-  tokenAllowances: { spender: string; token_id: string; amount: number }[],
-  txs: MirrorTransaction[],
+  cryptoAllowances: { spender: string; amount: number }[] | undefined,
+  tokenAllowances: { spender: string; token_id: string; amount: number }[] | undefined,
+  txs: MirrorTransaction[] | undefined,
 ): PostureFinding[] {
   const out: PostureFinding[] = [];
 
@@ -340,59 +381,72 @@ function accountFindings(
     finding("balance", "low", `Balance ${formatHbar(balanceTiny)}`, `Liquid balance is ${formatHbar(balanceTiny)}.`, true),
   );
 
-  const cryptoOk = cryptoAllowances.length === 0;
-  out.push(
-    finding(
-      "crypto_allowances_open",
-      "high",
-      cryptoOk ? "No open HBAR allowances" : `${cryptoAllowances.length} open HBAR allowance(s)`,
-      cryptoOk
-        ? "No other account can spend this account's HBAR."
-        : `Open crypto allowances let another account spend HBAR directly: ${cryptoAllowances
-            .slice(0, 3)
-            .map((a) => `${a.spender} up to ${formatHbar(BigInt(a.amount))}`)
-            .join("; ")}. Revoke any you do not recognise.`,
-      cryptoOk,
-    ),
-  );
+  if (!cryptoAllowances) {
+    out.push(sourceFailed("crypto_allowances_open", "HBAR allowance check did not run", "allowance endpoint unavailable"));
+  } else {
+    const cryptoOk = cryptoAllowances.length === 0;
+    out.push(
+      finding(
+        "crypto_allowances_open",
+        "high",
+        cryptoOk ? "No open HBAR allowances" : `${cryptoAllowances.length} open HBAR allowance(s)`,
+        cryptoOk
+          ? "No other account can spend this account's HBAR."
+          : `Open crypto allowances let another account spend HBAR directly: ${cryptoAllowances
+              .slice(0, 3)
+              .map((a) => `${a.spender} up to ${formatHbar(BigInt(a.amount))}`)
+              .join("; ")}. Revoke any you do not recognise.`,
+        cryptoOk,
+      ),
+    );
+  }
 
-  const tokenOk = tokenAllowances.length === 0;
-  out.push(
-    finding(
-      "token_allowances_open",
-      "medium",
-      tokenOk ? "No open token allowances" : `${tokenAllowances.length} open token allowance(s)`,
-      tokenOk
-        ? "No fungible token allowances are open."
-        : `Open token allowances: ${tokenAllowances.slice(0, 3).map((a) => `${a.spender} may spend ${a.amount} of token ${a.token_id}`).join("; ")}.`,
-      tokenOk,
-    ),
-  );
+  if (!tokenAllowances) {
+    out.push(sourceFailed("token_allowances_open", "Token allowance check did not run", "token allowance endpoint unavailable"));
+  } else {
+    const tokenOk = tokenAllowances.length === 0;
+    out.push(
+      finding(
+        "token_allowances_open",
+        "medium",
+        tokenOk ? "No open token allowances" : `${tokenAllowances.length} open token allowance(s)`,
+        tokenOk
+          ? "No fungible token allowances are open."
+          : `Open token allowances: ${tokenAllowances.slice(0, 3).map((a) => `${a.spender} may spend ${a.amount} of token ${a.token_id}`).join("; ")}.`,
+        tokenOk,
+      ),
+    );
+  }
 
-  const failed = txs.filter((t) => t.result !== "SUCCESS");
-  out.push(
-    finding(
-      "recent_failed_txs",
-      failed.length > 0 ? "medium" : "low",
-      failed.length === 0 ? "No recent failed transactions" : `${failed.length} of the last ${txs.length} transactions failed`,
-      failed.length === 0
-        ? "Recent transaction history is clean."
-        : "Repeated failures can indicate probing with a wrong key or a broken integration. Review the latest failures on HashScan.",
-      failed.length === 0,
-    ),
-  );
+  if (!txs) {
+    out.push(sourceFailed("recent_failed_txs", "Recent transaction check did not run", "transaction history unavailable"));
+    out.push(sourceFailed("large_outflows_24h", "Outflow check did not run", "transaction history unavailable"));
+  } else {
+    const failed = txs.filter((t) => t.result !== "SUCCESS");
+    out.push(
+      finding(
+        "recent_failed_txs",
+        failed.length > 0 ? "medium" : "low",
+        failed.length === 0 ? "No recent failed transactions" : `${failed.length} of the last ${txs.length} transactions failed`,
+        failed.length === 0
+          ? "Recent transaction history is clean."
+          : "Repeated failures can indicate probing with a wrong key or a broken integration. Review the latest failures on HashScan.",
+        failed.length === 0,
+      ),
+    );
 
-  const outflow = recentOutflowTinybars(txs, account.account, 24 * 3600);
-  const largeOutflow = balanceTiny > 0n && outflow * 2n > balanceTiny;
-  out.push(
-    finding(
-      "large_outflows_24h",
-      "high",
-      largeOutflow ? "Large outflows in the last 24h" : "Outflows in the last 24h are modest",
-      `Outflow in the last 24h: ${formatHbar(outflow)} against a balance of ${formatHbar(balanceTiny)}.${largeOutflow ? " More than half the current balance left the account in a day; if this was not you, treat the key as compromised." : ""}`,
-      !largeOutflow,
-    ),
-  );
+    const outflow = recentOutflowTinybars(txs, account.account, 24 * 3600);
+    const largeOutflow = balanceTiny > 0n && outflow * 2n > balanceTiny;
+    out.push(
+      finding(
+        "large_outflows_24h",
+        "high",
+        largeOutflow ? "Large outflows in the last 24h" : "Outflows in the last 24h are modest",
+        `Outflow in the last 24h (from the latest ${txs.length} transactions): ${formatHbar(outflow)} against a balance of ${formatHbar(balanceTiny)}.${largeOutflow ? " More than half the current balance left the account in that window; if this was not you, treat the key as compromised." : " This uses the latest transactions returned by the mirror node, not a full day of history on a busy account."}`,
+        !largeOutflow,
+      ),
+    );
+  }
 
   const unlimitedAssoc = account.max_automatic_token_associations === -1;
   out.push(
