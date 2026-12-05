@@ -15,13 +15,19 @@ import {
 import {
   addressesEqual,
   balanceBeforeTimestamp,
+  finishedCheck,
   nextTimestamp,
+  refusedCallInWindow,
+  rotationByGuardian,
+  skippedCheck,
   timestampNanos,
   decodeVaultRevert,
   toViemLogs,
   txIdOf,
   vaultLogs,
+  type NamedCheck,
 } from "./boundaries.ts";
+import type { EvmAddress } from "@continuum/shared";
 import { VAULT_ABI } from "./vault-abi.ts";
 import {
   getAccountId,
@@ -34,7 +40,7 @@ import {
   type MirrorLog,
 } from "./mirror.ts";
 
-type Check = { name: string; passed: boolean; detail: string };
+type Check = NamedCheck;
 
 function hederaClient() {
   return createPublicClient({ chain: hederaTestnet, transport: http(env.hederaRpcUrl()) });
@@ -57,9 +63,10 @@ function tokenIdFromAddress(addr: string): string {
 }
 
 export const recoveryVerifier: RecoveryVerifier = {
-  async verify(input: RecoveryVerificationInput) {
+  async verify(input: RecoveryVerificationInput & { guardian?: EvmAddress }) {
     const checks: Check[] = [];
-    const push = (name: string, passed: boolean, detail: string) => checks.push({ name, passed, detail });
+    const push = (name: string, passed: boolean, detail: string) => checks.push(finishedCheck(name, passed, detail));
+    const skip = (name: string, detail: string) => checks.push(skippedCheck(name, detail));
     const client = hederaClient();
     const vault = input.vault as Hex;
 
@@ -99,20 +106,20 @@ export const recoveryVerifier: RecoveryVerifier = {
         addressesEqual(ev.args.previous as string, input.previousExecutor) &&
         addressesEqual(ev.args.replacement as string, input.replacementExecutor);
       rotationVersion = ev?.args.credentialVersion as bigint | undefined;
-      // Continuum's guardian must be the signer of record. Pinned from config, not read
-      // from the vault, so a later guardian handover does not change the answer.
-      const pinnedGuardian = env.opt("CONTINUUM_GUARDIAN_ADDRESS");
-      const by = (ev?.args.by as string | undefined) ?? "";
-      const byGuardian = !!pinnedGuardian && addressesEqual(by, pinnedGuardian) && addressesEqual(rotTx.from, pinnedGuardian);
-      push(
-        "rotation_by_guardian",
-        byGuardian,
-        byGuardian
-          ? `rotation signed by Continuum's guardian ${pinnedGuardian} (event by=${by})`
-          : pinnedGuardian
-            ? `rotation by=${by || "(none)"}, tx from=${rotTx.from}; expected the guardian ${pinnedGuardian}`
-            : "no guardian address pinned (CONTINUUM_GUARDIAN_ADDRESS), so the rotation's signer cannot be checked",
-      );
+      // The named guardian must be the signer of record. The caller supplies it (the
+      // re-run script reads it from ENS when it is not passed). A missing address is a
+      // skip, not a pass.
+      const guardian = input.guardian ?? env.opt("CONTINUUM_GUARDIAN_ADDRESS");
+      if (!guardian) {
+        skip("rotation_by_guardian", "no guardian address supplied, so the rotation signer was not checked");
+      } else {
+        const g = rotationByGuardian({
+          eventBy: ev?.args.by as string | undefined,
+          txFrom: rotTx.from,
+          guardian,
+        });
+        push("rotation_by_guardian", g.passed, g.detail);
+      }
       push(
         "rotation_event",
         ok,
@@ -151,32 +158,56 @@ export const recoveryVerifier: RecoveryVerifier = {
         (rotationVersion !== undefined ? ` (rotation event reports ${rotationVersion})` : ""),
     );
 
-    // ---- attack: the leaked key's attempt to pay a non-allowlisted address, refused by the
-    // vault with RecipientNotAllowed, before the rotation. Checked only when supplied.
+    // ---- refused call: the previous key's attempt to pay a non-allowlisted address,
+    // refused by the vault with RecipientNotAllowed. It only counts while that key was
+    // the executor: after the rotation that installed it, and before this rotation.
+    // Required whenever the caller supplies the transaction.
+    let previousInstalledAt: string | undefined;
     if (input.attackTx) {
       try {
+        const history = vaultLogs(await getContractLogs(vault, {}), vault);
+        const timeOf = (eventName: "ExecutorRotated" | "ExecutorAuthorized", match: (args: Record<string, unknown>) => boolean) => {
+          let found: string | undefined;
+          for (const log of history) {
+            if (rotationTimestamp && timestampNanos(log.timestamp) >= timestampNanos(rotationTimestamp)) continue;
+            const parsed = parseEventLogs({ abi: VAULT_ABI, logs: toViemLogs([log]), eventName });
+            if (parsed[0] && match(parsed[0].args as unknown as Record<string, unknown>)) found = log.timestamp;
+          }
+          return found;
+        };
+        // Latest rotation that installed the previous key, else the constructor authorization.
+        previousInstalledAt = timeOf("ExecutorRotated", (args) => addressesEqual(args.replacement as string, input.previousExecutor));
+        if (!previousInstalledAt) {
+          previousInstalledAt = timeOf("ExecutorAuthorized", (args) => addressesEqual(args.executor as string, input.previousExecutor));
+        }
+
         const atkRes = await getContractResult(txIdOf(input.attackTx));
         const atkTx = await client.getTransaction({ hash: (atkRes.hash ?? txIdOf(input.attackTx)) as Hex });
         const toVault = addressesEqual(atkRes.to ?? "", vault) && addressesEqual(atkTx.to ?? "", vault);
         const decoded = decodeVaultRevert(atkRes.error_message);
-        const beforeRotation =
-          !!rotationTimestamp && !!atkRes.timestamp && timestampNanos(atkRes.timestamp) < timestampNanos(rotationTimestamp);
+        const window = refusedCallInWindow({
+          callTimestamp: atkRes.timestamp,
+          installedAt: previousInstalledAt,
+          replacedAt: rotationTimestamp,
+        });
         const ok =
           atkRes.result !== "SUCCESS" &&
           toVault &&
-          beforeRotation &&
+          window.inWindow &&
           addressesEqual(atkTx.from, input.previousExecutor) &&
           decoded?.errorName === "RecipientNotAllowed";
         push(
           "attack_refused",
           ok,
           ok
-            ? `tx ${atkRes.hash}: the vault refused the leaked key ${atkTx.from} paying a non-allowlisted address (RecipientNotAllowed), before the rotation`
-            : `attack tx result=${atkRes.result}, to=${atkRes.to}, from=${atkTx.from}, revert=${decoded?.errorName ?? atkRes.error_message ?? "none"}, before rotation=${beforeRotation}`,
+            ? `tx ${atkRes.hash}: vault refused ${atkTx.from} (RecipientNotAllowed) while that key was executor (${window.detail})`
+            : `result=${atkRes.result}, to=${atkRes.to}, from=${atkTx.from}, revert=${decoded?.errorName ?? atkRes.error_message ?? "none"}, ${window.detail}`,
         );
       } catch (err) {
-        push("attack_refused", false, `could not confirm the attack tx: ${(err as Error).message}`);
+        push("attack_refused", false, `could not confirm the refused call: ${(err as Error).message}`);
       }
+    } else {
+      skip("attack_refused", "no refused-call transaction supplied, so it was not checked");
     }
 
     // ---- rejected old-authority tx: sent to the vault, from the previous executor, and the
@@ -385,7 +416,7 @@ export const recoveryVerifier: RecoveryVerifier = {
     try {
       if (!input.ensName) {
         ensSkipped = true;
-        push("identity_continuity", true, "skipped: no ENS name configured for this agent");
+        skip("identity_continuity", "no ENS name supplied, so identity continuity was not checked");
       } else {
         const sepoliaClient = createPublicClient({ chain: sepolia, transport: http(env.sepoliaRpcUrl()) });
         const name = normalize(input.ensName);
