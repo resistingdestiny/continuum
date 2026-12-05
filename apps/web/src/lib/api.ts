@@ -12,7 +12,14 @@ import type {
   RecoveryAttestation,
   SecurityPosture,
   ServiceManifest,
+  VaultState,
 } from "@continuum/shared";
+
+/** /api/security/:id returns the stored posture plus a live vault re-read. */
+export type SecurityView = SecurityPosture & {
+  vaultAssessed?: VaultState;
+  vaultReadAt?: string;
+};
 
 export type ApiResult<T> =
   | { state: "loading" }
@@ -38,7 +45,7 @@ export const api = {
   health: () => apiGet<{ ok: boolean; service: string; time: string }>("/api/health"),
   services: () => apiGet<ServiceManifest>("/api/services"),
   agents: () => apiGet<AgentIdentity[]>("/api/agents"),
-  security: (id: string) => apiGet<SecurityPosture>(`/api/security/${id}`),
+  security: (id: string) => apiGet<SecurityView>(`/api/security/${id}`),
   jobs: () => apiGet<Job[]>("/api/jobs"),
   job: (id: string) => apiGet<Job>(`/api/jobs/${id}`),
   attestations: () => apiGet<RecoveryAttestation[]>("/api/attestations"),

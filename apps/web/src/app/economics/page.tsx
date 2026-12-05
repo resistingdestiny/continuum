@@ -30,11 +30,15 @@ export default function EconomicsPage() {
         {ledger.state === "ready" && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-              <MoneyCard
-                label="External revenue"
-                amount={formatBaseUnits(ledger.data.revenue.external, ledger.data.assetDecimals, ledger.data.asset)}
-                accent
-              />
+              <div className="rounded-xl border border-line bg-accent-soft p-5">
+                <div className="text-sm text-ink-3">External revenue</div>
+                <div className="mt-1 text-2xl font-semibold tabular-nums text-ink">
+                  {formatBaseUnits(ledger.data.revenue.external, ledger.data.assetDecimals, ledger.data.asset)}
+                </div>
+                <p className="mt-2 text-xs text-ink-3">
+                  Payments from agents outside our team. Our own test accounts are counted as demo.
+                </p>
+              </div>
               <MoneyCard
                 label="Demo revenue"
                 amount={formatBaseUnits(ledger.data.revenue.demo, ledger.data.assetDecimals, ledger.data.asset)}
@@ -48,7 +52,7 @@ export default function EconomicsPage() {
                 amount={formatBaseUnits(ledger.data.expenses.networkFees, ledger.data.assetDecimals, ledger.data.asset)}
               />
             </div>
-            <p className="text-xs text-ink-3">As of {formatTime(ledger.data.asOf)}. External revenue means the counterparty is not controlled by Continuum's builders.</p>
+            <p className="text-xs text-ink-3">As of {formatTime(ledger.data.asOf)}.</p>
 
             <Panel title="Ledger entries" subtitle="external counterparties are marked; everything links to HashScan">
               {ledger.data.entries.length === 0 ? (
@@ -77,9 +81,18 @@ export default function EconomicsPage() {
                             {formatBaseUnits(e.amount, e.assetDecimals, e.asset)}
                           </td>
                           <td className="py-2 pr-3">
-                            <span className="mono text-xs text-ink-3" title={e.customerAccount}>
-                              {e.counterpartyLabel ?? truncMiddle(e.customerAccount, 8, 6)}
-                            </span>
+                            {e.direction === "revenue" ? (
+                              <div>
+                                <div className="text-ink-2">{e.counterpartyLabel ?? "unclassified"}</div>
+                                <div className="mono text-[10px] text-ink-3" title={e.customerAccount}>
+                                  {truncMiddle(e.customerAccount, 8, 6)}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="mono text-xs text-ink-3" title={e.customerAccount}>
+                                {e.counterpartyLabel ?? truncMiddle(e.customerAccount, 8, 6)}
+                              </span>
+                            )}
                             {e.externalCounterparty && (
                               <span className="ml-1 rounded bg-green-soft px-1.5 py-0.5 text-[10px] font-medium uppercase text-green">
                                 external
