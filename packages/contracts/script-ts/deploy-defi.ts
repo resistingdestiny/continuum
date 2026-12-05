@@ -83,6 +83,20 @@ async function main() {
   const deployerWallet = createWalletClient({ account: deployer, chain: hederaTestnet, transport });
   const recoveryWallet = createWalletClient({ account: recovery, chain: hederaTestnet, transport });
 
+  if (executorOverride) {
+    // The override must be the executor the current vault runs right now, not a revoked or foreign key.
+    const previousVault = getAddress(env.req("ATLAS_VAULT_ADDRESS"));
+    const viewAbi = parseAbi(["function executor() view returns (address)", "function isRevoked(address) view returns (bool)"]);
+    const [current, revoked] = await Promise.all([
+      publicClient.readContract({ address: previousVault, abi: viewAbi, functionName: "executor" }),
+      publicClient.readContract({ address: previousVault, abi: viewAbi, functionName: "isRevoked", args: [executor] }),
+    ]);
+    if (getAddress(current) !== executor || revoked) {
+      throw new Error(`DEFI_VAULT_EXECUTOR_ADDRESS ${executor} is not the active executor of ${previousVault} (active ${current}, revoked ${revoked}); not deploying`);
+    }
+    console.log(`executor carried over from ${previousVault} (active, not revoked)`);
+  }
+
   console.log(`deployer:           ${deployer.address}`);
   console.log(`recovery authority: ${recoveryAuthority}`);
   console.log(`guardian:           ${guardian}`);
