@@ -1,0 +1,17 @@
+{
+  "name": "@continuum/pq-identity",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@continuum/shared": "workspace:*",
+    "@hiero-ledger/sdk": "2.90.1",
+    "@noble/post-quantum": "^0.7.1",
+    "zod": "^3.24.1"
+  }
+}
