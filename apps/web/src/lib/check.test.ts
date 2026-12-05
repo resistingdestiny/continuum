@@ -6,20 +6,25 @@ import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { RecoveryAttestation } from "@continuum/shared/schemas";
 import { evidenceDigest } from "@continuum/recovery/digest";
+import { REFUSED_CALL_SKIP_DETAIL } from "@continuum/recovery/boundaries";
 import {
+  applySuggestion,
   chainStep,
   checkAnchor,
   createHostLog,
   decodeHcsBody,
-  ensNameAfterTouch,
   fetchEnsSuggestion,
+  guardianMatchesVault,
   planChainChecks,
   resolveVault,
   runBrowserCheck,
   signerMatches,
   suggestEnsName,
   topicIdFromEns,
+  treasuryMatchesVault,
   vaultFromContractResult,
+  verdictBanner,
+  type CheckStep,
   type RunCheckOptions,
 } from "./check.ts";
 
@@ -28,6 +33,7 @@ const VAULT = "0xaa371836a5af0f049e32be72ddeb81a865610b4a";
 const PREV = "0xFbbcF8F73782BFF4Edd4d724a7459f5f8179B4e3";
 const NEXT = "0xEAa97606b81c6C503191Fea2737e1FBF5a880f75";
 const TOPIC = "0.0.11743343";
+const GUARDIAN = "0x17db64b032fc5371bb09ef5b1b76ee288f9b0ccb";
 
 function tx(id: string, status: "success" | "reverted" = "success"): RecoveryAttestation["revocationTransaction"] {
   return {
@@ -108,18 +114,65 @@ test("anchor check uses the same tx map the publisher writes", () => {
       ens: att.ensUpdateTransaction!.id,
     },
   };
-  const pass = checkAnchor({ topicId: TOPIC, ensTopicId: TOPIC, decoded, att });
+  const message = { topic_id: TOPIC, sequence_number: 23 };
+  const pass = checkAnchor({
+    topicId: TOPIC,
+    sequenceNumber: 23,
+    ensTopicId: TOPIC,
+    message,
+    decoded: { ...decoded, signature: att.signature },
+    att,
+  });
   assert.equal(pass.passed, true);
   const wrongHash = checkAnchor({
     topicId: TOPIC,
+    sequenceNumber: 23,
     ensTopicId: TOPIC,
-    decoded: { ...decoded, evidenceHash: "0xdead" },
+    message,
+    decoded: { ...decoded, evidenceHash: "0xdead", signature: att.signature },
     att,
   });
   assert.equal(wrongHash.passed, false);
   assert.match(wrongHash.detail, /hash/);
-  const wrongTopic = checkAnchor({ topicId: "0.0.1", ensTopicId: TOPIC, decoded, att });
+  const wrongTopic = checkAnchor({
+    topicId: "0.0.1",
+    sequenceNumber: 23,
+    ensTopicId: TOPIC,
+    message,
+    decoded,
+    att,
+  });
   assert.equal(wrongTopic.passed, false);
+  const otherTopic = checkAnchor({
+    topicId: TOPIC,
+    sequenceNumber: 23,
+    ensTopicId: TOPIC,
+    message: { topic_id: "0.0.1", sequence_number: 23 },
+    decoded,
+    att,
+  });
+  assert.equal(otherTopic.passed, false);
+  assert.match(otherTopic.detail, /mirror returned topic/);
+  const otherSeq = checkAnchor({
+    topicId: TOPIC,
+    sequenceNumber: 23,
+    ensTopicId: TOPIC,
+    message: { topic_id: TOPIC, sequence_number: 1 },
+    decoded,
+    att,
+  });
+  assert.equal(otherSeq.passed, false);
+  assert.match(otherSeq.detail, /sequence/);
+  const otherSig = checkAnchor({
+    topicId: TOPIC,
+    sequenceNumber: 23,
+    ensTopicId: TOPIC,
+    message,
+    decoded: { ...decoded, signature: "0x" + "11".repeat(65) },
+    att: { ...att, signature: "0x" + "ab".repeat(65) },
+  });
+  assert.equal(otherSig.passed, false);
+  assert.match(otherSig.detail, /signature/);
 });
 
 test("a document without a vault skips every chain check and passes none of them", () => {
@@ -149,6 +202,7 @@ test("a failed attestation and a missing attack tx are reported, not passed", as
   const body = {
     attestationId: draft.attestationId,
     evidenceHash: draft.evidenceHash,
+    signature: draft.signature,
     txs: {
       rev: draft.revocationTransaction.id,
       rot: draft.replacementTransaction.id,
@@ -171,7 +225,8 @@ test("a failed attestation and a missing attack tx are reported, not passed", as
       records: [
         { key: "continuum.attestation-signer", label: "signer", value: account.address, operatorManaged: false },
         { key: "continuum.attestation-topic", label: "topic", value: `hedera:testnet:${TOPIC}`, operatorManaged: false },
-        { key: "continuum.guardian", label: "guardian", value: "0x17db64b032fc5371bb09ef5b1b76ee288f9b0ccb", operatorManaged: false },
+        { key: "continuum.guardian", label: "guardian", value: GUARDIAN, operatorManaged: false },
+        { key: "continuum.treasury", label: "treasury", value: VAULT, operatorManaged: false },
       ],
       dataRecords: [],
       agentRegistrations: [],
@@ -182,6 +237,7 @@ test("a failed attestation and a missing attack tx are reported, not passed", as
       message: btoa(JSON.stringify(body)),
       topic_id: TOPIC,
     }),
+    readVaultGuardian: async () => GUARDIAN,
     verify: async () => ({
       passed: false,
       checks: [
@@ -204,6 +260,8 @@ test("a failed attestation and a missing attack tx are reported, not passed", as
   assert.equal(byId.get("attack_refused")?.status, "skipped");
   assert.match(byId.get("attack_refused")?.read ?? "", /no attack/);
   assert.equal(byId.get("permitted_payment")?.status, "fail");
+  assert.equal(result.banner.kind, "fail");
+  assert.equal(result.banner.label, "FAIL");
   assert.equal(result.hosts.includes("ethereum-sepolia-rpc.publicnode.com"), true);
   assert.equal(result.hosts.includes("testnet.mirrornode.hedera.com"), true);
   assert.equal(result.hosts.includes("testnet.hashio.io"), true);
@@ -229,7 +287,7 @@ test("a failed agent lookup does not run identity_continuity as a pass", async (
   assert.equal(log.hosts.includes("continuum.benedictaltier.com"), true);
   // A failed suggestion leaves the box empty. The check then skips identity, even if
   // the verifier returns passed:true for that name.
-  const name = ensNameAfterTouch("", false, suggestion.ensName);
+  const name = applySuggestion("", suggestion).name;
   assert.equal(name, "");
   const planned = planChainChecks(baseAtt({ vault: VAULT }), name || undefined);
   assert.equal(planned.skipped.find((s) => s.name === "identity_continuity")?.reason.includes("no ENS name"), true);
@@ -311,10 +369,15 @@ test("a planned skip stays skipped when the verifier returns a plain pass", () =
   assert.match(rendered.read, /no ENS name was entered/);
 });
 
-test("a cleared ENS box is not refilled from a suggestion", () => {
-  assert.equal(ensNameAfterTouch("", true, "atlas.continuum-security.eth"), "");
-  assert.equal(ensNameAfterTouch("other.eth", true, "atlas.continuum-security.eth"), "other.eth");
-  assert.equal(ensNameAfterTouch("", false, "atlas.continuum-security.eth"), "atlas.continuum-security.eth");
+test("a suggest click fills the box even after it was cleared, and keeps the note", () => {
+  const filled = applySuggestion("", { ensName: "atlas.continuum-security.eth", note: "suggested atlas.continuum-security.eth from continuum.benedictaltier.com" });
+  assert.equal(filled.filled, true);
+  assert.equal(filled.name, "atlas.continuum-security.eth");
+  assert.match(filled.note, /suggested/);
+  const failed = applySuggestion("kept.eth", { note: "agent list could not be read from continuum.benedictaltier.com: down" });
+  assert.equal(failed.filled, false);
+  assert.equal(failed.name, "kept.eth");
+  assert.match(failed.note, /could not be read/);
 });
 
 test("a verifier skip is never shown as a pass", () => {
@@ -388,7 +451,8 @@ test("a missing vault is taken from the rotation transaction", async () => {
       records: [
         { key: "continuum.attestation-signer", label: "signer", value: account.address, operatorManaged: false },
         { key: "continuum.attestation-topic", label: "topic", value: TOPIC, operatorManaged: false },
-        { key: "continuum.guardian", label: "guardian", value: "0x17db64b032fc5371bb09ef5b1b76ee288f9b0ccb", operatorManaged: false },
+        { key: "continuum.guardian", label: "guardian", value: GUARDIAN, operatorManaged: false },
+        { key: "continuum.treasury", label: "treasury", value: VAULT, operatorManaged: false },
       ],
       dataRecords: [],
       agentRegistrations: [],
@@ -399,6 +463,7 @@ test("a missing vault is taken from the rotation transaction", async () => {
       message: btoa("{}"),
       topic_id: TOPIC,
     }),
+    readVaultGuardian: async () => GUARDIAN,
     verify: async (input) => {
       assert.equal(input.vault.toLowerCase(), VAULT.toLowerCase());
       return {
@@ -420,6 +485,272 @@ test("the suggested ENS name is a label, not an input the check fetches itself",
     [{ agentId: "other", ensName: "other.eth", treasuryAddress: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, { agentId: "atlas", ensName: "atlas.continuum-security.eth", treasuryAddress: VAULT }],
   );
   assert.equal(name, "atlas.continuum-security.eth");
+});
+
+function ensReader(signer: string, extra: { guardian?: string; treasury?: string } = {}) {
+  return async (name: string) => ({
+    name,
+    resolvedAt: new Date(),
+    blockNumber: 1n,
+    address: null,
+    hederaAddress: null,
+    records: [
+      { key: "continuum.attestation-signer", label: "signer", value: signer, operatorManaged: false },
+      { key: "continuum.attestation-topic", label: "topic", value: `hedera:testnet:${TOPIC}`, operatorManaged: false },
+      ...(extra.guardian
+        ? [{ key: "continuum.guardian", label: "guardian", value: extra.guardian, operatorManaged: false }]
+        : []),
+      ...(extra.treasury
+        ? [{ key: "continuum.treasury", label: "treasury", value: extra.treasury, operatorManaged: false }]
+        : []),
+    ],
+    dataRecords: [],
+    agentRegistrations: [],
+  });
+}
+
+function passingVerify() {
+  return async () => ({
+    passed: true,
+    checks: [
+      { name: "rotation_by_guardian", passed: true, status: "pass" as const, detail: "rotation signed by the guardian" },
+      { name: "attack_refused", passed: true, status: "pass" as const, detail: "refused" },
+      { name: "old_authority_rejected", passed: true, status: "pass" as const, detail: "retired key refused" },
+      { name: "permitted_payment", passed: true, status: "pass" as const, detail: "payment confirmed" },
+      { name: "treasury_reconciliation", passed: true, status: "pass" as const, detail: "window matches" },
+      { name: "identity_continuity", passed: true, status: "pass" as const, detail: "records match" },
+    ],
+    treasuryBalanceAfter: 0n,
+    identityContinuityVerified: true,
+  });
+}
+
+function bannerStep(id: string, status: CheckStep["status"], read = ""): CheckStep {
+  return { id, title: id, status, read, hosts: [] };
+}
+
+test("the banner fails a current document with no anchor, and marks a consistent older document legacy", () => {
+  const current = [
+    bannerStep("document", "pass"),
+    bannerStep("signer", "pass"),
+    bannerStep("anchor", "fail", "no HCS reference"),
+    bannerStep("rotation_by_guardian", "pass"),
+    bannerStep("attack_refused", "pass"),
+    bannerStep("old_authority_rejected", "pass"),
+    bannerStep("permitted_payment", "pass"),
+    bannerStep("treasury_reconciliation", "pass"),
+    bannerStep("identity_continuity", "pass"),
+  ];
+  assert.equal(verdictBanner(current, false).kind, "fail");
+  assert.equal(verdictBanner(current, false).label, "FAIL");
+
+  const older = [
+    bannerStep("document", "pass"),
+    bannerStep("signer", "pass"),
+    bannerStep("anchor", "pass"),
+    bannerStep("rotation_by_guardian", "pass"),
+    bannerStep("attack_refused", "skipped", REFUSED_CALL_SKIP_DETAIL),
+    bannerStep("old_authority_rejected", "pass"),
+    bannerStep("permitted_payment", "pass"),
+    bannerStep("treasury_reconciliation", "pass"),
+    bannerStep("identity_continuity", "pass"),
+  ];
+  const legacy = verdictBanner(older, true);
+  assert.equal(legacy.kind, "legacy");
+  assert.equal(legacy.label, "LEGACY");
+  assert.match(legacy.text, /^legacy: issued before the refused-call field; \d+ of \d+ checks re-verified$/);
+
+  const gap = verdictBanner(
+    older.map((s) => (s.id === "identity_continuity" ? bannerStep(s.id, "skipped", "no ENS name") : s)),
+    true,
+  );
+  assert.equal(gap.kind, "incomplete");
+
+  const allPass = older.map((s) => (s.id === "attack_refused" ? bannerStep(s.id, "pass") : s));
+  const pass = verdictBanner(allPass, false);
+  assert.equal(pass.kind, "pass");
+  assert.match(pass.text, /8 of 8/);
+});
+
+test("a current document with the anchor removed fails, an older one is legacy, a changed balance fails", async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const full = baseAtt({
+    attestationId: "att_283164d8e49d488b",
+    vault: VAULT,
+    issuedAt: "2026-12-05T14:28:20.352Z",
+    issuer: { ensName: "continuum-security.eth", signer: account.address },
+    hcsReference: {
+      topicId: TOPIC,
+      sequenceNumber: 23,
+      consensusTimestamp: "1.0",
+      url: "https://hashscan.io/testnet/topic/0.0.11743343",
+    },
+    rejectedOldAuthorityTransaction: tx("0x" + "33".repeat(32), "reverted"),
+    attackTransaction: tx("0x" + "55".repeat(32), "reverted"),
+  });
+  full.evidenceHash = await evidenceDigest(full);
+  full.signature = await account.signMessage({ message: { raw: full.evidenceHash as `0x${string}` } });
+  const { hcsReference: _removed, ...withoutAnchor } = full;
+  const noAnchor = await runBrowserCheck({
+    att: withoutAnchor as RecoveryAttestation,
+    source: { kind: "paste" },
+    ensName: "atlas.continuum-security.eth",
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    readVaultGuardian: async () => GUARDIAN,
+    verify: passingVerify(),
+  });
+  assert.equal(noAnchor.steps.find((s) => s.id === "anchor")?.status, "fail");
+  assert.equal(noAnchor.banner.kind, "fail");
+  assert.equal(noAnchor.banner.label, "FAIL");
+  assert.equal(noAnchor.steps.find((s) => s.id === "document")?.status, "pass");
+  assert.equal(noAnchor.passed + noAnchor.failed + noAnchor.skipped, noAnchor.steps.filter((s) => s.id !== "document").length);
+
+  const older = baseAtt({
+    attestationId: "att_a5af7906c2424f61",
+    vault: VAULT,
+    issuedAt: "2026-12-05T11:35:32.200Z",
+    issuer: { ensName: "continuum-security.eth", signer: account.address },
+    hcsReference: {
+      topicId: TOPIC,
+      sequenceNumber: 9,
+      consensusTimestamp: "1.0",
+      url: "https://hashscan.io/testnet/topic/0.0.11743343",
+    },
+    rejectedOldAuthorityTransaction: tx("0x" + "33".repeat(32), "reverted"),
+  });
+  older.evidenceHash = await evidenceDigest(older);
+  older.signature = await account.signMessage({ message: { raw: older.evidenceHash as `0x${string}` } });
+  const body = {
+    attestationId: older.attestationId,
+    evidenceHash: older.evidenceHash,
+    signature: older.signature,
+    txs: {
+      rev: older.revocationTransaction.id,
+      rot: older.replacementTransaction.id,
+      pay: older.verificationTransaction.id,
+      rej: older.rejectedOldAuthorityTransaction!.id,
+    },
+  };
+  const legacyRun = await runBrowserCheck({
+    att: older,
+    source: { kind: "paste" },
+    ensName: "atlas.continuum-security.eth",
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    readVaultGuardian: async () => GUARDIAN,
+    readTopic: async () => ({
+      sequence_number: 9,
+      consensus_timestamp: "1.0",
+      message: btoa(JSON.stringify(body)),
+      topic_id: TOPIC,
+    }),
+    verify: async () => ({
+      passed: false,
+      checks: [
+        { name: "rotation_by_guardian", passed: true, status: "pass" as const, detail: "signed" },
+        { name: "attack_refused", passed: false, status: "skip" as const, detail: REFUSED_CALL_SKIP_DETAIL },
+        { name: "old_authority_rejected", passed: true, status: "pass" as const, detail: "refused" },
+        { name: "permitted_payment", passed: true, status: "pass" as const, detail: "paid" },
+        { name: "treasury_reconciliation", passed: true, status: "pass" as const, detail: "held" },
+        { name: "identity_continuity", passed: true, status: "pass" as const, detail: "records match" },
+      ],
+      treasuryBalanceAfter: 0n,
+      identityContinuityVerified: true,
+    }),
+  });
+  assert.equal(legacyRun.steps.find((s) => s.id === "attack_refused")?.status, "skipped");
+  assert.equal(legacyRun.steps.find((s) => s.id === "ens_update_tx")?.status, "skipped");
+  assert.equal(legacyRun.banner.kind, "legacy");
+  assert.equal(legacyRun.banner.label, "LEGACY");
+  assert.match(legacyRun.banner.text, /legacy: issued before the refused-call field/);
+
+  const tampered = { ...full, treasuryBalanceAfter: "1" };
+  const badBalance = await runBrowserCheck({
+    att: tampered,
+    source: { kind: "paste" },
+    ensName: "atlas.continuum-security.eth",
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    readVaultGuardian: async () => GUARDIAN,
+    readTopic: async () => ({
+      sequence_number: 23,
+      consensus_timestamp: "1.0",
+      message: btoa(JSON.stringify({ attestationId: full.attestationId, evidenceHash: full.evidenceHash })),
+      topic_id: TOPIC,
+    }),
+    verify: passingVerify(),
+  });
+  assert.equal(badBalance.steps.find((s) => s.id === "signer")?.status, "fail");
+  assert.equal(badBalance.banner.kind, "fail");
+  assert.equal(badBalance.banner.label, "FAIL");
+});
+
+test("a name whose treasury is not this vault fails the identity and guardian steps", async () => {
+  const tie = treasuryMatchesVault("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", VAULT);
+  assert.equal(tie.ok, false);
+  assert.match(tie.detail, /not this attestation's vault/);
+  const same = treasuryMatchesVault(VAULT, VAULT);
+  assert.equal(same.ok, true);
+  const guardianOk = guardianMatchesVault(GUARDIAN, GUARDIAN);
+  assert.equal(guardianOk.ok, true);
+  const guardianBad = guardianMatchesVault(GUARDIAN, "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+  assert.equal(guardianBad.ok, false);
+
+  const account = privateKeyToAccount(generatePrivateKey());
+  const draft = baseAtt({
+    vault: VAULT,
+    issuer: { ensName: "continuum-security.eth", signer: account.address },
+    hcsReference: {
+      topicId: TOPIC,
+      sequenceNumber: 1,
+      consensusTimestamp: "1.0",
+      url: "https://hashscan.io/testnet/topic/0.0.11743343",
+    },
+    rejectedOldAuthorityTransaction: tx("0x" + "33".repeat(32), "reverted"),
+    attackTransaction: tx("0x" + "55".repeat(32), "reverted"),
+  });
+  draft.evidenceHash = await evidenceDigest(draft);
+  draft.signature = await account.signMessage({ message: { raw: draft.evidenceHash as `0x${string}` } });
+  const other = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const mismatched = await runBrowserCheck({
+    att: draft,
+    source: { kind: "paste" },
+    ensName: "other.continuum-security.eth",
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: other }),
+    readVaultGuardian: async () => {
+      throw new Error("should not read guardian() when the name is not this vault");
+    },
+    readTopic: async () => ({
+      sequence_number: 1,
+      consensus_timestamp: "1.0",
+      message: btoa(JSON.stringify({ attestationId: draft.attestationId, evidenceHash: draft.evidenceHash, signature: draft.signature, txs: {} })),
+      topic_id: TOPIC,
+    }),
+    verify: passingVerify(),
+  });
+  const identity = mismatched.steps.find((s) => s.id === "identity_continuity");
+  const guardian = mismatched.steps.find((s) => s.id === "rotation_by_guardian");
+  assert.equal(identity?.status, "fail");
+  assert.match(identity?.read ?? "", /continuum.treasury/);
+  assert.equal(guardian?.status, "fail");
+  assert.match(guardian?.read ?? "", /continuum.treasury/);
+  assert.equal(mismatched.banner.kind, "fail");
+
+  const wrongGuardian = await runBrowserCheck({
+    att: draft,
+    source: { kind: "paste" },
+    ensName: "atlas.continuum-security.eth",
+    readEns: ensReader(account.address, { guardian: GUARDIAN, treasury: VAULT }),
+    readVaultGuardian: async () => other,
+    readTopic: async () => ({
+      sequence_number: 1,
+      consensus_timestamp: "1.0",
+      message: btoa(JSON.stringify({ attestationId: draft.attestationId, evidenceHash: draft.evidenceHash, signature: draft.signature, txs: {} })),
+      topic_id: TOPIC,
+    }),
+    verify: passingVerify(),
+  });
+  assert.equal(wrongGuardian.steps.find((s) => s.id === "rotation_by_guardian")?.status, "fail");
+  assert.match(wrongGuardian.steps.find((s) => s.id === "rotation_by_guardian")?.read ?? "", /guardian\(\)/);
+  assert.equal(wrongGuardian.steps.find((s) => s.id === "identity_continuity")?.status, "pass");
 });
 
 test("HCS body decode rejects a non-object payload", () => {

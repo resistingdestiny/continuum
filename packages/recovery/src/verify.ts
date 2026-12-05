@@ -30,6 +30,8 @@ import {
   type NamedCheck,
 } from "./boundaries.ts";
 import { VAULT_ABI } from "./vault-abi.ts";
+
+export { VAULT_ABI };
 import {
   getAccountId,
   getAccountTokens,
