@@ -32,7 +32,7 @@ function StepRow({ s, i, prev, isLast }: { s: CollapsedStep; i: number; prev?: C
   const ev = s.latest;
   const durMs = prev ? new Date(s.firstAt).getTime() - new Date(prev.firstAt).getTime() : null;
   const spinning = ev.status === "running";
-  const caption = captionForStatus(s.step, ev.status, ev.title);
+  const caption = captionForStatus(s.step, ev.status, ev.title, { stopped: s.stopped });
   return (
     <li key={`${s.step}-${i}`} className="relative flex gap-3 pb-5">
       <div className="flex flex-col items-center">

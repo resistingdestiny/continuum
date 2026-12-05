@@ -19,6 +19,11 @@ export interface CollapsedStep {
   /** Transaction from any event of this step (the final event often omits it). */
   txRef: TimelineEvent["txRef"];
   checks: CheckRow[];
+  /**
+   * The job finished while this step was still running. A succeeded job may show
+   * the step as done. Any other finished job did not complete the step.
+   */
+  stopped?: boolean;
 }
 
 function checksOf(data: TimelineEvent["data"]): CheckRow[] {
@@ -67,8 +72,17 @@ export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["sta
   }
   const finished = jobStatus !== undefined && jobStatus !== "queued" && jobStatus !== "running";
   if (!finished) return steps;
-  const settled: TimelineEvent["status"] = jobStatus === "succeeded" ? "success" : "info";
-  return steps.map((s) => (s.latest.status === "running" ? { ...s, latest: { ...s.latest, status: settled } } : s));
+  const succeeded = jobStatus === "succeeded";
+  return steps.map((s) => {
+    if (s.latest.status !== "running") return s;
+    // A succeeded job may close a trailing running row as done. Any other finish
+    // stopped the step before it completed, so it must not read as a success.
+    return {
+      ...s,
+      stopped: !succeeded,
+      latest: { ...s.latest, status: succeeded ? "success" : "info" },
+    };
+  });
 }
 
 export function isPosture(v: unknown): v is SecurityPosture {
