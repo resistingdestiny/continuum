@@ -201,11 +201,64 @@ const REGISTERED_TOPIC = "0xca52e62c367d81bb2e328eb795f7c7ba24afb478408a26c0e201
 /** long-zero EVM form of a Hedera account id (0.0.N -> 0x...N in hex) */
 const longZero = (hederaId: string): string => `0x${BigInt(hederaId.split(".")[2]).toString(16).padStart(40, "0")}`;
 
+interface Erc8004Transfer {
+  from: string;
+  to: string;
+  txHash: string;
+}
+
 interface Erc8004Registration {
   label: string;
   agentId: string;
   owner: string;
   txHash: string;
+  timestamp: string;
+  currentOwner?: string;
+  transfers: Erc8004Transfer[];
+}
+
+/** continuum-security.eth's ENSv2 subregistry on Sepolia, and the transactions that limited its parent. */
+const ENS_SUBREGISTRY = "0xBB68d7F2041CC9bAA105ad693B0D98FC281c9fC4";
+const ENS_PARENT_TXS = {
+  rootRoles: "0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d",
+  setSubregistry: "0x76fffc82a423e957b4d1908faf8337718e46765717151bb07626110d11a0bdad",
+  registrarAdmin: "0x38fcb009ff9144d45c905f1b31a058d58037026c18043a5ceefe3c40b33ac61d",
+};
+
+const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const WEEK_SECONDS = 7 * 24 * 3600;
+
+async function ethCall(rpcUrl: string, to: string, data: string): Promise<string | undefined> {
+  try {
+    const res = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to, data }, "latest"] }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = (await res.json()) as { result?: string };
+    return typeof body.result === "string" && body.result.length > 2 ? body.result : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Transfers of one token since it was minted. The mirror node only filters topics within 7-day windows. */
+async function tokenTransfers(registry: string, tokenId: string, fromTimestamp: string): Promise<Erc8004Transfer[]> {
+  const out: Erc8004Transfer[] = [];
+  const topic3 = `0x${BigInt(tokenId).toString(16).padStart(64, "0")}`;
+  const now = Math.floor(Date.now() / 1000);
+  for (let start = Math.floor(Number(fromTimestamp)); start <= now; start += WEEK_SECONDS) {
+    const end = Math.min(start + WEEK_SECONDS - 1, now);
+    const url = `${mirror}/api/v1/contracts/${registry}/results/logs?topic0=${TRANSFER_TOPIC}&topic3=${topic3}&timestamp=gte:${start}.0&timestamp=lte:${end}.999999999&order=asc&limit=100`;
+    const body = await fetchJson<{ logs?: MirrorLog[] }>(url);
+    for (const l of body?.logs ?? []) {
+      const from = topicAddr(l.topics[1]);
+      if (BigInt(from) === 0n) continue; // the mint is the registration itself
+      out.push({ from, to: topicAddr(l.topics[2]), txHash: l.transaction_hash });
+    }
+  }
+  return out;
 }
 
 /** Read ERC-8004 Registered events live from the mirror node, filtered by our owner accounts. */
@@ -216,6 +269,12 @@ async function erc8004Registrations(registry: string): Promise<{ contractId?: st
     ["Continuum", env.opt("CONTINUUM_ACCOUNT_ID")],
     ["Atlas", env.opt("ATLAS_RECOVERY_ACCOUNT_ID")],
   ];
+  // Atlas registered with the vault's recovery key, which changes when the vault is replaced:
+  // every recovery address in the deployment records counts as Atlas's.
+  for (const d of loadDeployments()) {
+    const recovery = d.constructorArgs?.recoveryAuthority;
+    if (typeof recovery === "string" && /^0x[0-9a-fA-F]{40}$/.test(recovery)) owners[recovery.toLowerCase()] = "Atlas";
+  }
   for (const [label, id] of candidates) {
     if (!id) continue;
     owners[longZero(id)] = label;
@@ -235,9 +294,22 @@ async function erc8004Registrations(registry: string): Promise<{ contractId?: st
       const owner = topicAddr(l.topics[2]).toLowerCase();
       const label = owners[owner];
       if (!label) continue;
-      registrations.push({ label, agentId: BigInt(l.topics[1]).toString(), owner: topicAddr(l.topics[2]), txHash: l.transaction_hash });
+      registrations.push({
+        label,
+        agentId: BigInt(l.topics[1]).toString(),
+        owner: topicAddr(l.topics[2]),
+        txHash: l.transaction_hash,
+        timestamp: l.timestamp,
+        transfers: [],
+      });
     }
     url = body.links?.next ? mirror + body.links.next : undefined;
+  }
+  for (const r of registrations) {
+    // ownerOf(uint256), read live
+    const word = await ethCall(env.hederaRpcUrl(), registry, `0x6352211e${BigInt(r.agentId).toString(16).padStart(64, "0")}`);
+    if (word) r.currentOwner = topicAddr(word);
+    r.transfers = await tokenTransfers(registry, r.agentId, r.timestamp);
   }
   return { contractId: meta?.contract_id, registrations };
 }
@@ -377,6 +449,28 @@ async function main() {
     }
   }
   push("");
+  // Continuum's ENS controller is the parent of `atlas`. What it may still do is read live.
+  const ensController = env.opt("CONTINUUM_ENS_CONTROLLER_ADDRESS");
+  if (ensController && /^0x[0-9a-fA-F]{40}$/.test(ensController)) {
+    const sep = (hash: string) => link("tx", `https://sepolia.etherscan.io/tx/${hash}`);
+    push(
+      `Continuum's ENS controller \`${ensController}\` is the parent of \`atlas\` and gave up its powers over existing subnames on 2026-12-05:`,
+      `every root role on the subregistry \`${ENS_SUBREGISTRY}\` except registering new names (${sep(ENS_PARENT_TXS.rootRoles)}),`,
+      `the right to replace \`continuum-security.eth\`'s subregistry in the \`.eth\` registry (${sep(ENS_PARENT_TXS.setSubregistry)}),`,
+      `and the right to grant the register role to anyone (${sep(ENS_PARENT_TXS.registrarAdmin)}).`,
+    );
+    // roles(uint256 resource, address account) with resource 0 = root
+    const word = await ethCall(env.sepoliaRpcUrl(), ENS_SUBREGISTRY, `0x5adf4724${"0".repeat(64)}${ensController.slice(2).toLowerCase().padStart(64, "0")}`);
+    if (!word) push(`Live check: could not read \`roles(0, ${ensController})\` on the subregistry.`);
+    else {
+      const roles = BigInt(word);
+      push(
+        `Live check: \`roles(0, ${ensController})\` on the subregistry = \`0x${roles.toString(16)}\`` +
+          (roles === 1n ? " (register new names only)." : " (not the expected 0x1: check the roles above by hand)."),
+      );
+    }
+    push("");
+  }
   push("### ERC-8004 agents (Hedera testnet registry)", "");
   const registry = env.opt("ERC8004_IDENTITY_REGISTRY");
   if (!registry) {
@@ -384,11 +478,22 @@ async function main() {
   } else {
     const { contractId, registrations } = await erc8004Registrations(registry);
     push(`IdentityRegistry: \`${registry}\` = Hedera contract \`${contractId ?? "unknown"}\` (${link("HashScan", hashscanContractUrl(contractId ?? registry))})`, "");
-    push("| Agent | agentId | Owner | Registration tx |", "|---|---|---|---|");
+    const known: Record<string, string> = {};
+    const nameAddr = (v: string | undefined, name: string) => {
+      if (v && /^0x[0-9a-fA-F]{40}$/.test(v)) known[v.toLowerCase()] = name;
+    };
+    nameAddr(env.opt("ATLAS_ENS_CONTROLLER_ADDRESS"), "Atlas's ENS controller");
+    nameAddr(env.opt("CONTINUUM_ENS_CONTROLLER_ADDRESS"), "Continuum's ENS controller");
+    const ownerCell = (a: string) => `\`${a.toLowerCase()}\`${known[a.toLowerCase()] ? ` (${known[a.toLowerCase()]})` : ""}`;
+    push("| Agent | agentId | Registered by | Current owner (live `ownerOf`) | Registration tx | Transfers |", "|---|---|---|---|---|---|");
     for (const r of registrations) {
-      push(`| ${r.label} | ${r.agentId} | \`${r.owner}\` | ${link("tx", hashscanTxUrl(r.txHash))} |`);
+      const transfers = r.transfers.map((t, i) => link(`transfer ${i + 1}`, hashscanTxUrl(t.txHash))).join(", ") || "none";
+      push(
+        `| ${r.label} | ${r.agentId} | ${ownerCell(r.owner)} | ${r.currentOwner ? ownerCell(r.currentOwner) : "could not read"} | ${link("tx", hashscanTxUrl(r.txHash))} | ${transfers} |`,
+      );
     }
-    if (registrations.length === 0) push("| (no registrations by known owner accounts found on the mirror node) | | | |");
+    if (registrations.length === 0) push("| (no registrations by known owner accounts found on the mirror node) | | | | | |");
+    push("", "A transfer clears the token's `agentWallet` (ERC-8004).");
     push("");
   }
   for (const key of Object.keys(process.env).filter((k) => k.startsWith("ERC8004") && k !== "ERC8004_IDENTITY_REGISTRY").sort()) {

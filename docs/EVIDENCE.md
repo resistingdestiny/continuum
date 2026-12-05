@@ -1,6 +1,6 @@
 # Evidence manifest
 
-Generated: 2026-12-05T10:53:17.436Z by `scripts/evidence.ts` (all inputs read live).
+Generated: 2026-12-05T13:04:49.212Z by `scripts/evidence.ts` (all inputs read live).
 
 Networks: **Hedera testnet** (chainId 296) and **Sepolia** (chainId 11155111). Testnets only; no mainnet value is involved anywhere below.
 
@@ -30,7 +30,7 @@ Sourcify status (Hedera testnet, chain 296) for every deployment file:
 |---|---|---|
 | Continuum business account (x402 payTo, purchases, HCS) | `0.0.11743330` | [account](https://hashscan.io/testnet/account/0.0.11743330) |
 | Continuum guardian (freeze / revoke / rotate only) | `0.0.11743331` | [account](https://hashscan.io/testnet/account/0.0.11743331) |
-| HCS attestation topic | `0.0.11743343` (12 messages on mirror node) | [topic](https://hashscan.io/testnet/topic/0.0.11743343) |
+| HCS attestation topic | `0.0.11743343` (23 messages on mirror node) | [topic](https://hashscan.io/testnet/topic/0.0.11743343) |
 
 ## Identity
 
@@ -41,62 +41,63 @@ Sourcify status (Hedera testnet, chain 296) for every deployment file:
 | ENS name (Continuum) | `continuum-security.eth` | [app.ens.domains](https://app.ens.domains/continuum-security.eth?chain=sepolia), [Etherscan](https://sepolia.etherscan.io/enslookup-search?search=continuum-security.eth) |
 | ENS name (Atlas) | `atlas.continuum-security.eth` | [app.ens.domains](https://app.ens.domains/atlas.continuum-security.eth?chain=sepolia), [Etherscan](https://sepolia.etherscan.io/enslookup-search?search=atlas.continuum-security.eth) |
 
-Continuum's ENS controller gave up its parent powers over existing subnames such as `atlas`
-(2026-12-05): every root role on the subregistry `0xBB68d7F2041CC9bAA105ad693B0D98FC281c9fC4` except
-registering new names ([tx](https://sepolia.etherscan.io/tx/0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d)),
-and the right to replace `continuum-security.eth`'s subregistry in the `.eth` registry
-([tx](https://sepolia.etherscan.io/tx/0x76fffc82a423e957b4d1908faf8337718e46765717151bb07626110d11a0bdad)).
-Check with `roles(0, 0x7e65bE9732cb6623ebb832767c5F363486c63E9c)` on the subregistry.
+Continuum's ENS controller `0x7e65bE9732cb6623ebb832767c5F363486c63E9c` is the parent of `atlas` and gave up its powers over existing subnames on 2026-12-05:
+every root role on the subregistry `0xBB68d7F2041CC9bAA105ad693B0D98FC281c9fC4` except registering new names ([tx](https://sepolia.etherscan.io/tx/0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d)),
+the right to replace `continuum-security.eth`'s subregistry in the `.eth` registry ([tx](https://sepolia.etherscan.io/tx/0x76fffc82a423e957b4d1908faf8337718e46765717151bb07626110d11a0bdad)),
+and the right to grant the register role to anyone ([tx](https://sepolia.etherscan.io/tx/0x38fcb009ff9144d45c905f1b31a058d58037026c18043a5ceefe3c40b33ac61d)).
+Live check: `roles(0, 0x7e65bE9732cb6623ebb832767c5F363486c63E9c)` on the subregistry = `0x1` (register new names only).
 
 ### ERC-8004 agents (Hedera testnet registry)
 
 IdentityRegistry: `0x8004A818BFB912233c491871b3d84c89A494BD9e` = Hedera contract `0.0.7919997` ([HashScan](https://hashscan.io/testnet/contract/0.0.7919997))
 
-| Agent | agentId | Owner | Registration tx |
-|---|---|---|---|
-| Continuum | 330 | `0x4795cdd6c3933ad406fb246700f0563d865f46a3` | [tx](https://hashscan.io/testnet/transaction/0x564ee4dd3f5d626a687a3329733e6aee0700a22c9773f39e4e3d036389ca5a81) |
-| Atlas | 331 | `0xbee4632b0b05a9bcd80a7e76254f96c34c86591c` (Atlas's ENS controller, since 2026-12-05; [transfer](https://hashscan.io/testnet/transaction/0x5aea14efba0793481e1705799e29b715fa2afad9081fa6edc948cf7661110c45)) | [tx](https://hashscan.io/testnet/transaction/0xfa3aea0870a41e64d55955b9a0463d3671dc71d53b2bd18e70221f8f0f201f76) |
+| Agent | agentId | Registered by | Current owner (live `ownerOf`) | Registration tx | Transfers |
+|---|---|---|---|---|---|
+| Continuum | 330 | `0x4795cdd6c3933ad406fb246700f0563d865f46a3` | `0x4795cdd6c3933ad406fb246700f0563d865f46a3` | [tx](https://hashscan.io/testnet/transaction/0x564ee4dd3f5d626a687a3329733e6aee0700a22c9773f39e4e3d036389ca5a81) | none |
+| Atlas | 331 | `0x317b775c4f851445fe5eef5d0c2da3b6753be555` | `0xbee4632b0b05a9bcd80a7e76254f96c34c86591c` (Atlas's ENS controller) | [tx](https://hashscan.io/testnet/transaction/0xfa3aea0870a41e64d55955b9a0463d3671dc71d53b2bd18e70221f8f0f201f76) | [transfer 1](https://hashscan.io/testnet/transaction/0x5aea14efba0793481e1705799e29b715fa2afad9081fa6edc948cf7661110c45) |
+
+A transfer clears the token's `agentWallet` (ERC-8004).
 
 
 ## Recovery exercises
 
-Latest exercise job `job_4c978c43e8a0422c` (agent `atlas`, status **succeeded**):
+Latest exercise job `job_ba8537fd3d7c45ba` (agent `atlas`, status **succeeded**):
 
 | Step | Status | Title | Transaction |
 |---|---|---|---|
 | `customer.discover` | success | Atlas resolved continuum-security.eth on Sepolia ENS and found Continuum's service endpoint | - |
-| `customer.pay` | success | Atlas received HTTP 402 and paid 5 HBAR over x402 on Hedera | [success](https://hashscan.io/testnet/transaction/0.0.7162784@1796467265.461665658) |
+| `customer.pay` | success | Atlas received HTTP 402 and paid 5 HBAR over x402 on Hedera | [success](https://hashscan.io/testnet/transaction/0.0.7162784@1796472623.291395784) |
 | `assess.start` | running | Assessing atlas.continuum-security.eth | - |
-| `assess.done` | success | Assessment complete: score 88/100 (at_risk) | - |
-| `exercise.leak` | running | Harness marks executor 0x4C6BCFeAeb766780fD106C11a308Fef67973ddf4 as leaked | - |
-| `exercise.attack` | warning | Leaked key attempted a non-permitted withdrawal; the vault rejected it | [reverted](https://hashscan.io/testnet/transaction/0x964a4a15c1e1dcbf694b74368190c24dc8fdcf9931c8f72f6fdff7432d83d8b2) |
-| `monitor.incident` | warning | Incident inc_56c280e33e9046ca: credential compromise reported | - |
+| `assess.done` | success | Assessment complete: score 100/100 (protected) | - |
+| `exercise.leak` | running | Harness marks executor 0xFbbcF8F73782BFF4Edd4d724a7459f5f8179B4e3 as leaked | - |
+| `exercise.attack` | warning | Leaked key attempted a non-permitted withdrawal; the vault rejected it | [reverted](https://hashscan.io/testnet/transaction/0x68847c4af5b1c09b534362070f8646bd02177120d5990e6330acff06a4d3c463) |
+| `monitor.incident` | warning | Incident inc_367ea664452e4e02: credential compromise reported | - |
 | `decide.done` | success | Decision: rotate_credentials (grok-4.5, policy allowed) | - |
 | `exercise.provision` | running | Atlas provisions a fresh replacement executor key | - |
-| `exercise.provision` | success | Replacement executor 0x79254e9e3216AC831043151D846932Ce7CE490Ba provisioned by Atlas | [success](https://hashscan.io/testnet/transaction/0.0.11743410@1796467289.677491569) |
+| `exercise.provision` | success | Replacement executor 0xEAa97606b81c6C503191Fea2737e1FBF5a880f75 provisioned by Atlas | [success](https://hashscan.io/testnet/transaction/0.0.11743410@1796472646.727394325) |
 | `policy.revalidate` | success | Policy approved the concrete replacement key | - |
 | `guardian.rotate` | running | Guardian rotates the executor on the vault | - |
-| `guardian.rotate` | success | Executor rotated: 0x4C6BCFeAeb766780fD106C11a308Fef67973ddf4 replaced by 0x79254e9e3216AC831043151D846932Ce7CE490Ba | [success](https://hashscan.io/testnet/transaction/0xa320f681b30615eac288dba252558284479b1ca44acbdf9dd1d689bdc44dc2b1) |
+| `guardian.rotate` | success | Executor rotated: 0xFbbcF8F73782BFF4Edd4d724a7459f5f8179B4e3 replaced by 0xEAa97606b81c6C503191Fea2737e1FBF5a880f75 | [success](https://hashscan.io/testnet/transaction/0xffed3a7e10d725956cfa4b753816775f14763456d6279a34a2c100ebb3874640) |
 | `exercise.retired_key` | running | Retired key attempts a vault call (must revert) | - |
-| `exercise.retired_key` | success | Vault rejected the retired key | [reverted](https://hashscan.io/testnet/transaction/0x250da49a9d510d29b45b71e419bdc528b722eb17c6b1c45692daaae6b6cc5f17) |
+| `exercise.retired_key` | success | Vault rejected the retired key | [reverted](https://hashscan.io/testnet/transaction/0xe7ca9dddaa2a29b9dba8b9f0a9e94b7067dbfcb663ccf7184d9f0b5239d1faaa) |
 | `exercise.permitted_payment` | running | New executor performs a permitted payment (0.1 HBAR) | - |
-| `exercise.permitted_payment` | success | Permitted payment succeeded under the new key | [success](https://hashscan.io/testnet/transaction/0x63f2404097c6ad9a2eaaad72139b3a6f0a4b6d8c9ad892df527d33cfa239dac8) |
+| `exercise.permitted_payment` | success | Permitted payment succeeded under the new key | [success](https://hashscan.io/testnet/transaction/0xe122423728056b9d7298a421a5bda8cfa4ed0d49f802e42735d94396ec5a5062) |
 | `defi.read-market` | success | Read vault, 1 pool(s) and the HBAR/USD oracle | - |
-| `defi.decide` | success | LLM proposed swap_hbar_to_token (confidence 0.82) | - |
-| `defi.guard` | success | Guard approved the swap | - |
-| `defi.execute` | success | Swap executed through the vault (swap_hbar_to_token) | [success](https://hashscan.io/testnet/transaction/0xb304ec9acedf2c9e99d41bb36e73bedac4df48e189d8c245f3ad4caa6300eeee) |
+| `defi.decide` | success | LLM proposed hold (confidence 0.9) | - |
+| `defi.guard` | success | Guard approved holding | - |
+| `defi.execute` | info | No execution (hold, guard rejection or dry run) | - |
 | `defi.treasury` | success | Treasury cycle completed after recovery | - |
 | `ens.update` | running | Updating ENS records on atlas.continuum-security.eth | - |
-| `ens.update` | success | ENS execution record now names the new executor | [success](https://sepolia.etherscan.io/tx/0xf135753bcbb7c955dd957d203e1af955338639f159e58c0ce990999051ccebb0) |
-| `pq.statement` | success | PQ credential statement issued for the new executor; hashes on HCS (seq 11) | [success](https://hashscan.io/testnet/transaction/0.0.11743330@1796467330.621023825) |
+| `ens.update` | success | ENS execution record now names the new executor | [success](https://sepolia.etherscan.io/tx/0xdbb6eaa56f0990f4a0b18ddf43019ca96cce8bee7849481cdbfe4a592317f884) |
+| `pq.statement` | success | PQ credential statement issued for the new executor; hashes on HCS (seq 22) | [success](https://hashscan.io/testnet/transaction/0.0.11743330@1796472694.544752206) |
 | `verify` | running | Independent verifier re-checks the chain | - |
 | `verify` | success | Verification passed | - |
 | `attest` | running | Issuing recovery attestation | - |
-| `attest` | success | Attestation att_2628dfd5068f4fb8 issued | [success](https://hashscan.io/testnet/topic/0.0.11743343) |
-| `ens.attestation` | success | ENS now points at the recovery attestation | [success](https://sepolia.etherscan.io/tx/0x22a8b22a22364bedc61100566abe9bd791f8e91a2f2211a0be9b413e6a66f7fc) |
+| `attest` | success | Attestation att_bd1876b4703b4aa1 issued | [success](https://hashscan.io/testnet/topic/0.0.11743343) |
+| `ens.attestation` | success | ENS now points at the recovery attestation | [success](https://sepolia.etherscan.io/tx/0xc4915bba324dba833fdb090ff5ff28c71b2a5bd59fd6623084ffddcca2306634) |
 | `assess.start` | running | Assessing atlas.continuum-security.eth | - |
-| `assess.done` | success | Assessment complete: score 88/100 (at_risk) | - |
-| `assess.after` | info | Posture after recovery: score 88/100 (at_risk) | - |
+| `assess.done` | success | Assessment complete: score 100/100 (protected) | - |
+| `assess.after` | info | Posture after recovery: score 100/100 (protected) | - |
 
 Executor rotation and revocation events (mirror node contract logs, Hedera testnet):
 
@@ -105,10 +106,58 @@ Executor rotation and revocation events (mirror node contract logs, Hedera testn
 | `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | ExecutorRotated (new: 0x617bb52d9697032fbc95ad449f3965d799f70038) | `0xc6fc8e13c08d040c910eff1d63c17367926b06aa` | [tx](https://hashscan.io/testnet/transaction/0x8230377492de47d1b8edf365c26ac073d8054504a5a6d0d45b54f5c5a70be7d4) |
 | `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | ExecutorRotated (new: 0x4c6bcfeaeb766780fd106c11a308fef67973ddf4) | `0x617bb52d9697032fbc95ad449f3965d799f70038` | [tx](https://hashscan.io/testnet/transaction/0x2e88934c3598341855f0307e90896df35bfe1443d3a6d387770d6780e7b7e859) |
 | `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | ExecutorRotated (new: 0x79254e9e3216ac831043151d846932ce7ce490ba) | `0x4c6bcfeaeb766780fd106c11a308fef67973ddf4` | [tx](https://hashscan.io/testnet/transaction/0xa320f681b30615eac288dba252558284479b1ca44acbdf9dd1d689bdc44dc2b1) |
+| `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | ExecutorRotated (new: 0xb7e86a4865504997089f2ee9fa6e0299a2874791) | `0x79254e9e3216ac831043151d846932ce7ce490ba` | [tx](https://hashscan.io/testnet/transaction/0x8d124003798489c2f413e5a4039812c8be18a13788cca007f22ffe4eb939c67d) |
+| `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | ExecutorRotated (new: 0xde0f177333bb1e6cd1971fd583f4c89e58e7a758) | `0xb7e86a4865504997089f2ee9fa6e0299a2874791` | [tx](https://hashscan.io/testnet/transaction/0x8a4c4293a06f735d22bee9c60708d80c290d29180868ac78b91d0f09e54eb9b4) |
+| `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | ExecutorRotated (new: 0xfbbcf8f73782bff4edd4d724a7459f5f8179b4e3) | `0xde0f177333bb1e6cd1971fd583f4c89e58e7a758` | [tx](https://hashscan.io/testnet/transaction/0x687c80357aeb789e09a339acf1ff9f23d68e9ea249e661bda6e883becb635890) |
+| `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | ExecutorRotated (new: 0xeaa97606b81c6c503191fea2737e1fbf5a880f75) | `0xfbbcf8f73782bff4edd4d724a7459f5f8179b4e3` | [tx](https://hashscan.io/testnet/transaction/0xffed3a7e10d725956cfa4b753816775f14763456d6279a34a2c100ebb3874640) |
 | `0x077128e0f8ac3c09e3a54352f9c86ab0446870c8` | ExecutorRotated (new: 0xb09a02245c6dac81513e0f6d8ba63aed9fefe78f) | `0xc6fc8e13c08d040c910eff1d63c17367926b06aa` | [tx](https://hashscan.io/testnet/transaction/0x76cbd449252e4736ed7ecd9296662142de4fe698e2c45b5f84db3e685a35f74e) |
 | `0x077128e0f8ac3c09e3a54352f9c86ab0446870c8` | ExecutorRotated (new: 0x9baa908b2168e3d33eb46a68a04084fe15a74d83) | `0xb09a02245c6dac81513e0f6d8ba63aed9fefe78f` | [tx](https://hashscan.io/testnet/transaction/0x5357fe63ed455dc40ad2436b4690451fb39518b76ccd08bae51782d12bc88679) |
 
 ## Attestations (HCS, Hedera testnet)
+
+### `att_bd1876b4703b4aa1` (agent `atlas`, result **passed**, issued 2026-12-05T12:11:44.989Z)
+
+| Evidence | Link |
+|---|---|
+| HCS message | [topic 0.0.11743343 seq 23](https://hashscan.io/testnet/topic/0.0.11743343) |
+| Revocation tx | [success](https://hashscan.io/testnet/transaction/0xffed3a7e10d725956cfa4b753816775f14763456d6279a34a2c100ebb3874640) |
+| Replacement tx | [success](https://hashscan.io/testnet/transaction/0xffed3a7e10d725956cfa4b753816775f14763456d6279a34a2c100ebb3874640) |
+| Verification tx (permitted action by replacement) | [success](https://hashscan.io/testnet/transaction/0xe122423728056b9d7298a421a5bda8cfa4ed0d49f802e42735d94396ec5a5062) |
+| Rejected old-authority tx | [reverted](https://hashscan.io/testnet/transaction/0xe7ca9dddaa2a29b9dba8b9f0a9e94b7067dbfcb663ccf7184d9f0b5239d1faaa) |
+| ENS update tx (Sepolia) | [success](https://sepolia.etherscan.io/tx/0xdbb6eaa56f0990f4a0b18ddf43019ca96cce8bee7849481cdbfe4a592317f884) |
+
+### `att_a5af7906c2424f61` (agent `atlas`, result **passed**, issued 2026-12-05T11:35:32.200Z)
+
+| Evidence | Link |
+|---|---|
+| HCS message | [topic 0.0.11743343 seq 21](https://hashscan.io/testnet/topic/0.0.11743343) |
+| Revocation tx | [success](https://hashscan.io/testnet/transaction/0x687c80357aeb789e09a339acf1ff9f23d68e9ea249e661bda6e883becb635890) |
+| Replacement tx | [success](https://hashscan.io/testnet/transaction/0x687c80357aeb789e09a339acf1ff9f23d68e9ea249e661bda6e883becb635890) |
+| Verification tx (permitted action by replacement) | [success](https://hashscan.io/testnet/transaction/0xe80b49f31da4704a6973161f6f5582e450ed72dbca60796557d26a4aa0279cb0) |
+| Rejected old-authority tx | [reverted](https://hashscan.io/testnet/transaction/0xbd5bbb787bcd62b63976cafb096b5c8f96a3f477c4843261499a8bb44af615f2) |
+| ENS update tx (Sepolia) | [success](https://sepolia.etherscan.io/tx/0x20d411caee42296c93d987915c002828cf12763dd6f75f89151186ab494e7d55) |
+
+### `att_3699cbc5511c4c6c` (agent `atlas`, result **passed**, issued 2026-12-05T11:26:19.421Z)
+
+| Evidence | Link |
+|---|---|
+| HCS message | [topic 0.0.11743343 seq 18](https://hashscan.io/testnet/topic/0.0.11743343) |
+| Revocation tx | [success](https://hashscan.io/testnet/transaction/0x8a4c4293a06f735d22bee9c60708d80c290d29180868ac78b91d0f09e54eb9b4) |
+| Replacement tx | [success](https://hashscan.io/testnet/transaction/0x8a4c4293a06f735d22bee9c60708d80c290d29180868ac78b91d0f09e54eb9b4) |
+| Verification tx (permitted action by replacement) | [success](https://hashscan.io/testnet/transaction/0xd35cd440d2a43a884af27591cb9ca098d7af7d38c398337371b22b8c053e7ba4) |
+| Rejected old-authority tx | [reverted](https://hashscan.io/testnet/transaction/0x80c140be78ea278a07501cce1cbb4c2df43080f1ee44bb4146876e55db2304bc) |
+| ENS update tx (Sepolia) | [success](https://sepolia.etherscan.io/tx/0xb5d15f140a57aecd43745ca8edaf274233cceaa06c031c3afc3d7f92730084f5) |
+
+### `att_d3d91abe83224e22` (agent `atlas`, result **passed**, issued 2026-12-05T10:59:55.751Z)
+
+| Evidence | Link |
+|---|---|
+| HCS message | [topic 0.0.11743343 seq 15](https://hashscan.io/testnet/topic/0.0.11743343) |
+| Revocation tx | [success](https://hashscan.io/testnet/transaction/0x8d124003798489c2f413e5a4039812c8be18a13788cca007f22ffe4eb939c67d) |
+| Replacement tx | [success](https://hashscan.io/testnet/transaction/0x8d124003798489c2f413e5a4039812c8be18a13788cca007f22ffe4eb939c67d) |
+| Verification tx (permitted action by replacement) | [success](https://hashscan.io/testnet/transaction/0x0761f6e86493f97f8e2a36905f63bca5811ae214094c8f6796764f7849c583b0) |
+| Rejected old-authority tx | [reverted](https://hashscan.io/testnet/transaction/0xd6854427acb553292dd810bae627a079f4132f1425b0dc287255c169d334e0ec) |
+| ENS update tx (Sepolia) | [success](https://sepolia.etherscan.io/tx/0x2f4dc2e4a6da3553f5ee72bc06a3ba1ebf9c5c3fb5836f5f2cc4e6a22d8e1daa) |
 
 ### `att_2628dfd5068f4fb8` (agent `atlas`, result **passed**, issued 2026-12-05T10:42:20.252Z)
 
@@ -134,10 +183,23 @@ Executor rotation and revocation events (mirror node contract logs, Hedera testn
 
 ## Revenue and costs
 
-As of 2026-12-05T10:53:16.963Z. Revenue: external **0 HBAR**, demo **17 HBAR**. Expenses: paid inputs **0.02 HBAR**, network fees **0.78922148 HBAR**.
+As of 2026-12-05T13:04:48.783Z. Revenue: external **0 HBAR**, demo **38 HBAR**. Expenses: paid inputs **0.65 HBAR**, network fees **2.61011661 HBAR**.
 
 | Direction | Service | Amount | Counterparty | Settlement | Transaction |
 |---|---|---|---|---|---|
+| expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179647...](https://hashscan.io/testnet/transaction/0.0.7162784@1796472717.553343024) |
+| expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179647...](https://hashscan.io/testnet/transaction/0.0.7162784@1796472630.078446602) |
+| revenue | recovery_exercise | 5 HBAR | demo (builder account (env)) | settled | [0.0.7162784@179647...](https://hashscan.io/testnet/transaction/0.0.7162784@1796472623.291395784) |
+| expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179647...](https://hashscan.io/testnet/transaction/0.0.7162784@1796470547.820852349) |
+| expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179647...](https://hashscan.io/testnet/transaction/0.0.7162784@1796470455.290117965) |
+| revenue | recovery_exercise | 5 HBAR | demo (builder account (env)) | settled | [0.0.7162784@179647...](https://hashscan.io/testnet/transaction/0.0.7162784@1796470450.992497117) |
+| expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796469998.615453369) |
+| expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796469909.757114218) |
+| revenue | recovery_exercise | 5 HBAR | demo (builder account (env)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796469901.099272042) |
+| revenue | security_assessment | 1 HBAR | demo (builder account (env)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796468977.916043497) |
+| expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796468398.992700666) |
+| expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796468335.810670425) |
+| revenue | recovery_exercise | 5 HBAR | demo (builder account (env)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796468324.657027476) |
 | revenue | security_assessment | 1 HBAR | demo (builder account (env)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796467778.345007370) |
 | expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796467344.134076520) |
 | expense | external_input | 0.01 HBAR | external (external: first funded by 0.0.11715199, no builder link (creation sponsored by payer of 0.0.11715199-1796318464-867231311)) | settled | [0.0.7162784@179646...](https://hashscan.io/testnet/transaction/0.0.7162784@1796467269.764705673) |
@@ -154,6 +216,9 @@ As of 2026-12-05T10:53:16.963Z. Revenue: external **0 HBAR**, demo **17 HBAR**. 
 | `0x8eea840badea6049e5161079515c22669c5356a9` | `SWAP_TOKENS_FOR_HBAR` | USDC (`0x0000000000000000000000000000000000068cda`) | 3000 (token base units) | 0.94680301 HBAR | [tx](https://hashscan.io/testnet/transaction/0xaa03d98abab8c763969a7c3a139f866cbef685576772cf3a8d5e9fd9c0b39d10) |
 | `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6291 (token base units) | [tx](https://hashscan.io/testnet/transaction/0x9e1674f634184b656e8685fc00862bd2fc556f742e56aff8fae166ac94c04f82) |
 | `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6260 (token base units) | [tx](https://hashscan.io/testnet/transaction/0xb304ec9acedf2c9e99d41bb36e73bedac4df48e189d8c245f3ad4caa6300eeee) |
+| `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6230 (token base units) | [tx](https://hashscan.io/testnet/transaction/0xd13a4186cac47d7c5cd73ab2416cd19d365450f2d12a797d632818f218e4ac3d) |
+| `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6200 (token base units) | [tx](https://hashscan.io/testnet/transaction/0xb56254f819ed999ec75f06839fd8d33beb5a66334f3eb57b1c00b3f2483370df) |
+| `0xaa371836a5af0f049e32be72ddeb81a865610b4a` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 1 HBAR | 3089 (token base units) | [tx](https://hashscan.io/testnet/transaction/0xcea1c9cf6126edbcf844ecc2b191be0bbffb4149970868494fb1d5b1f610aacf) |
 | `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6354 (token base units) | [tx](https://hashscan.io/testnet/transaction/0x85ca3bc79c3ce501ea6d344baa7d46deaee411f6f17a1a029ddb06196be77c9f) |
 | `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439` | `SWAP_TOKENS_FOR_HBAR` | USDC (`0x0000000000000000000000000000000000068cda`) | 3000 (token base units) | 0.93981792 HBAR | [tx](https://hashscan.io/testnet/transaction/0xec819c7f0a850f0dc33867bc9ba380f47ed4fe71d37c8fec30f5b72ecf222882) |
 | `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439` | `SWAP_HBAR_FOR_TOKENS` | USDC (`0x0000000000000000000000000000000000068cda`) | 2 HBAR | 6337 (token base units) | [tx](https://hashscan.io/testnet/transaction/0x0f3aeed7713496559aface39ec39a8584359919d6c6855368f1895cf8386e517) |
