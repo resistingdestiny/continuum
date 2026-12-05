@@ -53,6 +53,25 @@ export default function EconomicsPage() {
               />
             </div>
             <p className="text-xs text-ink-3">As of {formatTime(ledger.data.asOf)}.</p>
+            {ledger.data.expenses.source === "chain" ? (
+              <p className="text-sm text-ink-2">
+                Costs are read from the chain: every HBAR that left Continuum&apos;s business account and its guardian
+                key since they were created
+                {ledger.data.expenses.paidInputCount !== undefined
+                  ? `, including ${ledger.data.expenses.paidInputCount} paid inputs`
+                  : ""}
+                {ledger.data.expenses.otherOutflows && ledger.data.expenses.otherOutflows !== "0"
+                  ? ` and ${formatBaseUnits(ledger.data.expenses.otherOutflows, ledger.data.assetDecimals, ledger.data.asset)} of other outflows`
+                  : ""}
+                . Many of those input purchases were made by our own test runs, not by customers&apos; requests; they
+                still count as costs. The table below lists the payments Continuum recorded itself.
+              </p>
+            ) : ledger.data.expenses.source === "recorded" ? (
+              <p className="text-sm text-ink-2">
+                The mirror node could not be read, so costs shown are Continuum&apos;s recorded entries only.
+              </p>
+            ) : null}
+            {ledger.data.note && <p className="text-xs text-ink-3">Note: {ledger.data.note}</p>}
 
             <Panel title="Ledger entries" subtitle="external counterparties are marked; everything links to HashScan">
               {ledger.data.entries.length === 0 ? (

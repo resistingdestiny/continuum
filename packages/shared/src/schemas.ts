@@ -291,10 +291,20 @@ export type PaymentRecord = z.infer<typeof PaymentRecord>;
 export const LedgerSummary = z.object({
   asOf: IsoTime,
   revenue: z.object({ external: BaseUnits, demo: BaseUnits }),
-  expenses: z.object({ paidInputs: BaseUnits, networkFees: BaseUnits }),
+  expenses: z.object({
+    paidInputs: BaseUnits,
+    networkFees: BaseUnits,
+    /** "chain": read from the accounts' mirror history; "recorded": local entries only (mirror unreachable). */
+    source: z.enum(["chain", "recorded"]).optional(),
+    window: z.string().optional(),
+    paidInputCount: z.number().int().optional(),
+    otherOutflows: BaseUnits.optional(),
+    otherOutflowCount: z.number().int().optional(),
+  }),
   asset: z.string(),
   assetDecimals: z.number().int(),
   entries: z.array(PaymentRecord),
+  note: z.string().optional(),
 });
 export type LedgerSummary = z.infer<typeof LedgerSummary>;
 
