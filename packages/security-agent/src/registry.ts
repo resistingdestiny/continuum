@@ -63,8 +63,9 @@ export function upsertAgent(agent: RegisteredAgent): RegisteredAgent {
  * Register (or refresh) the Atlas demo agent from env. Returns null when the
  * env is not filled in yet (ATLAS_ENS_NAME / ATLAS_VAULT_ADDRESS), so callers
  * can boot before the contracts workstream has deployed.
- * The executor and credential version are read from the vault itself; env
- * ATLAS_EXECUTOR_ADDRESS is only a fallback while the contracts client is stubbed.
+ * The executor and credential version are read from the vault itself. If that
+ * read fails, the agent is registered not exercise-eligible so a stale env
+ * executor can never be the target of a recovery exercise.
  */
 export async function registerAtlasFromEnv(): Promise<RegisteredAgent | null> {
   const vault = env.opt("ATLAS_VAULT_ADDRESS") as EvmAddress | undefined;
@@ -74,12 +75,15 @@ export async function registerAtlasFromEnv(): Promise<RegisteredAgent | null> {
 
   let executionAccount = env.opt("ATLAS_EXECUTOR_ADDRESS") as EvmAddress | undefined;
   let credentialVersion = 0;
+  let vaultReadable = false;
   try {
     const state = await readVaultState(vault);
     executionAccount = state.executor;
     credentialVersion = state.credentialVersion;
+    vaultReadable = true;
   } catch {
-    // contracts package not integrated yet; fall back to env
+    // Vault unreadable: keep any env executor only so the row exists, and
+    // refuse exercises until a later refresh can read the chain.
   }
   if (!executionAccount) throw new Error("ATLAS_EXECUTOR_ADDRESS missing and vault state unavailable");
 
@@ -91,7 +95,7 @@ export async function registerAtlasFromEnv(): Promise<RegisteredAgent | null> {
     identityController: env.req("ATLAS_ENS_CONTROLLER_ADDRESS") as EvmAddress,
     network: "hedera-testnet",
     credentialVersion,
-    exerciseEligible: true,
+    exerciseEligible: vaultReadable,
     policy: DEFAULT_POLICY,
   };
   return upsertAgent(agent);

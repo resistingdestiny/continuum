@@ -46,6 +46,16 @@ export interface MirrorTransaction {
   transfers?: { account: string; amount: number }[];
 }
 
+const ACCOUNT_ID = /^0\.0\.\d+$/;
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+/** Hedera account id (0.0.N) or 20-byte EVM address. Rejects anything else before it hits a URL. */
+export function assertMirrorId(id: string, label: string): string {
+  const trimmed = id.trim();
+  if (ACCOUNT_ID.test(trimmed) || EVM_ADDRESS.test(trimmed)) return trimmed;
+  throw new Error(`${label} is not a Hedera account id (0.0.N) or an EVM address: ${JSON.stringify(id).slice(0, 80)}`);
+}
+
 async function mirrorGet<T>(path: string): Promise<T> {
   const url = `${env.mirrorNodeUrl()}${path}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
@@ -55,34 +65,38 @@ async function mirrorGet<T>(path: string): Promise<T> {
 
 /** Latest contract call results, newest first. Accepts an EVM address or 0.0.x id. */
 export async function getContractResults(contract: string, limit = 25): Promise<ContractResult[]> {
+  const id = assertMirrorId(contract, "contract");
   const data = await mirrorGet<{ results?: ContractResult[] }>(
-    `/api/v1/contracts/${contract}/results?order=desc&limit=${limit}`,
+    `/api/v1/contracts/${id}/results?order=desc&limit=${limit}`,
   );
   return data.results ?? [];
 }
 
 export async function getAccount(idOrEvm: string): Promise<AccountInfo> {
-  return mirrorGet<AccountInfo>(`/api/v1/accounts/${idOrEvm}`);
+  return mirrorGet<AccountInfo>(`/api/v1/accounts/${assertMirrorId(idOrEvm, "account")}`);
 }
 
 export async function getCryptoAllowances(accountId: string): Promise<CryptoAllowance[]> {
+  const id = assertMirrorId(accountId, "account");
   const data = await mirrorGet<{ allowances?: CryptoAllowance[] }>(
-    `/api/v1/accounts/${accountId}/allowances/crypto?limit=100`,
+    `/api/v1/accounts/${id}/allowances/crypto?limit=100`,
   );
   return (data.allowances ?? []).filter((a) => a.amount > 0);
 }
 
 export async function getTokenAllowances(accountId: string): Promise<TokenAllowance[]> {
+  const id = assertMirrorId(accountId, "account");
   const data = await mirrorGet<{ allowances?: TokenAllowance[] }>(
-    `/api/v1/accounts/${accountId}/allowances/tokens?limit=100`,
+    `/api/v1/accounts/${id}/allowances/tokens?limit=100`,
   );
   return (data.allowances ?? []).filter((a) => a.amount > 0);
 }
 
 /** Latest transactions touching an account, newest first. */
 export async function getAccountTransactions(accountId: string, limit = 25): Promise<MirrorTransaction[]> {
+  const id = assertMirrorId(accountId, "account");
   const data = await mirrorGet<{ transactions?: MirrorTransaction[] }>(
-    `/api/v1/transactions?account.id=${accountId}&order=desc&limit=${limit}`,
+    `/api/v1/transactions?account.id=${id}&order=desc&limit=${limit}`,
   );
   return data.transactions ?? [];
 }

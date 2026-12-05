@@ -84,14 +84,26 @@ const REQUIRED_PERMISSIONS: Record<RecommendedAction, Permission[]> = {
 };
 
 export function deterministicFallback(incident: SecurityIncident): LlmProposalT {
-  if (incident.incidentType === "credential_compromise") {
+  // Only a corroborated or harness-issued credential compromise is rotation-eligible.
+  // A bare leak report is recorded as operator_report and must not rotate a healthy key.
+  if (incident.incidentType === "credential_compromise" && incident.severity === "critical") {
     return {
       classification: "credential_compromise",
       severity: incident.severity,
       recommendedAction: "rotate_credentials",
       rationale:
-        "A credential was reported leaked. The only safe response is to rotate the compromised executor for a fresh key, which the vault supports atomically.",
+        "A credential compromise is corroborated (exercise harness or an on-chain signal). The safe response is to rotate the executor for a fresh key.",
       confidence: 0.9,
+    };
+  }
+  if (incident.incidentType === "credential_compromise") {
+    return {
+      classification: "credential_compromise",
+      severity: incident.severity,
+      recommendedAction: "require_approval",
+      rationale:
+        "A leak was reported without corroboration from the exercise harness or an on-chain signal. A human should confirm before any key is rotated.",
+      confidence: 0.55,
     };
   }
   const strong = incident.severity === "critical" || incident.severity === "high";
@@ -135,10 +147,19 @@ export const proposeWithLlm: ProposeFn = async (incident, posture) => {
       { signal: AbortSignal.timeout(20_000) },
     );
     const text = res.choices[0]?.message?.content ?? "";
-    const proposal = LlmProposal.parse(JSON.parse(text));
-    return { proposal, model, inputHash };
+    const parsed = parseLlmProposal(text, incident);
+    return { proposal: parsed.proposal, model: parsed.model === "llm" ? model : parsed.model, inputHash };
   } catch {
     return { proposal: deterministicFallback(incident), model: "deterministic-fallback", inputHash };
+  }
+}
+
+/** Parse a model reply. Invalid JSON or a schema miss uses the deterministic fallback. */
+export function parseLlmProposal(text: string, incident: SecurityIncident): { proposal: LlmProposalT; model: string } {
+  try {
+    return { proposal: LlmProposal.parse(JSON.parse(text)), model: "llm" };
+  } catch {
+    return { proposal: deterministicFallback(incident), model: "deterministic-fallback" };
   }
 };
 

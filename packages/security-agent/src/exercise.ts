@@ -26,6 +26,7 @@ import { decide, buildDefaultPolicyContext, type ProposeFn } from "./decide.ts";
 import { validateAction, type PolicyContext } from "./policy.ts";
 import { signalToIncident, withEvidence } from "./monitor.ts";
 import { assessAgent } from "./assess.ts";
+import { acquireExerciseLock, releaseExerciseLock } from "./lock.ts";
 import { requireAgent, syncAgentFromVault, upsertAgent } from "./registry.ts";
 import { maybeIssuePqStatement, maybeRunTreasuryCycle } from "./post-rotation.ts";
 
@@ -49,6 +50,19 @@ export async function runRecoveryExercise(
   emit: EmitFn,
   hooks: ExerciseHooks = {},
 ): Promise<{ incidentId: string; decisionId: string; attestationId?: string }> {
+  acquireExerciseLock(agentId);
+  try {
+    return await runRecoveryExerciseLocked(agentId, emit, hooks);
+  } finally {
+    releaseExerciseLock(agentId);
+  }
+}
+
+async function runRecoveryExerciseLocked(
+  agentId: string,
+  emit: EmitFn,
+  hooks: ExerciseHooks,
+): Promise<{ incidentId: string; decisionId: string; attestationId?: string }> {
   const agent = requireAgent(agentId);
   if (!agent.exerciseEligible) throw new Error(`Agent ${agentId} is not registered as exercise-eligible`);
 
@@ -69,9 +83,16 @@ export async function runRecoveryExercise(
     txRef: attackerTx,
   });
 
-  // 3. Monitor: leak report + failed transaction become an incident.
-  let incident = signalToIncident(
-    { kind: "leak_report", agentId, leakedCredential: previousExecutor, reporter: "exercise-harness", detail: `Controlled exercise: executor ${previousExecutor} marked as leaked.` },
+  // 3. Monitor: harness leak report, corroborated by the reverted withdrawal.
+  let incident = await signalToIncident(
+    {
+      kind: "leak_report",
+      agentId,
+      leakedCredential: previousExecutor,
+      reporter: "exercise-harness",
+      detail: `Controlled exercise: executor ${previousExecutor} marked as leaked.`,
+      corroboratingTx: attackerTx,
+    },
     { exercise: true },
   );
   incident = withEvidence(incident, [
@@ -91,7 +112,20 @@ export async function runRecoveryExercise(
   const decision = await decide(incident, posture, { emit, propose: hooks.propose, buildPolicyContext: hooks.buildPolicyContext });
   incident = setIncidentStatus(incident, "decided");
 
-  // 5. Anything other than an approved rotation is a valid terminal outcome.
+  // 5. An approved restrict_execution freezes the vault. Anything else that is
+  // not an approved rotation is a valid terminal outcome with no signer use.
+  if (decision.recommendedAction === "restrict_execution") {
+    if (!decision.policyValidationResult.allowed) {
+      emit({
+        step: "exercise.stop",
+        title: `Policy rejected freeze: ${decision.policyValidationResult.rejectedReason ?? "unknown"}.`,
+        status: "warning",
+      });
+      setIncidentStatus(incident, "escalated");
+      return { incidentId: incident.incidentId, decisionId: decision.decisionId };
+    }
+    return executeRestrict(agent, incident, decision.decisionId, emit);
+  }
   if (decision.recommendedAction !== "rotate_credentials" || !decision.policyValidationResult.allowed) {
     const reason =
       decision.recommendedAction !== "rotate_credentials"
@@ -294,6 +328,34 @@ export async function runRecoveryExercise(
   } catch (e) {
     setIncidentStatus(incident, "failed");
     emit({ step: "exercise.error", title: `Recovery exercise failed: ${(e as Error).message}`, status: "error" });
+    throw e;
+  }
+}
+
+/** Policy-gated freeze. The decision records vault.freeze; this is the call that uses it. */
+async function executeRestrict(
+  agent: ReturnType<typeof requireAgent>,
+  incident: SecurityIncident,
+  decisionId: string,
+  emit: EmitFn,
+): Promise<{ incidentId: string; decisionId: string }> {
+  incident = setIncidentStatus(incident, "responding");
+  emit({ step: "guardian.freeze", title: "Guardian freezes the vault to restrict execution", status: "running" });
+  try {
+    const guardian = await getGuardianVault();
+    const freezeTx = await guardian.freeze(agent.treasuryAddress, `Continuum restrict_execution ${incident.incidentId}`);
+    if (freezeTx.status !== "success") throw new Error(`freeze transaction status ${freezeTx.status}`);
+    emit({
+      step: "guardian.freeze",
+      title: "Vault frozen; executor payments are blocked until the recovery authority unfreezes it",
+      status: "success",
+      txRef: freezeTx,
+    });
+    setIncidentStatus(incident, "resolved");
+    return { incidentId: incident.incidentId, decisionId };
+  } catch (e) {
+    setIncidentStatus(incident, "failed");
+    emit({ step: "guardian.freeze", title: `Freeze failed: ${(e as Error).message}`, status: "error" });
     throw e;
   }
 }

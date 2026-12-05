@@ -115,6 +115,29 @@ test("replacement checks defer when the replacement is not yet provisioned", asy
   assert.equal(r.allowed, true, r.rejectedReason);
   const deferred = r.checks.find((c) => c.name === "replacement_checks_deferred");
   assert.ok(deferred, "deferral check recorded");
+  assert.ok(r.checks.some((c) => c.name === "rotation_rate_limit" && c.passed), "rate limit still runs");
+});
+
+test("deferred rotation still hits the daily rate limit", async () => {
+  const r = await validateAction("rotate_credentials", ctx({ replacementAddress: undefined, rotationsToday: 3 }));
+  assert.equal(r.allowed, false);
+  assert.match(r.rejectedReason ?? "", /rotation_rate_limit/);
+});
+
+test("rejected when the network is not hedera-testnet", async () => {
+  const r = await validateAction("rotate_credentials", ctx({ vaultState: { ...vaultState, network: "sepolia" as "hedera-testnet" } }));
+  assert.equal(r.allowed, false);
+  assert.match(r.rejectedReason ?? "", /network_is_hedera_testnet/);
+});
+
+test("address compares are case-insensitive", async () => {
+  const mixed = EXECUTOR.toUpperCase().replace("0X", "0x") as EvmAddress;
+  const r = await validateAction("rotate_credentials", ctx({ replacementAddress: mixed }));
+  assert.equal(r.allowed, false);
+  assert.match(r.rejectedReason ?? "", /replacement_not_current_executor/);
+  const guardianMixed = GUARDIAN.slice(0, 2) + GUARDIAN.slice(2).toUpperCase();
+  const ok = await validateAction("restrict_execution", ctx({ ourGuardian: guardianMixed as EvmAddress }));
+  assert.equal(ok.allowed, true, ok.rejectedReason);
 });
 
 test("monitor and require_approval are always allowed", async () => {

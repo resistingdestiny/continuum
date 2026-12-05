@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 process.env.CONTINUUM_DB = `/tmp/continuum-decide-test-${process.pid}.db`;
 
 import { store, type EvmAddress, type SecurityIncident, type SecurityPosture } from "@continuum/shared";
-import { buildEvidenceBundle, decide, deterministicFallback } from "../src/decide.ts";
+import { buildEvidenceBundle, decide, deterministicFallback, parseLlmProposal } from "../src/decide.ts";
 import { sha256Hex, canonicalJson } from "@continuum/shared";
 
 const EXECUTOR = "0x2222222222222222222222222222222222222222" as EvmAddress;
@@ -31,10 +31,15 @@ const posture: SecurityPosture = {
   summary: "test posture",
 };
 
-test("fallback rotates on credential compromise", () => {
+test("fallback rotates on a critical credential compromise", () => {
   const p = deterministicFallback(incident);
   assert.equal(p.recommendedAction, "rotate_credentials");
   assert.equal(p.classification, "credential_compromise");
+});
+
+test("fallback does not rotate an uncorroborated leak report", () => {
+  const p = deterministicFallback({ ...incident, severity: "medium" });
+  assert.equal(p.recommendedAction, "require_approval");
 });
 
 test("fallback restricts on a strong unauthorized attempt, monitors weak ones", () => {
@@ -78,6 +83,20 @@ test("decide records the decision and honours an injected proposal", async () =>
   assert.deepEqual(d.requiredPermissions, []);
   const stored = store.get("decision", d.decisionId);
   assert.ok(stored, "decision doc persisted");
+});
+
+test("LLM parse failure falls back to the deterministic rule", () => {
+  const bad = parseLlmProposal("not json at all", incident);
+  assert.equal(bad.model, "deterministic-fallback");
+  assert.equal(bad.proposal.recommendedAction, "rotate_credentials");
+  const wrongShape = parseLlmProposal(JSON.stringify({ recommendedAction: "steal" }), incident);
+  assert.equal(wrongShape.model, "deterministic-fallback");
+  const ok = parseLlmProposal(
+    JSON.stringify({ classification: "probe", severity: "low", recommendedAction: "monitor", rationale: "watch", confidence: 0.4 }),
+    incident,
+  );
+  assert.equal(ok.model, "llm");
+  assert.equal(ok.proposal.recommendedAction, "monitor");
 });
 
 test("decide fails closed for an unregistered agent", async () => {

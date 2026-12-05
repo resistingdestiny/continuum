@@ -279,6 +279,96 @@ test("non-rotation decision stops the exercise cleanly", async () => {
   assert.ok(!events.some((e) => e.step === "guardian.rotate"));
 });
 
+test("an agent that is not exercise-eligible is refused", async () => {
+  upsertAgent({ ...agent, exerciseEligible: false });
+  setupDeps(fakeAtlas());
+  const { emit } = collect();
+  await assert.rejects(
+    runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx }),
+    /not registered as exercise-eligible/,
+  );
+  upsertAgent(agent);
+});
+
+test("an allowed restrict_execution decision freezes the vault", async () => {
+  upsertAgent(agent);
+  let frozen = 0;
+  const world = setupDeps(fakeAtlas());
+  setDepsForTests({
+    readVaultState: async () => world.vaultState,
+    guardianVault: {
+      readState: async () => world.vaultState,
+      freeze: async (vault, reason) => {
+        frozen += 1;
+        assert.equal(vault, VAULT);
+        assert.match(reason, /restrict_execution/);
+        return tx("0xfreeze", "success");
+      },
+      revokeExecutor: async () => tx("0xrevoke", "success"),
+      rotateExecutor: async () => tx("0xrotate", "success"),
+    },
+    identity: {
+      resolve: async () => ({
+        ensName: agent.ensName,
+        resolvedAt: new Date().toISOString(),
+        records: { "continuum.execution": EXECUTOR, "continuum.credential-version": "1" },
+        identity: { ensName: agent.ensName },
+      }),
+      discoverService: async () => { throw new Error("not needed"); },
+      setExecutionRecords: async () => tx("0xens", "success"),
+      verifyContinuity: async () => ({ verified: true, checks: [], resolved: { ensName: agent.ensName, resolvedAt: new Date().toISOString(), records: {}, identity: { ensName: agent.ensName } } }),
+    },
+    recoveryVerifier: { verify: async () => world.verifyResult },
+    attestationService: {
+      issue: async () => { throw new Error("should not attest"); },
+      verify: async () => ({ attestationId: "a", verifiedAt: new Date().toISOString(), valid: true, checks: [] }),
+    },
+    customerAgent: () => fakeAtlas(),
+  });
+  const { events, emit } = collect();
+  const restrictProposal = async () => ({
+    proposal: {
+      classification: "active_probe",
+      severity: "high" as const,
+      recommendedAction: "restrict_execution" as const,
+      rationale: "freeze",
+      confidence: 0.8,
+    },
+    model: "test-model",
+    inputHash: "0xhash",
+  });
+  const r = await runRecoveryExercise("atlas", emit, { propose: restrictProposal, buildPolicyContext: policyCtx });
+  assert.equal(frozen, 1);
+  assert.equal(r.attestationId, undefined);
+  assert.ok(events.some((e) => e.step === "guardian.freeze" && e.status === "success" && e.txRef?.id === "0xfreeze"));
+  assert.ok(!events.some((e) => e.step === "guardian.rotate"));
+  const incident = store.get<SecurityIncident>("incident", r.incidentId);
+  assert.equal(incident?.status, "resolved");
+});
+
+test("a second concurrent exercise for the same agent is refused", async () => {
+  upsertAgent(agent);
+  let releaseWithdrawal: (() => void) | undefined;
+  const withdrawalStarted = new Promise<void>((resolve) => {
+    setupDeps(
+      fakeAtlas({
+        simulateAttackerWithdrawal: () =>
+          new Promise((resolveTx) => {
+            releaseWithdrawal = () => resolveTx(tx("0xattack", "reverted"));
+            resolve();
+          }),
+      }),
+    );
+  });
+  const first = collect();
+  const running = runRecoveryExercise("atlas", first.emit, { propose: rotateProposal, buildPolicyContext: policyCtx });
+  await withdrawalStarted;
+  const second = collect();
+  await assert.rejects(runRecoveryExercise("atlas", second.emit), /already running/);
+  releaseWithdrawal?.();
+  await running;
+});
+
 test("policy rejection at action time stops before any rotation", async () => {
   upsertAgent(agent);
   setupDeps(fakeAtlas());
