@@ -194,9 +194,10 @@ export interface AccountHistorySource {
 
 /**
  * One walk per account and window, reused for 45 seconds. Concurrent callers
- * share the in-flight promise. A failed read is not stored. A ledger request
- * uses one of these for expenses and incoming credits, so both classify the
- * same pages and a later request inside the window does not walk again.
+ * share the in-flight promise. A failed read is not stored. Callers that need
+ * several views of the same history (the ledger's expenses and incoming
+ * credits) wrap one instance in `pinnedHistory` per request, so both classify
+ * the same pages and a later request inside the window does not walk again.
  */
 export function createAccountHistoryWalk(ttlMs = HISTORY_CACHE_MS): AccountHistorySource {
   const local = new Map<string, { at: number; value: AccountHistory }>();
@@ -247,9 +248,9 @@ export function pinnedHistory(source: AccountHistorySource): AccountHistorySourc
 
 /**
  * Process-wide history cache: one shared walk instance with the same 45 second
- * window and the same failure rule. A ledger request should pass its own
- * `createAccountHistoryWalk` (wrapped in `pinnedHistory`) instead, so one
- * request cannot mix two walks.
+ * window and the same failure rule, for standalone callers. The ledger keeps
+ * its own module-level walk (`sharedHistory` in ledger.ts) and wraps it in
+ * `pinnedHistory` per request, so one request never mixes two walks.
  */
 const processHistory = createAccountHistoryWalk();
 
