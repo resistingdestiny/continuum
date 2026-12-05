@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Job, TimelineEvent } from "@continuum/shared";
-import { captionFor, captionForStatus, STEP_CAPTIONS } from "./captions.ts";
-import { collapseTimeline } from "./timeline.ts";
+import { captionFor, captionForStatus, firstLine, STEP_CAPTIONS } from "./captions.ts";
+import { checkRowKind, collapseTimeline } from "./timeline.ts";
 import {
   delayUntilNext,
   isBudgetUsedUp,
@@ -111,10 +111,14 @@ test("a completed row uses the step sentence, a skipped or failed row uses its o
   const failed = "Permitted payment failed; exercise fails";
   assert.equal(captionForStatus("exercise.permitted_payment", "error", failed), `failed: ${failed}`);
   assert.equal(captionForStatus("exercise.permitted_payment", "running", "New executor performs a permitted payment (0.1 HBAR)"), undefined);
-  assert.equal(captionForStatus("exercise.stop", "warning", "Decision was to restrict execution."), "skipped: Decision was to restrict execution.");
+  assert.equal(
+    captionForStatus("pq.statement", "warning", "PQ credential statement skipped: keystore missing\nRequest Arguments"),
+    "skipped: PQ credential statement skipped: keystore missing",
+  );
+  assert.equal(captionForStatus("exercise.stop", "warning", "Decision was to restrict execution."), "warning: Decision was to restrict execution.");
 });
 
-test("a warning that is part of the exercise keeps its sentence", () => {
+test("only the refused withdrawal and the incident keep the success sentence on a warning", () => {
   assert.equal(
     captionForStatus("exercise.attack", "warning", "Leaked key attempted a non-permitted withdrawal; the vault rejected it"),
     STEP_CAPTIONS["exercise.attack"],
@@ -123,37 +127,89 @@ test("a warning that is part of the exercise keeps its sentence", () => {
     captionForStatus("monitor.incident", "warning", "Incident inc_1: credential compromise reported"),
     STEP_CAPTIONS["monitor.incident"],
   );
-  assert.notEqual(captionForStatus("exercise.attack", "warning", "Leaked key attempted a non-permitted withdrawal"), undefined);
   assert.equal(
-    String(captionForStatus("exercise.attack", "warning", "Leaked key attempted a non-permitted withdrawal")).startsWith("skipped:"),
-    false,
+    captionForStatus("attest", "warning", "Post-recovery configuration not read: vault unread\nRequest Arguments"),
+    "warning: Post-recovery configuration not read: vault unread",
   );
+  assert.equal(
+    captionForStatus("decide.done", "warning", "Decision: rotate_credentials (policy rejected)"),
+    "warning: Decision: rotate_credentials (policy rejected)",
+  );
+  assert.equal(
+    captionForStatus("defi.guard", "warning", "Guard rejected the proposal: amount.bounds"),
+    "warning: Guard rejected the proposal: amount.bounds",
+  );
+  assert.notEqual(captionForStatus("attest", "warning", "Post-recovery configuration not read"), STEP_CAPTIONS["attest"]);
 });
 
-test("a step stopped mid-run does not get the success sentence, and errors keep the first line", () => {
-  const running = ev("2026-12-05T12:00:01.000Z", "ens.update");
-  running.status = "running";
-  running.title = "Updating ENS records on atlas.continuum-security.eth";
-  const failed = collapseTimeline([running], "failed");
-  assert.equal(failed[0]?.stopped, true);
-  assert.equal(failed[0]?.latest.status, "info");
+function at(step: string, status: TimelineEvent["status"], title: string, second: number): TimelineEvent {
+  return { at: `2026-12-05T12:00:${String(second).padStart(2, "0")}.000Z`, step, title, status };
+}
+
+test("a failed job stops only the step nothing continued after", () => {
+  // assess.start and exercise.leak only ever emit running, then later steps continue.
+  // ens.update is the one the job cut off. The error after it does not count as continuing.
+  const timeline = [
+    at("assess.start", "running", "Assessing atlas.continuum-security.eth", 1),
+    at("assess.done", "success", "Assessment complete: score 90/100", 2),
+    at("exercise.leak", "running", "Harness marks executor 0xabc as leaked", 3),
+    at("exercise.attack", "warning", "Leaked key attempted a non-permitted withdrawal; the vault rejected it", 4),
+    at("ens.update", "running", "Updating ENS records on atlas.continuum-security.eth", 5),
+    at("exercise.error", "error", "Recovery exercise failed: ens update threw", 6),
+  ];
+  const rows = collapseTimeline(timeline, "failed");
+  const byStep = Object.fromEntries(rows.map((row) => [row.step, row]));
+
+  assert.equal(byStep["assess.start"]?.stopped, false);
+  assert.equal(byStep["assess.start"]?.latest.status, "success");
   assert.equal(
-    captionForStatus(failed[0].step, failed[0].latest.status, failed[0].latest.title, { stopped: failed[0].stopped }),
+    captionForStatus("assess.start", byStep["assess.start"].latest.status, byStep["assess.start"].latest.title, {
+      stopped: byStep["assess.start"].stopped,
+    }),
+    STEP_CAPTIONS["assess.start"],
+  );
+  assert.equal(byStep["exercise.leak"]?.stopped, false);
+  assert.equal(byStep["exercise.leak"]?.latest.status, "success");
+  assert.equal(
+    captionForStatus("exercise.leak", byStep["exercise.leak"].latest.status, byStep["exercise.leak"].latest.title, {
+      stopped: byStep["exercise.leak"].stopped,
+    }),
+    STEP_CAPTIONS["exercise.leak"],
+  );
+  assert.equal(byStep["ens.update"]?.stopped, true);
+  assert.equal(
+    captionForStatus("ens.update", byStep["ens.update"].latest.status, byStep["ens.update"].latest.title, {
+      stopped: byStep["ens.update"].stopped,
+    }),
     "stopped: Updating ENS records on atlas.continuum-security.eth",
   );
   assert.notEqual(
-    captionForStatus(failed[0].step, failed[0].latest.status, failed[0].latest.title, { stopped: failed[0].stopped }),
+    captionForStatus("ens.update", byStep["ens.update"].latest.status, byStep["ens.update"].latest.title, {
+      stopped: true,
+    }),
     STEP_CAPTIONS["ens.update"],
   );
+});
 
-  const succeeded = collapseTimeline([{ ...running }], "succeeded");
-  assert.equal(succeeded[0]?.stopped, false);
-  assert.equal(succeeded[0]?.latest.status, "success");
-  assert.equal(
-    captionForStatus(succeeded[0].step, succeeded[0].latest.status, succeeded[0].latest.title, { stopped: succeeded[0].stopped }),
-    STEP_CAPTIONS["ens.update"],
-  );
+test("captions, titles and job errors keep only the first line", () => {
+  const dumped = "Treasury cycle skipped: vault call failed\nRequest Arguments\nRequest ID: abc\nDocs: https://example.invalid";
+  assert.equal(firstLine(dumped), "Treasury cycle skipped: vault call failed");
+  assert.equal(captionForStatus("defi.treasury", "warning", dumped), "skipped: Treasury cycle skipped: vault call failed");
+  assert.equal(captionForStatus("defi.treasury", "error", dumped), "failed: Treasury cycle skipped: vault call failed");
+  assert.equal(captionForStatus("exercise.permitted_payment", "error", "Permitted payment failed\nRequest Arguments\nchain: 296"), "failed: Permitted payment failed");
+  assert.equal(firstLine("Job failed: ens update threw\nRequest Arguments"), "Job failed: ens update threw");
+});
 
-  const dumped = "Permitted payment failed\nRequest Arguments\nchain: 296";
-  assert.equal(captionForStatus("exercise.permitted_payment", "error", dumped), "failed: Permitted payment failed");
+test("a skipped check stays skipped on the timeline", () => {
+  const event = at("verify", "success", "Verification passed", 1);
+  event.data = {
+    checks: [
+      { name: "attack_reverted", passed: false, status: "skip", detail: "document issued before the refused-call field" },
+      { name: "expiry", passed: true, detail: "ok" },
+    ],
+  };
+  const [row] = collapseTimeline([event], "succeeded");
+  assert.equal(checkRowKind(row.checks[0]), "skip");
+  assert.equal(checkRowKind(row.checks[1]), "pass");
+  assert.equal(checkRowKind({ name: "old", passed: false, detail: "no" }), "fail");
 });
