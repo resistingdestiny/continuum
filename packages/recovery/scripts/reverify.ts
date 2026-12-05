@@ -10,6 +10,10 @@
  *
  * With no flags it loads the published example. The guardian defaults to the
  * continuum.guardian text record on the agent's ENS name (Sepolia).
+ *
+ * Exit codes: 0 = a current document passed; 3 = a consistent legacy document
+ * (issued before the refused-call field; a legacy document is never a pass);
+ * 1 = any failure.
  */
 import { createPublicClient, http, encodeFunctionData, decodeFunctionResult, namehash, recoverMessageAddress, toHex, parseAbi, type Hex } from "viem";
 import { normalize, packetToBytes } from "viem/ens";
@@ -184,6 +188,7 @@ if (predatesRefusedCallField(att)) {
   const anchorNote = digestMatch && signerMatch ? "" : "; anchor or signer check FAILED";
   console.log(`\noverall: ${legacyOutcome(checks)}${anchorNote} (a legacy document is never reported as passed)`);
   if (!legacyConsistent(checks) || !digestMatch || !signerMatch) process.exit(1);
+  process.exit(3); // legacy: consistent, never a pass
 } else {
   const ok = result.passed && digestMatch && signerMatch;
   console.log(`\noverall: ${ok ? "PASSED" : "FAILED"}${!digestMatch || !signerMatch ? " (anchor or signer check failed)" : ""}${skipped.length ? ` (skipped: ${skipped.join(", ")})` : ""}`);
