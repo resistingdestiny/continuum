@@ -10,6 +10,8 @@ import { Panel } from "@/components/panel";
 import { CopyButton, StatusBadge } from "@/components/primitives";
 import { SeparationMap } from "@/components/separation-map";
 import { formatHbar } from "@/lib/format";
+import { COMPARISON_ROWS } from "@/lib/comparison";
+import { formatDuration } from "@/lib/judge-links";
 
 const CONTINUUM_TEXT_KEYS = [
   ENS_KEYS.description,
@@ -20,6 +22,31 @@ const CONTINUUM_TEXT_KEYS = [
   ENS_KEYS.attestationTopic,
 ] as const;
 const CONTINUUM_DATA_KEYS = [ENS_KEYS.paymentPreference] as const;
+
+function RecoveryTime({ fallback }: { fallback: string }) {
+  const attestations = usePoll(api.attestations, 5000);
+  const latest =
+    attestations.state === "ready"
+      ? attestations.data.find((a) => a.testResult === "passed") ?? attestations.data[0]
+      : undefined;
+  const live =
+    latest && typeof latest.recoveryDurationMs === "number"
+      ? `the key is replaced on chain in about a minute (live: ${formatDuration(latest.recoveryDurationMs)} on the latest attestation)`
+      : fallback;
+  return (
+    <span>
+      {live}
+      {latest && (
+        <>
+          {" "}
+          <Link href={`/attestations/${latest.attestationId}`} className="text-accent hover:underline">
+            {latest.attestationId}
+          </Link>
+        </>
+      )}
+    </span>
+  );
+}
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
@@ -134,6 +161,31 @@ export default function LandingPage() {
               recorded activity. Nothing here is mocked.
             </p>
           )}
+        </div>
+      </section>
+
+      <section>
+        <div className="mb-3">
+          <h2 className="text-xl font-semibold tracking-tight text-ink">One hot key vs. behind Continuum</h2>
+          <p className="mt-1 text-sm text-ink-3">
+            What a leaked execution key can do on its own, and what the vault still refuses.
+          </p>
+        </div>
+        <div className="overflow-hidden rounded-lg border border-line">
+          <div className="grid grid-cols-1 md:grid-cols-[11rem_1fr_1fr]">
+            <div className="hidden border-b border-line bg-wash/40 px-4 py-3 md:block" />
+            <div className="border-b border-line bg-wash/40 px-4 py-3 text-sm font-semibold text-ink-3">One hot key</div>
+            <div className="border-b border-line bg-accent-soft px-4 py-3 text-sm font-semibold text-ink">Behind Continuum</div>
+            {COMPARISON_ROWS.map((row) => (
+              <div key={row.label} className="contents">
+                <div className="border-b border-line bg-paper px-4 py-3 text-sm font-medium text-ink md:border-r">{row.label}</div>
+                <div className="border-b border-line bg-paper px-4 py-3 text-sm text-ink-2 md:border-r">{row.hotKey}</div>
+                <div className="border-b border-line bg-paper px-4 py-3 text-sm text-ink-2">
+                  {row.label === "Time to recover" ? <RecoveryTime fallback={row.behind} /> : row.behind}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 
