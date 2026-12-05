@@ -22,21 +22,23 @@ export function emitter(jobId: string) {
   };
 }
 
-async function releaseJobLock(agentId: string): Promise<void> {
-  try {
-    const sa = (await import("@continuum/security-agent")) as { releaseExerciseLock?: (id: string) => void };
-    sa.releaseExerciseLock?.(agentId);
-  } catch {
-    // lock release is best-effort; a restart also clears locks
-  }
+/**
+ * Fail a still-open exercise job past its deadline. Its lock stays held: the exercise
+ * may still be signing, and it releases its own lock (by token) when it ends. The paid
+ * route refuses a new exercise while the lock is held.
+ */
+export async function onJobDeadline(jobId: string, _agentId: string): Promise<boolean> {
+  const error = `deadline passed after ${JOB_DEADLINE_MS / 60_000} minutes; on-chain steps may still complete, check the vault before retrying`;
+  return failOpenJob(jobId, error);
 }
 
-/** Fail a still-open job past its deadline and release its exercise lock. */
-export async function onJobDeadline(jobId: string, agentId: string): Promise<boolean> {
-  const error = `job exceeded the ${JOB_DEADLINE_MS / 60_000} minute deadline`;
-  if (!failOpenJob(jobId, error)) return false;
-  await releaseJobLock(agentId);
-  return true;
+/** Write a job's final state only while it is still running. A job the deadline failed keeps its status. */
+export function finishJob(jobId: string, patch: Partial<Job>): void {
+  store.update<Job>("job", jobId, (j) => {
+    if (j.status === "running" || j.status === "queued") return { ...j, ...patch, updatedAt: nowIso() };
+    // Late finish: keep the failed status and its error; record what the run produced.
+    return { ...j, result: (patch.result ?? j.result) as Job["result"], updatedAt: nowIso() };
+  });
 }
 
 /**
@@ -106,10 +108,10 @@ export async function runJob(jobId: string): Promise<void> {
       const ps = posture as { score?: number; status?: string };
       // Same step key as the "running" event, so the timeline collapses to one row.
       emit({ step: "assess.account", title: `Assessment complete: score ${ps.score ?? "?"}/100 (${ps.status ?? "unknown"})`, status: "success" });
-      store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: { posture: posture as Job["result"] extends infer R ? R extends { posture?: infer P } ? P : never : never }, updatedAt: nowIso() }));
+      finishJob(jobId, { status: "succeeded", result: { posture: posture as Job["result"] extends infer R ? R extends { posture?: infer P } ? P : never : never } });
     } else if (job.kind === "security_assessment") {
       const posture = await sa.assess(job.agentId, emit);
-      store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: { posture }, updatedAt: nowIso() }));
+      finishJob(jobId, { status: "succeeded", result: { posture } as Job["result"] });
     } else {
       const r = await sa.runRecoveryExercise(job.agentId, emit);
       // A recovery job succeeds only with a passed attestation; anything else is a failure.
@@ -123,10 +125,10 @@ export async function runJob(jobId: string): Promise<void> {
             ? `attestation ${attestationId} was not stored`
             : `attestation ${attestationId} did not pass${failed ? `: ${failed}` : ""}`;
         emit({ step: "job.failed", title: `Job failed: ${msg}`, status: "error" });
-        store.update<Job>("job", jobId, (j) => ({ ...j, status: "failed", result: r, error: msg, updatedAt: nowIso() }));
+        finishJob(jobId, { status: "failed", result: r as Job["result"], error: msg });
         return;
       }
-      store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: r, updatedAt: nowIso() }));
+      finishJob(jobId, { status: "succeeded", result: r as Job["result"] });
     }
   } catch (e) {
     const msg = sanitize(e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 240);

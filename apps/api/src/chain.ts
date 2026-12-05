@@ -124,9 +124,15 @@ export async function sendPay(opts: {
     data: await payCalldata(opts.to, opts.amountTinybars),
     gas: opts.gas,
   });
+  // Returns on submit. The caller waits (waitForReceipt) inside its fee accounting, so a
+  // failed wait can never make a sent transaction look unsent.
+  return hash;
+}
+
+/** Wait until the transaction is mined. viem returns reverted receipts rather than throwing. */
+export async function waitForReceipt(hash: Hex): Promise<void> {
   const pub = await hederaClient();
   await pub.waitForTransactionReceipt({ hash });
-  return hash;
 }
 
 export async function getContractResult(txHash: string): Promise<{

@@ -162,6 +162,8 @@ interface AttestationLite {
   verificationTransaction: TxRefLite;
   rejectedOldAuthorityTransaction?: TxRefLite;
   ensUpdateTransaction?: TxRefLite;
+  attackTransaction?: TxRefLite;
+  vault?: string;
   hcsReference?: { topicId: string; sequenceNumber: number; consensusTimestamp: string; url: string };
 }
 
@@ -555,11 +557,19 @@ async function main() {
   } else if (!attestations || attestations.length === 0) {
     push("No attestations returned by the API yet.", "");
   } else {
+    push(
+      "The result is the one recorded when the attestation was issued. Attestations issued before the",
+      "`vault` and refused-call fields existed are marked: today's verifier needs those fields, so they",
+      "do not re-verify as passed. Re-check a current one at /check.",
+      "",
+    );
     for (const a of attestations) {
+      const legacy = !a.vault || !a.attackTransaction;
       const hcs = a.hcsReference
         ? `${link(`topic ${a.hcsReference.topicId} seq ${a.hcsReference.sequenceNumber}`, a.hcsReference.url)}`
         : "not published";
-      push(`### \`${a.attestationId}\` (agent \`${a.agentId}\`, result **${a.testResult}**, issued ${a.issuedAt})`, "");
+      const recorded = legacy ? `recorded result **${a.testResult}**, issued before the vault and refused-call fields, does not re-verify today` : `result **${a.testResult}**`;
+      push(`### \`${a.attestationId}\` (agent \`${a.agentId}\`, ${recorded}, issued ${a.issuedAt})`, "");
       push("| Evidence | Link |", "|---|---|");
       push(`| HCS message | ${hcs} |`);
       push(`| Revocation tx | ${link(a.revocationTransaction.status, a.revocationTransaction.url)} |`);
@@ -567,6 +577,7 @@ async function main() {
       push(`| Verification tx (permitted action by replacement) | ${link(a.verificationTransaction.status, a.verificationTransaction.url)} |`);
       if (a.rejectedOldAuthorityTransaction) push(`| Rejected old-authority tx | ${link(a.rejectedOldAuthorityTransaction.status, a.rejectedOldAuthorityTransaction.url)} |`);
       if (a.ensUpdateTransaction) push(`| ENS update tx (Sepolia) | ${link(a.ensUpdateTransaction.status, a.ensUpdateTransaction.url)} |`);
+      if (a.attackTransaction) push(`| Refused call by the leaked key | ${link(a.attackTransaction.status, a.attackTransaction.url)} |`);
       push("");
     }
   }

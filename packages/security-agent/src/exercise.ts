@@ -51,11 +51,11 @@ export async function runRecoveryExercise(
   emit: EmitFn,
   hooks: ExerciseHooks = {},
 ): Promise<{ incidentId: string; decisionId: string; attestationId?: string }> {
-  acquireExerciseLock(agentId);
+  const token = acquireExerciseLock(agentId);
   try {
     return await runRecoveryExerciseLocked(agentId, emit, hooks);
   } finally {
-    releaseExerciseLock(agentId);
+    releaseExerciseLock(agentId, token);
   }
 }
 

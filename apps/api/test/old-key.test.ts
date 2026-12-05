@@ -469,3 +469,34 @@ test("a NotExecutor revert nested the way viem nests it is recognised and sent",
   assert.equal(d.sent, 1);
   clearOldKeyState();
 });
+
+test("a sent attempt whose confirmation throws still counts a fee and spends the try", async () => {
+  resetOldKeyLock();
+  const d = freshDeps();
+  const now = Date.now();
+  d.now = () => now;
+  d.chargedFeeTinybars = async () => {
+    throw new Error("mirror node 404");
+  };
+  d.confirmRevert = async () => {
+    throw new Error("receipt wait timed out");
+  };
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(d.sent, 1);
+  assert.equal(feesToday(now), 10_000_000n);
+  assert.equal(readOldKeyState().count, 1);
+  clearOldKeyState();
+});
+
+test("a send that throws gives the try back but counts the fallback fee", async () => {
+  resetOldKeyLock();
+  const d = freshDeps({ send: async () => { throw new Error("socket hang up"); } });
+  const now = Date.now();
+  d.now = () => now;
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(readOldKeyState().count, 0);
+  assert.equal(feesToday(now), 10_000_000n);
+  clearOldKeyState();
+});

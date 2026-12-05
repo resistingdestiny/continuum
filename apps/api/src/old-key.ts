@@ -528,6 +528,18 @@ export function clearOldKeyState(): void {
   running = false;
 }
 
+/** Count a sent attempt's fee, or the fallback when it cannot be read. Never throws. */
+async function countFee(deps: OldKeyDeps, hash: Hex, now: number): Promise<void> {
+  let fee = FEE_FALLBACK_TINYBARS;
+  try {
+    if (deps.chargedFeeTinybars) fee = await deps.chargedFeeTinybars(hash);
+  } catch (e) {
+    console.error(`[old-key] fee read failed for ${hash}; counted ${FEE_FALLBACK_TINYBARS} tinybars`, e instanceof Error ? e.message : e);
+  }
+  recordFee(fee, now);
+  if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) console.error(`[old-key] daily fee cap reached after ${hash}`);
+}
+
 /** Revert data from a viem error. viem nests it: CallExecutionError > ExecutionRevertedError > RpcRequestError.data. */
 function revertHex(err: unknown): string | undefined {
   let cur: unknown = err;
@@ -664,25 +676,23 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
 
     let hash: Hex;
     try {
+      // Returns once the transaction is submitted; confirmRevert below waits for it.
       hash = await deps.sendPay(chosen.address as Address, to, TRY_AMOUNT_TINYBARS);
     } catch (e) {
-      // Nothing reached the network, so the try is not spent.
+      // The visitor gets the try back, but the fee budget counts the fallback: a lost
+      // response can hide a transaction that did reach the network.
       releaseTry(ip, salt, now);
       reserved = false;
+      recordFee(FEE_FALLBACK_TINYBARS, now);
       throw e;
     }
     // Sent: the try is spent whatever happens next, and its fee counts toward the daily cap.
     reserved = false;
-    const mirror = await deps.confirmRevert(hash);
-    if (deps.chargedFeeTinybars) {
-      try {
-        recordFee(await deps.chargedFeeTinybars(hash), now);
-      } catch (e) {
-        // Count the gas limit at the current price ceiling rather than nothing.
-        recordFee(FEE_FALLBACK_TINYBARS, now);
-        console.error(`[old-key] fee read failed for ${hash}; counted ${FEE_FALLBACK_TINYBARS} tinybars`, e instanceof Error ? e.message : e);
-      }
-      if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) console.error(`[old-key] daily fee cap reached after ${hash}`);
+    let mirror: Awaited<ReturnType<OldKeyDeps["confirmRevert"]>>;
+    try {
+      mirror = await deps.confirmRevert(hash);
+    } finally {
+      await countFee(deps, hash, now);
     }
     if (mirror.result !== "CONTRACT_REVERT_EXECUTED") {
       console.error(`[old-key] mirror result for ${hash} is ${mirror.result}, not CONTRACT_REVERT_EXECUTED`);
@@ -800,7 +810,8 @@ export function liveOldKeyDeps(): OldKeyDeps {
       });
     },
     async confirmRevert(hash) {
-      const { getContractResult } = await import("./chain.ts");
+      const { getContractResult, waitForReceipt } = await import("./chain.ts");
+      await waitForReceipt(hash);
       const result = await getContractResult(hash);
       return { result: result.result, errorMessage: result.error_message, timestamp: result.timestamp };
     },
