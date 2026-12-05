@@ -103,8 +103,10 @@ export async function getCustomerAgent(agentId: string): Promise<CustomerAgent> 
 /** Optional: present only when the payments workstream exposes externalInput. */
 export async function getExternalInput(): Promise<ExternalInputPurchase | undefined> {
   if (overrides.externalInput) return overrides.externalInput;
-  // Tests never buy from the live seller with the business account's key.
-  if (testMode || process.env.NODE_TEST_CONTEXT) return undefined;
+  // Buying from the live seller spends the business account. Require an explicit opt-in.
+  // testMode stays as a second guard so a test that set the flag still cannot buy.
+  const optedIn = env.opt("CONTINUUM_LIVE_INPUTS") === "1";
+  if (!optedIn || testMode || process.env.NODE_TEST_CONTEXT) return undefined;
   try {
     const mod = (await import("@continuum/payments")) as Record<string, unknown>;
     const ready = mod.externalInput as ExternalInputPurchase | undefined;
