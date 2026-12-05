@@ -7,7 +7,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Shared interfaces, root config, API wiring | lead (Claude) | done; API wiring continues at integration | | main |
 | Hedera accounts + funding + HCS topic | lead | done 09:50Z: 7 ECDSA accounts (0.0.11743329-35), topic 0.0.11743343 | | main |
 | Vault contract + deploy + TS client | Kimi 1 | done: vault 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 funded 40 HBAR, smoke passed, 20 forge tests green | none | ws/contracts |
-| Security agent (LLM + policy + orchestration) | Kimi 2 | core done: assess/decide/policy/exercise; decide+policy verified against real vault; awaiting identity+payments deps for full e2e | ATLAS_ENS_NAME unset; @continuum/identity and @continuum/payments still stubs | ws/security-agent |
+| Security agent (LLM + policy + orchestration) | Kimi 2 | done: assess/decide/policy/exercise + 27 tests; decide verified with real LLM against live vault; adapters ready for identity + payments | ATLAS_ENS_NAME unset (ENS name not registered yet); payments not yet merged to main | ws/security-agent |
 | ENS identity | Kimi 3 | running since 09:43Z | none: Sepolia ETH received 09:48Z, ENS keys funded 0.1 each | ws/identity |
 | x402 payments + ledger + purchase | Kimi 4 | running since 09:43Z | | ws/payments |
 | Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
