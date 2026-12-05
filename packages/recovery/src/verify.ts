@@ -206,6 +206,8 @@ export const recoveryVerifier: RecoveryVerifier = {
         addressesEqual(payTx.from, input.replacementExecutor) &&
         !!ev &&
         addressesEqual(ev.args.executor as string, input.replacementExecutor) &&
+        // A zero payment still emits Payment; only a real transfer shows the new key spends.
+        (ev.args.amount as bigint) > 0n &&
         recipientAllowed;
       if (ok && ev) {
         permittedTimestamp = payRes.timestamp;
@@ -217,7 +219,7 @@ export const recoveryVerifier: RecoveryVerifier = {
         ok,
         ok && ev
           ? `Payment by ${payTx.from} to ${ev.args.recipient} amount=${ev.args.amount} on vault ${payRes.to} (allowlisted=${recipientAllowed})`
-          : `permitted tx result=${payRes.result}, to=${payRes.to} (tx.to=${payTx.to}), vault Payment events=${events.length}, from=${payTx.from}`,
+          : `permitted tx result=${payRes.result}, to=${payRes.to} (tx.to=${payTx.to}), vault Payment events=${events.length}, from=${payTx.from}, amount=${ev?.args.amount ?? "none"}`,
       );
     } catch (err) {
       push("permitted_payment", false, `could not confirm permitted tx: ${(err as Error).message}`);
