@@ -1,0 +1,91 @@
+"use client";
+
+import { useState } from "react";
+import { truncMiddle } from "@/lib/format";
+import type { TxRef } from "@continuum/shared";
+
+/** Copy button with feedback. */
+export function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1200);
+        } catch {
+          // clipboard unavailable
+        }
+      }}
+      aria-label="Copy"
+      className="ml-1 rounded border border-line px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-ink-3 hover:bg-wash"
+    >
+      {copied ? "copied" : "copy"}
+    </button>
+  );
+}
+
+/** Monospace identifier, truncated in the middle, with a copy button. */
+export function HashValue({ value, head = 10, tail = 8 }: { value: string; head?: number; tail?: number }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className="mono text-xs text-ink-2" title={value}>
+        {truncMiddle(value, head, tail)}
+      </span>
+      <CopyButton text={value} />
+    </span>
+  );
+}
+
+const badgeStyles: Record<string, string> = {
+  protected: "bg-green-soft text-green",
+  at_risk: "bg-amber-soft text-amber",
+  compromised: "bg-red-soft text-red",
+  recovering: "bg-blue-soft text-blue",
+  unknown: "bg-wash text-ink-3",
+  succeeded: "bg-green-soft text-green",
+  failed: "bg-red-soft text-red",
+  running: "bg-blue-soft text-blue",
+  queued: "bg-wash text-ink-3",
+  settled: "bg-green-soft text-green",
+  pending: "bg-amber-soft text-amber",
+  passed: "bg-green-soft text-green",
+  partial: "bg-amber-soft text-amber",
+  info: "bg-wash text-ink-3",
+  success: "bg-green-soft text-green",
+  warning: "bg-amber-soft text-amber",
+  error: "bg-red-soft text-red",
+  revenue: "bg-green-soft text-green",
+  expense: "bg-red-soft text-red",
+  low: "bg-wash text-ink-3",
+  medium: "bg-amber-soft text-amber",
+  high: "bg-red-soft text-red",
+  critical: "bg-red-soft text-red",
+};
+
+export function StatusBadge({ value, label }: { value: string; label?: string }) {
+  const style = badgeStyles[value] ?? "bg-wash text-ink-3";
+  return (
+    <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${style}`}>
+      {(label ?? value).replace(/_/g, " ")}
+    </span>
+  );
+}
+
+/** External explorer link for a transaction reference. */
+export function TxLink({ tx }: { tx: TxRef }) {
+  return (
+    <a
+      href={tx.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="mono inline-flex items-center gap-1 text-xs text-accent hover:underline"
+      title={tx.id}
+    >
+      {truncMiddle(tx.evmHash ?? tx.id, 10, 8)}
+      <span aria-hidden>↗</span>
+    </a>
+  );
+}

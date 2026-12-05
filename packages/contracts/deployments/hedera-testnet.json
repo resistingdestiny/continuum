@@ -1,0 +1,16 @@
+{
+  "vault": "0x077128e0f8ac3c09e3a54352f9c86ab0446870c8",
+  "deployTx": "0x535c575157bca6f43e9d0225c360fc305953182daecf2352305d81a53888f4cb",
+  "deployedAt": "2026-12-05T09:48:07.395Z",
+  "constructorArgs": {
+    "recoveryAuthority": "0x317b775c4F851445Fe5EeF5d0c2Da3b6753bE555",
+    "guardian": "0x17db64b032fC5371bb09ef5B1b76eE288f9B0CCB",
+    "executor": "0xC6fc8e13c08d040C910eFf1D63C17367926b06AA",
+    "perTxLimit": "200000000",
+    "dailyLimit": "1000000000",
+    "allowedRecipients": [
+      "0xa1e4178340ef854bb3d127bcdba57a41dfcdf8df"
+    ]
+  },
+  "abiHash": "0x10ae3e03cd967f806e90c10fcc190dbcb5897056a31ebfbd86ed94077bfc726b"
+}
