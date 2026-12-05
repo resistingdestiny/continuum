@@ -16,8 +16,8 @@ Each line links to the evidence. Status is updated before submission; anything n
 | Public repo, README with setup, architecture, economic model | README sections "Running locally", "Architecture", "Economic model" | README | met |
 | Video, 5 minutes or less | 2 to 4 minute video | submission | script in docs/VIDEO_SCRIPT.md; recording pending |
 | Bonus: HCS ledger | recovery attestations published to an HCS topic | topic on HashScan | met: topic 0.0.11743343 |
-| Bonus: other teams' agents paying it | onboarding guide + outreach | docs/INTEGRATION.md, docs/OUTREACH.md | outreach posted by the team; any Hedera account can buy an assessment |
-| Bonus: ERC-8004 / HCS-14 identity | Continuum is agent 330 and Atlas agent 331 in the official ERC-8004 IdentityRegistry on Hedera testnet | registry 0.0.7919997 | met; linked from ENS via ENSIP-25 records |
+| Bonus: other teams' agents paying it | onboarding guide + outreach | docs/INTEGRATION.md, docs/OUTREACH.md | guide verified end to end from a clean install; any Hedera testnet account can buy an assessment; outside payments show up as external in `/api/ledger` |
+| Bonus: ERC-8004 / HCS-14 identity | Continuum is agent 330 and Atlas agent 331 in the ERC-8004 IdentityRegistry on Hedera testnet; on Sepolia, Continuum is agent 11728 and Atlas agent 11730 in the canonical registry `0x8004A818BFB912233c491871b3d84c89A494BD9e` | registry 0.0.7919997; Sepolia registry | met; each ENS name links its Sepolia agent id with an ENSIP-25 `agent-registration` record |
 
 ## Hedera: Smartest DeFi Agent
 
@@ -35,7 +35,7 @@ Each line links to the evidence. Status is updated before submission; anything n
 | Names registered on Sepolia or Mainnet and resolve | ENSv2 on Sepolia | Etherscan links in docs/EVIDENCE.md | met: continuum-security.eth, atlas.continuum-security.eth |
 | No hard-coded values; functional demo | all identity data in the dashboard is resolved live | dashboard | met (resolved in the browser from Sepolia, block number shown) |
 | Working live demo link | https://continuum.benedictaltier.com | | met |
-| Bonus: subnames, per-record delegated edit rights, ENSIP-25/26/28/31 | Continuum's ENS operator may edit only the execution records of a protected agent; ENSIP-26 agent endpoint, ENSIP-25 ERC-8004 link, ENSIP-31 payment preference | | met: subname via UserRegistry, per-key EAC roles (an operator write to the treasury record reverts on chain) |
+| Bonus: subnames, per-record delegated edit rights, ENSIP-25/26/28/31 | Continuum's ENS operator may edit only the execution records of a protected agent; ENSIP-26 agent endpoint, ENSIP-25 ERC-8004 link, ENSIP-31 payment preference | | met: subname via UserRegistry, per-key EAC roles (an operator write to the treasury record reverts on chain); outside verifiers pin the attestation signer and HCS topic from ENS records `continuum.attestation-signer` and `continuum.attestation-topic` |
 
 ## General ETHGlobal rules
 
