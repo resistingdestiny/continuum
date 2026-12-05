@@ -2,12 +2,14 @@
  * Per-agent exercise lock. Prevents two concurrent recovery exercises for the
  * same agent from racing rotations. Built on the store: insertOnce for the
  * first acquire, then a compare-and-swap overwrite only when the token we
- * observed is still the one stored. A lock older than 10 minutes is stale and
- * may be reclaimed. Released in the exercise finally block.
+ * observed is still the one stored. A lock older than 30 minutes is stale and
+ * may be reclaimed. Released in the exercise finally block, and only by the
+ * holder of its token, so a late-finishing run can never free a newer run's lock.
  */
 import { nowIso, store } from "@continuum/shared";
 
-const STALE_MS = 10 * 60 * 1000;
+/** Longer than the 10 minute job deadline: a run past its deadline may still be signing. */
+const STALE_MS = 30 * 60 * 1000;
 
 interface LockDoc {
   token: string;
@@ -27,10 +29,16 @@ function isFree(cur: LockDoc | undefined): boolean {
   return !Number.isFinite(acquired) || Date.now() - acquired > STALE_MS;
 }
 
-export function acquireExerciseLock(agentId: string): void {
+/** Whether a run currently holds this agent's lock. Checked before a paid exercise is accepted. */
+export function exerciseLockHeld(agentId: string): boolean {
+  return !isFree(store.get<LockDoc>("kv", key(agentId)));
+}
+
+/** Take the agent's lock. Returns the token that releases it. */
+export function acquireExerciseLock(agentId: string): string {
   const k = key(agentId);
   const first = fresh(agentId);
-  if (store.insertOnce("kv", k, first)) return;
+  if (store.insertOnce("kv", k, first)) return first.token;
 
   // Reclaim a released or stale lock. Re-read immediately before the write so
   // a concurrent acquirer that already won is not overwritten.
@@ -49,17 +57,20 @@ export function acquireExerciseLock(agentId: string): void {
     }
     store.put("kv", k, next);
     const written = store.get<LockDoc>("kv", k);
-    if (written?.token === next.token) return;
+    if (written?.token === next.token) return next.token;
   }
   throw new Error(`A recovery exercise for ${agentId} is already running`);
 }
 
-export function releaseExerciseLock(agentId: string): void {
+/** Release the lock only if it is still the one this token took. Returns whether it released. */
+export function releaseExerciseLock(agentId: string, token: string): boolean {
   const cur = store.get<LockDoc>("kv", key(agentId));
-  if (cur && !cur.releasedAt) store.put("kv", key(agentId), { ...cur, releasedAt: nowIso() });
+  if (!cur || cur.releasedAt || cur.token !== token) return false;
+  store.put("kv", key(agentId), { ...cur, releasedAt: nowIso() });
+  return true;
 }
 
-/** Release exercise locks for these agents. Used when the API restarts or a job passes its deadline. */
+/** Release exercise locks for these agents. Only at API start: no run from a previous process is alive. */
 export function releaseExerciseLocksFor(agentIds: Iterable<string>): number {
   let n = 0;
   for (const agentId of agentIds) {

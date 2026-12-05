@@ -50,9 +50,9 @@ chain data and lists every contract, transaction and attestation.
 5. Continuum's monitor turns the failed transaction and the leak report into an incident. An LLM classifies it
    and proposes a response. A deterministic policy engine decides whether that response is allowed.
 6. Continuum's guardian key rotates the vault's executor to a new key that Atlas generated itself.
-   Continuum's policy, guardian and verifier code never use Atlas's keys. Two post-rotation demo steps, the
-   treasury swap and the post-quantum statement, are signed with Atlas's keys by the harness that plays
-   Atlas. That harness runs inside the same API process, so the process holds Atlas's executor, funder and
+   Continuum's policy, guardian and verifier code never use Atlas's keys. Four post-rotation demo steps, the
+   retired key's retry, the new key's permitted payment, the treasury swap and the post-quantum statement,
+   are signed with Atlas's keys by the harness that plays Atlas. That harness runs inside the same API process, so the process holds Atlas's executor, funder and
    demo-customer keys next to Continuum's own (see Limitations).
 7. The old key tries again and is rejected. The new key makes a permitted payment and succeeds.
 8. A treasury step reads the market and an oracle, the model proposes a small swap, a deterministic guard

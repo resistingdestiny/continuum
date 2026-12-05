@@ -10,6 +10,7 @@ import { buildManifest } from "./manifest.ts";
 import { runJob, sanitize } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
 import { tryOldKey } from "./old-key.ts";
+import { exerciseLockHeld } from "@continuum/security-agent/lock";
 
 // Owner and deploy keys never live in the API process (they stay in .env.owner for scripts).
 assertNoOwnerKeys("continuum-api");
@@ -132,6 +133,8 @@ const exercisePrecheck: express.RequestHandler = (req, res, next) => {
   const recent = store.list<Job>("job", { agentId, limit: 10 }).filter((j) => j.kind === "recovery_exercise");
   const active = recent.find((j) => j.status === "queued" || j.status === "running");
   if (active) return res.status(409).json({ error: "an exercise is already running for this agent", jobId: active.jobId });
+  // A run past its deadline is marked failed but may still be signing: it holds the lock until it ends.
+  if (exerciseLockHeld(agentId)) return res.status(409).json({ error: "the previous exercise for this agent is still finishing; check the vault and retry later" });
   const last = recent[0];
   const wait = last ? Date.parse(last.createdAt) + EXERCISE_COOLDOWN_MS - Date.now() : 0;
   if (wait > 0) return res.status(429).json({ error: `cooling down, retry in ${Math.ceil(wait / 1000)}s`, retryAfterSeconds: Math.ceil(wait / 1000) });

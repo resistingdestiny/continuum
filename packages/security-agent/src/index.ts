@@ -20,4 +20,4 @@ export { signalToIncident, withEvidence, type RawSignal } from "./monitor.ts";
 export { validateAction, countRotationsToday, type PolicyContext } from "./policy.ts";
 export { getAgent, listAgents, registerAtlasFromEnv, requireAgent, upsertAgent, type RegisteredAgent, type AgentPolicy } from "./registry.ts";
 export { setDepsForTests, readVaultState, getExternalInput } from "./deps.ts";
-export { acquireExerciseLock, releaseExerciseLocksFor, releaseExerciseLock } from "./lock.ts";
+export { acquireExerciseLock, exerciseLockHeld, releaseExerciseLocksFor, releaseExerciseLock } from "./lock.ts";
