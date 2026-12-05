@@ -9,6 +9,7 @@ import { SeparationMap } from "@/components/separation-map";
 import { formatHbar } from "@/lib/format";
 import { COMPARISON_FOOTNOTE, COMPARISON_ROWS, RECOVERY_TIME_LABEL } from "@/lib/comparison";
 import { recoveryTimeClaim } from "@/lib/judge-links";
+import { predatesRefusedCallField } from "@continuum/recovery/boundaries";
 import { HirePipeline } from "@/components/diagrams/hire-pipeline";
 import { RecoveryAnatomy } from "@/components/diagrams/recovery-anatomy";
 
@@ -56,7 +57,7 @@ export default function LandingPage() {
       agents.state === "ready" ? String(agents.data.length) : "n/a";
     const recoveries =
       attestations.state === "ready"
-        ? String(attestations.data.filter((a) => a.testResult === "passed").length)
+        ? String(attestations.data.filter((a) => a.testResult === "passed" && !predatesRefusedCallField(a)).length)
         : "n/a";
     const revenue =
       ledger.state === "ready"
@@ -123,7 +124,7 @@ export default function LandingPage() {
           </div>
           <div className="grid grid-cols-1 divide-y divide-line md:grid-cols-3 md:divide-x md:divide-y-0">
             <Stat label="Agents protected" value={numbers.agentsProtected} hint="registered with Continuum" />
-            <Stat label="Recoveries verified" value={numbers.recoveries} hint="passed attestations" />
+            <Stat label="Recoveries verified" value={numbers.recoveries} hint="passed, current format" />
             <Stat label="Revenue" value={numbers.revenue} hint="external plus demo" />
           </div>
           {(agents.state === "error" || attestations.state === "error" || ledger.state === "error") && (
