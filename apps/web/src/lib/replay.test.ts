@@ -217,6 +217,37 @@ test("a step after the failure does not turn the cut-off row into a success", ()
   );
 });
 
+test("in the order the exercise writes them, a sync before the error does not close the cut-off step", () => {
+  for (const syncStatus of ["warning", "info", "success"] as const) {
+    for (const cutOff of ["exercise.permitted_payment", "guardian.rotate"]) {
+      const timeline = [
+        at("exercise.leak", "success", "Harness marks the executor as leaked", 1),
+        at(cutOff, "running", "step in progress", 2),
+        at("registry.sync", syncStatus, "Registry synced from the vault", 3),
+        at("exercise.error", "error", "Recovery exercise failed: reverted", 4),
+        at("job.failed", "error", "Job failed: reverted", 5),
+      ];
+      const rows = collapseTimeline(timeline, "failed");
+      const row = rows.find((r) => r.step === cutOff);
+      assert.equal(row?.stopped, true, `${cutOff} with a ${syncStatus} sync`);
+      assert.equal(row?.latest.status, "info");
+    }
+  }
+});
+
+test("a running step followed by real progress still settles as done in a failed job", () => {
+  const timeline = [
+    at("assess.account", "running", "Assessing atlas", 1),
+    at("exercise.attack", "warning", "Leaked key's withdrawal reverted", 2),
+    at("registry.sync", "info", "Registry synced from the vault", 3),
+    at("exercise.error", "error", "Recovery exercise failed", 4),
+    at("job.failed", "error", "Job failed", 5),
+  ];
+  const row = collapseTimeline(timeline, "failed").find((r) => r.step === "assess.account");
+  assert.equal(row?.stopped, false);
+  assert.equal(row?.latest.status, "success");
+});
+
 test("captions, titles and job errors keep only the first line", () => {
   const dumped = "Treasury cycle skipped: vault call failed\nRequest Arguments\nRequest ID: abc\nDocs: https://example.invalid";
   assert.equal(firstLine(dumped), "Treasury cycle skipped: vault call failed");

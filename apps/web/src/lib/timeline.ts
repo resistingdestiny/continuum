@@ -49,6 +49,13 @@ function checksOf(data: TimelineEvent["data"]): CheckRow[] {
  * pair); a step that starts again later gets its own row, so times never run backwards.
  * When the job has finished, a row that never got a final event is shown as done, not spinning.
  */
+/** Steps a job writes while failing or finishing. They are not progress of the run. */
+const CLEANUP_STEPS = new Set(["registry.sync", "exercise.error", "exercise.stop"]);
+
+export function isCleanupStep(step: string): boolean {
+  return CLEANUP_STEPS.has(step) || step.startsWith("job.");
+}
+
 export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["status"]): CollapsedStep[] {
   const steps: CollapsedStep[] = [];
   for (const ev of timeline) {
@@ -81,7 +88,9 @@ export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["sta
     if (s.latest.status !== "running") return s;
     // Only rows before the next error count as the run continuing. A sync or
     // cleanup step after the failure must not turn the cut-off step into a success.
-    const rest = steps.slice(i + 1);
+    // Cleanup rows (registry sync, error, job end) are written after a failure whatever
+    // order they come in, so they never show that the run continued past this step.
+    const rest = steps.slice(i + 1).filter((next) => !isCleanupStep(next.step));
     const cut = rest.findIndex((next) => next.latest.status === "error");
     const beforeError = cut < 0 ? rest : rest.slice(0, cut);
     const continued = succeeded || beforeError.length > 0;
