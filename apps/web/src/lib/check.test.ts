@@ -515,11 +515,14 @@ function ensReader(signer: string, extra: { guardian?: string; treasury?: string
   });
 }
 
+/** Like the real verifier, the guardian step is skipped when no guardian address is given. */
 function passingVerify() {
-  return async () => ({
+  return async (_input: unknown, endpoints?: { guardianAddress?: string }) => ({
     passed: true,
     checks: [
-      { name: "rotation_by_guardian", passed: true, status: "pass" as const, detail: "rotation signed by the guardian" },
+      endpoints?.guardianAddress
+        ? { name: "rotation_by_guardian", passed: true, status: "pass" as const, detail: "rotation signed by the guardian" }
+        : { name: "rotation_by_guardian", passed: false, status: "skip" as const, detail: "no guardian address supplied" },
       { name: "attack_refused", passed: true, status: "pass" as const, detail: "refused" },
       { name: "old_authority_rejected", passed: true, status: "pass" as const, detail: "retired key refused" },
       { name: "permitted_payment", passed: true, status: "pass" as const, detail: "payment confirmed" },

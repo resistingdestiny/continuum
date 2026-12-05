@@ -1061,7 +1061,9 @@ export async function runBrowserCheck(opts: RunCheckOptions): Promise<BrowserChe
         rendered.status = "skipped";
         rendered.read = tieDetail;
         rendered.hosts = ensHosts;
-      } else if (name === "rotation_by_guardian" && guardianFail && rendered.status !== "skipped") {
+      } else if (name === "rotation_by_guardian" && guardianFail && !planned) {
+        // A guardian mismatch fails even though the verifier skipped the step: it was
+        // given no guardian precisely because the recorded one did not match the vault.
         rendered.status = "fail";
         rendered.read = guardianFail;
       } else if (name === "rotation_by_guardian") {
