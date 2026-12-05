@@ -18,8 +18,17 @@ export async function runJob(jobId: string): Promise<void> {
     const sa = (agent as Record<string, unknown>).securityAgent as
       | { assess: Function; runRecoveryExercise: Function }
       | undefined;
+    const assessAccount = (agent as Record<string, unknown>).assessAccount as ((t: unknown) => Promise<unknown>) | undefined;
     if (!sa) throw new Error("security agent not wired yet");
-    if (job.kind === "security_assessment") {
+    const target = (job as Job & { target?: Record<string, string> }).target;
+    if (job.kind === "security_assessment" && target) {
+      if (!assessAccount) throw new Error("account assessment not available");
+      emit({ step: "assess.account", title: `Assessing ${target.hederaAccountId ?? target.evmAddress} from public Hedera mirror node data`, status: "running" });
+      const posture = await assessAccount(target);
+      store.put("posture", `${jobId}`, posture as object, job.agentId);
+      emit({ step: "assess.done", title: "Assessment complete", status: "success" });
+      store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: { posture: posture as Job["result"] extends infer R ? R extends { posture?: infer P } ? P : never : never }, updatedAt: nowIso() }));
+    } else if (job.kind === "security_assessment") {
       const posture = await sa.assess(job.agentId, emit);
       store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: { posture }, updatedAt: nowIso() }));
     } else {

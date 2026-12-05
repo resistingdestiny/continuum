@@ -41,8 +41,9 @@ app.get("/api/security/:id", (req, res) => {
   res.json(p);
 });
 
-function createJob(kind: Job["kind"], agentId: string, paymentId?: string): Job {
-  const job: Job = {
+function createJob(kind: Job["kind"], agentId: string, paymentId?: string, target?: Record<string, string>): Job {
+  const job: Job & { target?: Record<string, string> } = {
+    ...(target ? { target } : {}),
     jobId: newId("job"),
     kind,
     agentId,
@@ -56,10 +57,35 @@ function createJob(kind: Job["kind"], agentId: string, paymentId?: string): Job 
   return job;
 }
 
-app.post("/api/assessments", paymentGate("security_assessment"), (req, res) => {
-  const agentId = String(req.body?.agentId ?? "");
-  if (!agentId || !store.get("agent", agentId)) return res.status(400).json({ error: "agentId must be a registered agent" });
-  const job = createJob("security_assessment", agentId, res.locals.paymentId);
+/**
+ * Assessments work for any Hedera agent, not only registered ones: body is
+ * { agentId } for a protected agent, or { hederaAccountId } / { evmAddress } (+ optional ensName)
+ * for any other agent's account. Validated before payment so a bad request is never charged.
+ */
+function assessmentTarget(body: Record<string, unknown> | undefined): { agentId: string; target?: Record<string, string> } | string {
+  const b = body ?? {};
+  const agentId = typeof b.agentId === "string" ? b.agentId : "";
+  if (agentId) return store.get("agent", agentId) ? { agentId } : "unknown agentId; for any other agent send hederaAccountId or evmAddress";
+  const hederaAccountId = typeof b.hederaAccountId === "string" ? b.hederaAccountId.trim() : "";
+  const evmAddress = typeof b.evmAddress === "string" ? b.evmAddress.trim() : "";
+  const ensName = typeof b.ensName === "string" ? b.ensName.trim().slice(0, 255) : "";
+  if (hederaAccountId && !/^0\.0\.\d{1,12}$/.test(hederaAccountId)) return "hederaAccountId must look like 0.0.12345";
+  if (evmAddress && !/^0x[0-9a-fA-F]{40}$/.test(evmAddress)) return "evmAddress must be a 0x-prefixed 20-byte address";
+  if (!hederaAccountId && !evmAddress) return "send agentId, hederaAccountId or evmAddress";
+  const target: Record<string, string> = {};
+  if (hederaAccountId) target.hederaAccountId = hederaAccountId;
+  if (evmAddress) target.evmAddress = evmAddress;
+  if (ensName) target.ensName = ensName;
+  return { agentId: `account:${hederaAccountId || evmAddress.toLowerCase()}`, target };
+}
+
+app.post("/api/assessments", paymentGate("security_assessment", (req) => {
+  const t = assessmentTarget(req.body);
+  return typeof t === "string" ? t : null;
+}), (req, res) => {
+  const t = assessmentTarget(req.body);
+  if (typeof t === "string") return res.status(400).json({ error: t });
+  const job = createJob("security_assessment", t.agentId, res.locals.paymentId, t.target);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
