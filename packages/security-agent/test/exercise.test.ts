@@ -279,6 +279,34 @@ test("non-rotation decision stops the exercise cleanly", async () => {
   assert.ok(!events.some((e) => e.step === "guardian.rotate"));
 });
 
+test("executor mismatch refuses before any spend", async () => {
+  upsertAgent(agent);
+  const calls = { send: 0, propose: 0, provision: 0 };
+  const world = setupDeps(
+    fakeAtlas({
+      simulateAttackerWithdrawal: async () => {
+        calls.send += 1;
+        return tx("0xattack", "reverted");
+      },
+      provisionReplacementExecutor: async () => {
+        calls.provision += 1;
+        return { address: REPLACEMENT, fundingTx: tx("0xfund", "success") };
+      },
+    }),
+  );
+  world.vaultState = { ...world.vaultState, executor: REPLACEMENT };
+  const { emit } = collect();
+  const propose = async () => {
+    calls.propose += 1;
+    return rotateProposal();
+  };
+  await assert.rejects(
+    runRecoveryExercise("atlas", emit, { propose, buildPolicyContext: policyCtx }),
+    /not the registered executor/,
+  );
+  assert.deepEqual(calls, { send: 0, propose: 0, provision: 0 });
+});
+
 test("an agent that is not exercise-eligible is refused", async () => {
   upsertAgent({ ...agent, exerciseEligible: false });
   setupDeps(fakeAtlas());

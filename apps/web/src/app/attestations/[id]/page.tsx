@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
@@ -9,6 +9,32 @@ import { Panel, StateBox } from "@/components/panel";
 import { TxRow } from "@/components/txrow";
 import { formatHbar, formatTime, truncMiddle } from "@/lib/format";
 import type { AttestationVerification } from "@continuum/shared";
+
+type PqFields = {
+  statementHash?: string;
+  selfSignatureValid?: boolean;
+  /** older documents used this name */
+  signatureValid?: boolean;
+  matchesRotation?: boolean;
+};
+
+/** Older stored attestations used signatureValid; new ones use selfSignatureValid. */
+function pqSelfSignatureValid(pq: PqFields): boolean {
+  return pq.selfSignatureValid ?? pq.signatureValid ?? false;
+}
+
+function PqNote({ pq, stored }: { pq: PqFields; stored: "unknown" | "stored" | "missing" }) {
+  if (stored === "missing") {
+    return <p className="mt-1 text-xs text-ink-3">legacy: statement not stored</p>;
+  }
+  const sig = pqSelfSignatureValid(pq);
+  return (
+    <p className="mt-1 text-xs text-ink-3">
+      signature valid against the key that made it (that key is not anchored yet): {sig ? "yes" : "no"}; fields{" "}
+      {pq.matchesRotation ? "match" : "do not match"} the rotation.
+    </p>
+  );
+}
 
 function Checks({ checks }: { checks: { name: string; passed: boolean; detail: string }[] }) {
   const failed = checks.filter((c) => !c.passed);
@@ -42,6 +68,26 @@ function Checks({ checks }: { checks: { name: string; passed: boolean; detail: s
 export default function AttestationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const attestation = usePoll(() => api.attestation(id), 5000);
+  const pqHash = attestation.state === "ready" ? attestation.data.pqStatement?.statementHash : undefined;
+  const [pqStored, setPqStored] = useState<"unknown" | "stored" | "missing">("unknown");
+  useEffect(() => {
+    if (!pqHash) {
+      setPqStored("unknown");
+      return;
+    }
+    let cancelled = false;
+    setPqStored("unknown");
+    fetch(`/api/pq/statements/${pqHash}`, { cache: "no-store" })
+      .then((res) => {
+        if (!cancelled) setPqStored(res.status === 404 ? "missing" : res.ok ? "stored" : "unknown");
+      })
+      .catch(() => {
+        if (!cancelled) setPqStored("unknown");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pqHash]);
   const [verifyState, setVerifyState] = useState<
     | { state: "idle" }
     | { state: "loading" }
@@ -178,11 +224,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                         </a>
                       )}
                     </div>
-                    <p className="mt-1 text-xs text-ink-3">
-                      Signature {attestation.data.pqStatement.signatureValid ? "valid" : "invalid"}; fields{" "}
-                      {attestation.data.pqStatement.matchesRotation ? "match" : "do not match"} the rotation. Its public
-                      key is not anchored on chain yet.
-                    </p>
+                    <PqNote pq={attestation.data.pqStatement} stored={pqStored} />
                   </div>
                 )}
               </div>

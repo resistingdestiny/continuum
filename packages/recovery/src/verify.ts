@@ -56,6 +56,29 @@ function tokenIdFromAddress(addr: string): string {
   return addr;
 }
 
+const eqAddr = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Whether a statement names the rotation the chain recorded. Reads vault.executor() and
+ * credentialVersion(), and falls back to the ExecutorRotated event when a later rotation
+ * has already moved the vault on. Never compares the statement to the arguments it was built from.
+ */
+export function pqMatchesChain(args: {
+  statement: { vault: string; executionAccount: string; credentialVersion: number };
+  vault: string;
+  executor: string;
+  credentialVersion: bigint;
+  rotation?: { replacement: string; credentialVersion: bigint; vault: string };
+}): boolean {
+  const { statement, rotation } = args;
+  if (!eqAddr(statement.vault, args.vault)) return false;
+  const onCurrent =
+    eqAddr(statement.executionAccount, args.executor) && statement.credentialVersion === Number(args.credentialVersion);
+  if (onCurrent) return true;
+  if (!rotation || !eqAddr(rotation.vault, args.vault)) return false;
+  return eqAddr(statement.executionAccount, rotation.replacement) && statement.credentialVersion === Number(rotation.credentialVersion);
+}
+
 export const recoveryVerifier: RecoveryVerifier = {
   async verify(input: RecoveryVerificationInput) {
     const checks: Check[] = [];
@@ -421,11 +444,26 @@ export const recoveryVerifier: RecoveryVerifier = {
       push("identity_continuity", false, `ENS continuity check failed: ${(err as Error).message}`);
     }
 
+    let pqMatchesRotation: boolean | undefined;
+    if (input.pqStatement) {
+      pqMatchesRotation = pqMatchesChain({
+        statement: input.pqStatement,
+        vault,
+        executor: executor as string,
+        credentialVersion,
+        rotation:
+          rotationVersion !== undefined
+            ? { replacement: input.replacementExecutor, credentialVersion: rotationVersion, vault }
+            : undefined,
+      });
+    }
+
     return {
       passed: checks.every((c) => c.passed),
       checks,
       treasuryBalanceAfter,
       identityContinuityVerified: ensSkipped ? false : identityContinuityVerified,
+      pqMatchesRotation,
     };
   },
 };

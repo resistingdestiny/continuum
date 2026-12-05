@@ -234,7 +234,14 @@ export const RecoveryAttestation = z.object({
       publicKeyHash: z.string(),
       url: z.string().optional(),
       hcsUrl: z.string().optional(),
-      signatureValid: z.boolean(),
+      /** signature checks out under the key inside the statement; that key is not anchored yet */
+      selfSignatureValid: z.boolean().optional(),
+      /** older documents used this name for the same flag */
+      signatureValid: z.boolean().optional(),
+      /**
+       * statement names the executor and credential version the verifier read from the vault
+       * (or from the rotation event), not the values the statement was built with
+       */
       matchesRotation: z.boolean(),
     })
     .optional(),

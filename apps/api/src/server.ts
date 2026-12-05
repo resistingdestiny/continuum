@@ -215,27 +215,15 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
   res.status(500).json({ error: "internal error" });
 });
 
-/**
- * Jobs still queued or running belong to a previous process (jobs run in-process). Mark them
- * failed so the one-exercise-at-a-time rule cannot block the route forever after a restart.
- */
-function failInterruptedJobs(): number {
-  let n = 0;
-  for (const j of store.list<Job>("job", { limit: 500 })) {
-    if (j.status !== "queued" && j.status !== "running") continue;
-    const error = "interrupted by an API restart; start a new job";
-    store.update<Job>("job", j.jobId, (x) => ({ ...x, status: "failed", error, updatedAt: nowIso() }));
-    const ev: TimelineEvent = { at: nowIso(), step: "job.failed", title: `Job failed: ${error}`, status: "error" };
-    store.put("event", `${j.jobId}:${Date.now()}:restart`, { ...ev, jobId: j.jobId });
-    n++;
-  }
-  return n;
+const port = env.apiPort();
+if (!process.env.CONTINUUM_API_NO_LISTEN) {
+  app.listen(port, "127.0.0.1", () => void boot(port));
 }
 
-const port = env.apiPort();
-const interrupted = failInterruptedJobs();
-app.listen(port, "127.0.0.1", async () => {
-  console.log(`[api] continuum listening on 127.0.0.1:${port}`);
+async function boot(listenPort: number): Promise<void> {
+  console.log(`[api] continuum listening on 127.0.0.1:${listenPort}`);
+  const { failInterruptedJobs } = await import("./jobs.ts");
+  const interrupted = await failInterruptedJobs();
   if (interrupted > 0) console.log(`[api] marked ${interrupted} interrupted job(s) failed`);
   void runReconcile();
   setInterval(() => void runReconcile(), 5 * 60_000).unref();
@@ -249,4 +237,4 @@ app.listen(port, "127.0.0.1", async () => {
   } catch (e) {
     console.error("[api] agent registration skipped:", e instanceof Error ? e.message : e);
   }
-});
+}

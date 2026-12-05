@@ -1,5 +1,5 @@
 // packages/recovery: compromise exercise harness, independent verifier, attestations, HCS.
-export { recoveryVerifier } from "./verify.ts";
+export { recoveryVerifier, pqMatchesChain } from "./verify.ts";
 export {
   ACCEPTED_REJECTION_ERRORS,
   addressesEqual,

@@ -20,9 +20,9 @@ export interface PqStatementResult {
   publicKeyHash?: string;
   publishTxRef?: TxRef;
   /** ML-DSA-65 signature verifies under the statement's own key (the key is not anchored yet) */
-  signatureValid?: boolean;
-  /** statement names this vault, the new executor and the new credential version */
-  matchesRotation?: boolean;
+  selfSignatureValid?: boolean;
+  /** the signed statement, so the verifier can compare it to chain state itself */
+  statement?: { vault: string; executionAccount: string; credentialVersion: number };
 }
 
 /**
@@ -75,18 +75,13 @@ export async function maybeIssuePqStatement(args: {
       expectedNetwork: "hedera-testnet",
       minCredentialVersion: args.credentialVersion,
     });
-    const st = signed.statement;
-    const matchesRotation =
-      st.vault.toLowerCase() === args.vault.toLowerCase() &&
-      st.executionAccount.toLowerCase() === args.executionAccount.toLowerCase() &&
-      st.credentialVersion === args.credentialVersion;
     emit({
       step: "pq.statement",
       title: `PQ credential statement issued for the new executor; hashes on HCS (seq ${published.sequenceNumber})`,
       status: "success",
       txRef: published.txRef,
     });
-    return { statementHash: sHash, publicKeyHash: pHash, publishTxRef: published.txRef, signatureValid: check.valid, matchesRotation };
+    return { statementHash: sHash, publicKeyHash: pHash, publishTxRef: published.txRef, selfSignatureValid: check.valid, statement: signed.statement };
   } catch (e) {
     emit({ step: "pq.statement", title: `PQ credential statement skipped: ${(e as Error).message}`, status: "warning" });
     return {};

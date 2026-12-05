@@ -65,7 +65,24 @@ async function runRecoveryExerciseLocked(
   hooks: ExerciseHooks,
 ): Promise<{ incidentId: string; decisionId: string; attestationId?: string }> {
   const agent = requireAgent(agentId);
-  if (!agent.exerciseEligible) throw new Error(`Agent ${agentId} is not registered as exercise-eligible`);
+  if (!agent.exerciseEligible) {
+    emit({ step: "exercise.stop", title: `Agent ${agentId} is not registered as exercise-eligible`, status: "error" });
+    throw new Error(`Agent ${agentId} is not registered as exercise-eligible`);
+  }
+
+  // Preconditions that can refuse the run, before any spend: the simulation
+  // transaction, the model call, and provisioning a replacement key all come later.
+  const liveBefore = await readVaultState(agent.treasuryAddress);
+  if (liveBefore.executor.toLowerCase() !== agent.executionAccount.toLowerCase()) {
+    const title = `vault executor is ${liveBefore.executor}, not the registered executor ${agent.executionAccount}; not starting (sync the agent from the vault first)`;
+    emit({ step: "exercise.stop", title, status: "error" });
+    throw new Error(title);
+  }
+  if (liveBefore.network !== "hedera-testnet") {
+    const title = `vault network is ${liveBefore.network}; refusing to start`;
+    emit({ step: "exercise.stop", title, status: "error" });
+    throw new Error(title);
+  }
 
   // 1. Assess: captures the treasury balance before anything happens.
   const posture = await assessAgent(agentId, emit);
@@ -171,8 +188,7 @@ async function runRecoveryExerciseLocked(
     emit({ step: "policy.revalidate", title: "Policy approved the concrete replacement key", status: "success" });
 
     // 7. Guardian rotates atomically (revoke old + authorise new, same limits).
-    // A retry after an interrupted run must not rotate twice: the vault has to still be on
-    // the key this exercise started from.
+    // Re-read immediately before the signer: a concurrent change must not rotate twice.
     const live = await readVaultState(agent.treasuryAddress);
     if (live.executor.toLowerCase() !== previousExecutor.toLowerCase()) {
       throw new Error(
@@ -261,6 +277,7 @@ async function runRecoveryExerciseLocked(
       permittedOutflows: PERMITTED_PAYMENT_TINYBARS,
       ensUpdateTx: ensTx,
       attackTx: attackerTx,
+      pqStatement: pq.statement,
     });
     const failedChecks = verification.checks.filter((c) => !c.passed).map((c) => c.name);
     emit({
@@ -311,8 +328,8 @@ async function runRecoveryExerciseLocked(
               publicKeyHash: pq.publicKeyHash,
               url: `${env.publicApiBase()}/api/pq/statements/${pq.statementHash}`,
               hcsUrl: pq.publishTxRef?.url,
-              signatureValid: pq.signatureValid ?? false,
-              matchesRotation: pq.matchesRotation ?? false,
+              selfSignatureValid: pq.selfSignatureValid ?? false,
+              matchesRotation: verification.pqMatchesRotation ?? false,
             }
           : undefined,
       issuedAt: nowIso(),
