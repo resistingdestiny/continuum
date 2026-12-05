@@ -4,16 +4,16 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 
 | Component | Owner | Status | Blocker | Branch |
 |---|---|---|---|---|
-| Shared interfaces, root config, API wiring | lead (Claude) | in progress | | main |
-| Hedera accounts + funding | lead | in progress | | main |
-| Vault contract + deploy + TS client | Kimi 1 | not started | | ws/contracts |
-| Security agent (LLM + policy + orchestration) | Kimi 2 | not started | | ws/security-agent |
-| ENS identity | Kimi 3 | not started | Sepolia ETH requested from Ben 09:40Z | ws/identity |
-| x402 payments + ledger + purchase | Kimi 4 | not started | | ws/payments |
-| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | not started | | ws/recovery |
-| Frontend + deploy | Kimi 6 | not started | | ws/web |
-| DeFi execution | Kimi 7 | not started | | ws/defi |
-| Independent security review | reviewer | not started | | ws/review |
+| Shared interfaces, root config, API wiring | lead (Claude) | done; API wiring continues at integration | | main |
+| Hedera accounts + funding + HCS topic | lead | done 09:50Z: 7 ECDSA accounts (0.0.11743329-35), topic 0.0.11743343 | | main |
+| Vault contract + deploy + TS client | Kimi 1 | running since 09:43Z | | ws/contracts |
+| Security agent (LLM + policy + orchestration) | Kimi 2 | running since 09:43Z | | ws/security-agent |
+| ENS identity | Kimi 3 | running since 09:43Z | Sepolia ETH requested from Ben 09:40Z | ws/identity |
+| x402 payments + ledger + purchase | Kimi 4 | running since 09:43Z | | ws/payments |
+| Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
+| Frontend + deploy | Kimi 6 | running since 09:43Z | | ws/web |
+| DeFi execution | Kimi 7 | running since 09:43Z | | ws/defi |
+| Independent security review | Kimi 8 | running since 09:43Z | | ws/review |
 
 ## Integration checklist (definition of done)
 
