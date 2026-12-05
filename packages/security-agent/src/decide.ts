@@ -169,11 +169,19 @@ export interface DecideOptions {
   /** Replacement executor address when re-validating a rotation at action time. */
   replacementAddress?: EvmAddress;
   /** Override policy context construction (tests). */
-  buildPolicyContext?: (agentId: string, replacementAddress?: EvmAddress) => Promise<PolicyContext | PolicyValidationResult>;
+  buildPolicyContext?: (agentId: string, replacementAddress?: EvmAddress, excludeDecisionId?: string) => Promise<PolicyContext | PolicyValidationResult>;
   emit?: EmitFn;
 }
 
-export async function buildDefaultPolicyContext(agentId: string, replacementAddress?: EvmAddress): Promise<PolicyContext | PolicyValidationResult> {
+/**
+ * `excludeDecisionId` leaves one stored decision out of today's rotation count: the
+ * re-validation of a run must not count that run's own allowed decision against it.
+ */
+export async function buildDefaultPolicyContext(
+  agentId: string,
+  replacementAddress?: EvmAddress,
+  excludeDecisionId?: string,
+): Promise<PolicyContext | PolicyValidationResult> {
   const agent = getAgent(agentId);
   if (!agent) {
     return {
@@ -184,7 +192,9 @@ export async function buildDefaultPolicyContext(agentId: string, replacementAddr
   }
   try {
     const vaultState = await readVaultState(agent.treasuryAddress);
-    const decisions = store.list<SecurityDecision>("decision", { agentId });
+    const decisions = store
+      .list<SecurityDecision>("decision", { agentId })
+      .filter((d) => !excludeDecisionId || d.decisionId !== excludeDecisionId);
     return {
       agent,
       vaultState,

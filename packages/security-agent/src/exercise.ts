@@ -44,7 +44,11 @@ export interface ExerciseHooks {
   /** Override the LLM proposer (tests). */
   propose?: ProposeFn;
   /** Override policy context construction (tests). */
-  buildPolicyContext?: (agentId: string, replacementAddress?: string) => Promise<PolicyContext | import("@continuum/shared").PolicyValidationResult>;
+  buildPolicyContext?: (
+    agentId: string,
+    replacementAddress?: string,
+    excludeDecisionId?: string,
+  ) => Promise<PolicyContext | import("@continuum/shared").PolicyValidationResult>;
 }
 
 export async function runRecoveryExercise(
@@ -173,7 +177,12 @@ async function runRecoveryExerciseLocked(
 
     // Decision-time policy deferred the replacement checks; re-validate now
     // against the concrete address with a fresh vault read before any signer acts.
-    const ctxOrRejection = await (hooks.buildPolicyContext ?? buildDefaultPolicyContext)(agentId, replacement.address);
+    // This run's own allowed decision is already stored: leave it out of today's count.
+    const ctxOrRejection = await (hooks.buildPolicyContext ?? buildDefaultPolicyContext)(
+      agentId,
+      replacement.address as `0x${string}`,
+      decision.decisionId,
+    );
     const revalidation =
       "agent" in ctxOrRejection
         ? await validateAction("rotate_credentials", ctxOrRejection)
