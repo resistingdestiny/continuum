@@ -18,8 +18,14 @@ export function formatHbar(tinybars: string): string {
 }
 
 /** Format base units with a given decimal count as a plain decimal string. */
-export function formatBaseUnits(amount: string, decimals: number, asset: string): string {
-  const t = BigInt(amount || "0");
+export function formatBaseUnits(amount: string, decimals: number, asset: string, maxFrac?: number): string {
+  let t = BigInt(amount || "0");
+  if (maxFrac !== undefined && maxFrac < decimals) {
+    // Round half up to maxFrac digits (display only; the ledger keeps exact base units).
+    const step = 10n ** BigInt(decimals - maxFrac);
+    const sign = t < 0n ? -1n : 1n;
+    t = sign * (((sign * t) + step / 2n) / step) * step;
+  }
   const neg = t < 0n;
   const a = neg ? -t : t;
   const d = BigInt(decimals);

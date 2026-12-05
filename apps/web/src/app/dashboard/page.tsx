@@ -227,7 +227,7 @@ function CheckList({ checks }: { checks: { name: string; passed: boolean; detail
 }
 
 function JobStepper({ job }: { job: Job }) {
-  const steps = collapseTimeline(job.timeline);
+  const steps = collapseTimeline(job.timeline, job.status);
   return (
     <div className="rounded-xl border border-line bg-paper p-5">
       <div className="flex flex-wrap items-center gap-3">

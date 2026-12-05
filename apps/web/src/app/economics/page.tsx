@@ -49,7 +49,7 @@ export default function EconomicsPage() {
               />
               <MoneyCard
                 label="Network fees"
-                amount={formatBaseUnits(ledger.data.expenses.networkFees, ledger.data.assetDecimals, ledger.data.asset)}
+                amount={formatBaseUnits(ledger.data.expenses.networkFees, ledger.data.assetDecimals, ledger.data.asset, 2)}
               />
             </div>
             <p className="text-xs text-ink-3">As of {formatTime(ledger.data.asOf)}.</p>

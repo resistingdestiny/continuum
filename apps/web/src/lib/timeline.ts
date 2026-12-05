@@ -34,12 +34,23 @@ function checksOf(data: TimelineEvent["data"]): CheckRow[] {
   return out;
 }
 
-/** One row per step, in first-seen order, carrying the latest status. */
-export function collapseTimeline(timeline: TimelineEvent[]): CollapsedStep[] {
+/**
+ * One row per step occurrence, in order. A later event folds into an earlier row only when that
+ * row is still "running" for the same step (the running -> final pair); a step that happens again
+ * later in the job gets its own row, so times never run backwards.
+ * When the job has finished, a row that never got a final event is shown as done, not spinning.
+ */
+export function collapseTimeline(timeline: TimelineEvent[], jobStatus?: Job["status"]): CollapsedStep[] {
   const steps: CollapsedStep[] = [];
   for (const ev of timeline) {
     const checks = checksOf(ev.data);
-    const i = steps.findIndex((s) => s.step === ev.step);
+    let i = -1;
+    for (let k = steps.length - 1; k >= 0; k--) {
+      if (steps[k].step === ev.step && steps[k].latest.status === "running") {
+        i = k;
+        break;
+      }
+    }
     if (i >= 0) {
       const prev = steps[i];
       steps[i] = {
@@ -53,7 +64,10 @@ export function collapseTimeline(timeline: TimelineEvent[]): CollapsedStep[] {
       steps.push({ step: ev.step, latest: ev, firstAt: ev.at, txRef: ev.txRef, checks });
     }
   }
-  return steps;
+  const finished = jobStatus !== undefined && jobStatus !== "queued" && jobStatus !== "running";
+  if (!finished) return steps;
+  const settled: TimelineEvent["status"] = jobStatus === "succeeded" ? "success" : "info";
+  return steps.map((s) => (s.latest.status === "running" ? { ...s, latest: { ...s.latest, status: settled } } : s));
 }
 
 export function isPosture(v: unknown): v is SecurityPosture {
