@@ -26,6 +26,7 @@ import { validateAction, type PolicyContext } from "./policy.ts";
 import { signalToIncident, withEvidence } from "./monitor.ts";
 import { assessAgent } from "./assess.ts";
 import { requireAgent, upsertAgent } from "./registry.ts";
+import { maybeIssuePqStatement, maybeRunTreasuryCycle } from "./post-rotation.ts";
 
 const PERMITTED_PAYMENT_TINYBARS = 10_000_000n; // 0.1 HBAR
 
@@ -158,6 +159,9 @@ export async function runRecoveryExercise(
     });
     if (!paymentOk) throw new Error("permitted payment with the new executor failed");
 
+    // 10b. Treasury: one DeFi cycle under a "recovering" posture (non-fatal).
+    await maybeRunTreasuryCycle({ agentId, vault: agent.treasuryAddress, postureSummary: posture.summary, emit });
+
     // 11. ENS records point at the new executor.
     emit({ step: "ens.update", title: `Updating ENS records on ${agent.ensName}`, status: "running" });
     const identity = await getIdentity();
@@ -170,7 +174,19 @@ export async function runRecoveryExercise(
     emit({ step: "ens.update", title: "ENS execution record now names the new executor", status: "success", txRef: ensTx });
 
     // Registry follows the chain: the new executor is now the agent's execution account.
-    upsertAgent({ ...agent, executionAccount: replacement.address, credentialVersion: agent.credentialVersion + 1 });
+    const newCredentialVersion = agent.credentialVersion + 1;
+    upsertAgent({ ...agent, executionAccount: replacement.address, credentialVersion: newCredentialVersion });
+
+    // 11b. PQ credential statement for the new executor, hashes to HCS (non-fatal).
+    const pq = await maybeIssuePqStatement({
+      agentId,
+      ensName: agent.ensName,
+      vault: agent.treasuryAddress,
+      executionAccount: replacement.address,
+      credentialVersion: newCredentialVersion,
+      revokes: [previousExecutor],
+      emit,
+    });
 
     // 12. Independent verification (the verifier re-reads the chain itself).
     incident = setIncidentStatus(incident, "verifying");
@@ -218,7 +234,12 @@ export async function runRecoveryExercise(
       recoveryDurationMs: Date.now() - detectedAt,
       identityContinuityVerified: verification.identityContinuityVerified,
       testResult: verification.passed ? "passed" : "failed",
-      checks: verification.checks,
+      checks: [
+        ...verification.checks,
+        ...(pq.statementHash
+          ? [{ name: "pq_credential_statement", passed: true, detail: `PQ credential statement ${pq.statementHash} published to HCS (${pq.publishTxRef?.url ?? "no ref"}).` }]
+          : []),
+      ],
       issuedAt: nowIso(),
       expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
       limitations: [

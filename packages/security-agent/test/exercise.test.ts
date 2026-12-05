@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.CONTINUUM_DB = `/tmp/continuum-exercise-test-${process.pid}.db`;
+process.env.CONTINUUM_PQ_STATEMENTS = "0";
+process.env.CONTINUUM_DEFI_AFTER_RECOVERY = "0";
 
 import {
   store,
@@ -155,6 +157,9 @@ test("happy path: full rotation exercise with attestation", async () => {
   const incident = store.get<SecurityIncident>("incident", r.incidentId);
   assert.equal(incident?.status, "resolved");
   assert.equal(incident?.exercise, true);
+  // optional post-rotation steps are gated off here and must report as skipped
+  assert.ok(events.some((e) => e.step === "defi.treasury" && /skipped/i.test(e.title)), "treasury step skipped");
+  assert.ok(events.some((e) => e.step === "pq.statement" && /skipped/i.test(e.title)), "pq step skipped");
   assert.ok(store.get<SecurityDecision>("decision", r.decisionId));
   const att = store.get<RecoveryAttestation>("attestation", r.attestationId);
   assert.equal(att?.testResult, "passed");

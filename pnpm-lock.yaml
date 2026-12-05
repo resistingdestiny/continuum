@@ -211,12 +211,18 @@ importers:
       '@continuum/customer-agent':
         specifier: workspace:*
         version: link:../customer-agent
+      '@continuum/defi':
+        specifier: workspace:*
+        version: link:../defi
       '@continuum/identity':
         specifier: workspace:*
         version: link:../identity
       '@continuum/payments':
         specifier: workspace:*
         version: link:../payments
+      '@continuum/pq-identity':
+        specifier: workspace:*
+        version: link:../pq-identity
       '@continuum/recovery':
         specifier: workspace:*
         version: link:../recovery

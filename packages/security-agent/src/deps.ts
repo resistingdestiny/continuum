@@ -102,8 +102,11 @@ export async function getExternalInput(): Promise<ExternalInputPurchase | undefi
   if (overrides.externalInput) return overrides.externalInput;
   try {
     const mod = (await import("@continuum/payments")) as Record<string, unknown>;
-    const x = mod.externalInput as ExternalInputPurchase | undefined;
-    return x && typeof x.buy === "function" ? x : undefined;
+    const ready = mod.externalInput as ExternalInputPurchase | undefined;
+    if (ready && typeof ready.buy === "function") return ready;
+    const factory = mod.createExternalInput as (() => ExternalInputPurchase) | undefined;
+    const made = factory?.();
+    return made && typeof made.buy === "function" ? made : undefined;
   } catch {
     return undefined;
   }

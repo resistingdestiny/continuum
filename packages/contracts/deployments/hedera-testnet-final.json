@@ -1,0 +1,34 @@
+{
+  "network": "hedera-testnet",
+  "vault": "0xaa371836a5af0f049e32be72ddeb81a865610b4a",
+  "deployedAt": "2026-12-05T10:21:11.595Z",
+  "deployTx": "0xe2f2a3dfc1f21acede3c660eb691e019f7cab396cdf5ff8e92a0d17a5b0added",
+  "fundTx": "0x4fc4e5fe1fd9540c243443443c5c783cf66d32db5d5ddca51f8af8e1127c222c",
+  "associateTx": "0xace1079d3ff724976e91e3db975b1b41d880d4099f7f82229081e26b848e0a21",
+  "tokenLimitTx": "0x6d192a6e08c7b236eed516089f420ba9dcd0ce1878c7c57b5eca404f7560a8dd",
+  "constructorArgs": {
+    "recoveryAuthority": "0x317b775c4F851445Fe5EeF5d0c2Da3b6753bE555",
+    "guardian": "0x17db64b032fC5371bb09ef5B1b76eE288f9B0CCB",
+    "executor": "0xC6fc8e13c08d040C910eFf1D63C17367926b06AA",
+    "perTxLimit": "200000000",
+    "dailyLimit": "1000000000",
+    "allowedRecipients": [
+      "0xa1e4178340ef854bb3d127bcdba57a41dfcdf8df"
+    ],
+    "routers": [
+      "0x0000000000000000000000000000000000004b40"
+    ],
+    "tokens": [
+      "0x0000000000000000000000000000000000003aD2",
+      "0x0000000000000000000000000000000000068cDa"
+    ]
+  },
+  "tokenDailyLimits": {
+    "0x0000000000000000000000000000000000068cDa": "500000"
+  },
+  "fundedTinybars": "3000000000",
+  "urls": {
+    "contract": "https://hashscan.io/testnet/contract/0xaa371836a5af0f049e32be72ddeb81a865610b4a",
+    "deploy": "https://hashscan.io/testnet/transaction/0xe2f2a3dfc1f21acede3c660eb691e019f7cab396cdf5ff8e92a0d17a5b0added"
+  }
+}
