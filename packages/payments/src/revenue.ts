@@ -7,8 +7,14 @@
  * HBAR coming back from an account we paid, are left out.
  */
 import { hashscanAccountUrl, hashscanTxUrl } from "@continuum/shared";
-import { parentRecords, recordedKeys } from "./expenses.ts";
-import { loadAccountHistory, mirrorTxId, type MirrorTransaction } from "./mirror.ts";
+import { feeFor, parentRecords, recordedKeys } from "./expenses.ts";
+import {
+  loadAccountHistory,
+  mirrorTxId,
+  txPayerAccount,
+  type AccountHistorySource,
+  type MirrorTransaction,
+} from "./mirror.ts";
 
 export interface IncomingCredit {
   transactionId: string;
@@ -53,25 +59,29 @@ function netByAccount(tx: MirrorTransaction): Map<string, bigint> {
 }
 
 /**
- * HBAR that landed in `accountId` on one parent. The payer is the account with
- * the largest debit. A credit with no other debit has no payer.
+ * HBAR received by `accountId` on one parent. The amount starts as the net
+ * credit. When this account is the transaction payer, the fee it paid is added
+ * back, so the credit is the amount sent rather than the amount after the fee.
+ * The payer is the other account with the largest debit.
  */
 export function incomingCredit(tx: MirrorTransaction, accountId: string): CreditSource | undefined {
   if ((tx.nonce ?? 0) !== 0 || tx.result !== "SUCCESS") return undefined;
   const balances = netByAccount(tx);
   const landed = balances.get(accountId) ?? 0n;
   if (landed <= 0n) return undefined;
+  const paidFee = txPayerAccount(tx.transaction_id ?? "") === accountId ? feeFor(tx, accountId) : 0n;
+  const received = landed + paidFee;
   let payer: string | undefined;
   let largest = 0n;
-  for (const [account, amount] of balances) {
-    if (account === accountId || amount >= 0n) continue;
-    const debit = -amount;
+  for (const [account, net] of balances) {
+    if (account === accountId || net >= 0n) continue;
+    const debit = -net;
     if (debit > largest) {
       largest = debit;
       payer = account;
     }
   }
-  return { transactionId: tx.transaction_id, amount: landed, payer };
+  return { transactionId: tx.transaction_id, amount: received, payer };
 }
 
 /** Credits that count as received. Guardian credits and refunds of our outflows are left out. */
@@ -112,6 +122,8 @@ export async function readChainRevenue(
     recordedIds?: Iterable<string>;
     /** Transaction ids of recorded revenue the recheck still classes external. */
     recordedExternalIds?: Iterable<string>;
+    /** Shared with the expense read so both classify the same history. */
+    history?: AccountHistorySource;
     transactions?: MirrorTransaction[];
     truncated?: boolean;
   } = {},
@@ -119,7 +131,8 @@ export async function readChainRevenue(
   let txs = opts.transactions;
   let truncated = opts.truncated ?? false;
   if (!txs) {
-    const history = await loadAccountHistory(accountId, {
+    const source = opts.history ?? { load: loadAccountHistory };
+    const history = await source.load(accountId, {
       fromTimestamp: opts.fromTimestamp,
       maxPages: opts.maxPages,
     });

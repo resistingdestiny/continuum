@@ -12,6 +12,7 @@ import {
   mirrorTxId,
   pickConsensusTransaction,
   txPayerAccount,
+  type AccountHistorySource,
   type MirrorTransaction,
 } from "./mirror.ts";
 
@@ -233,10 +234,17 @@ export function inputSellersFrom(payees: string[]): Set<string> {
  */
 export async function readChainExpenses(
   accountId: string,
-  opts: { fromTimestamp?: string; sellers?: ReadonlySet<string>; maxPages?: number } = {},
+  opts: {
+    fromTimestamp?: string;
+    sellers?: ReadonlySet<string>;
+    maxPages?: number;
+    /** Shared with the revenue read so both classify the same history. */
+    history?: AccountHistorySource;
+  } = {},
 ): Promise<ChainExpenses> {
   const sellers = opts.sellers ?? configuredInputSellers();
-  const history = await loadAccountHistory(accountId, {
+  const source = opts.history ?? { load: loadAccountHistory };
+  const history = await source.load(accountId, {
     fromTimestamp: opts.fromTimestamp,
     maxPages: opts.maxPages,
   });
@@ -281,43 +289,15 @@ export function combineAccountExpenses(business: ChainExpenses, guardian?: Chain
   return { ...summary, window: business.window };
 }
 
-const CHAIN_CACHE_MS = 60_000;
-const chainCache = new Map<string, { at: number; value: ChainExpenses }>();
-const chainInflight = new Map<string, Promise<ChainExpenses>>();
-
-/** One key for the cache and the in-flight map: account, window, sellers, page cap. */
-export function chainCacheKey(
-  accountId: string,
-  opts: { fromTimestamp?: string; sellers?: ReadonlySet<string>; maxPages?: number } = {},
-): string {
-  const sellers = opts.sellers ? [...opts.sellers].sort().join(",") : "";
-  return `${accountId}|${opts.fromTimestamp ?? ""}|${sellers}|${opts.maxPages ?? ""}`;
-}
-
-/**
- * Same read as `readChainExpenses`, reused for 60 seconds per account and
- * window. A failed read is not stored, so the next call tries again.
- */
+/** Same read as `readChainExpenses`. The history source, not a second timer, decides reuse. */
 export async function loadChainExpenses(
   accountId: string,
-  opts: { fromTimestamp?: string; sellers?: ReadonlySet<string>; maxPages?: number } = {},
+  opts: {
+    fromTimestamp?: string;
+    sellers?: ReadonlySet<string>;
+    maxPages?: number;
+    history?: AccountHistorySource;
+  } = {},
 ): Promise<ChainExpenses> {
-  const key = chainCacheKey(accountId, opts);
-  const hit = chainCache.get(key);
-  if (hit && Date.now() - hit.at < CHAIN_CACHE_MS) return hit.value;
-  const pending = chainInflight.get(key);
-  if (pending) return pending;
-  const job = readChainExpenses(accountId, opts).then(
-    (value) => {
-      chainCache.set(key, { at: Date.now(), value });
-      chainInflight.delete(key);
-      return value;
-    },
-    (err: unknown) => {
-      chainInflight.delete(key);
-      throw err;
-    },
-  );
-  chainInflight.set(key, job);
-  return job;
+  return readChainExpenses(accountId, opts);
 }

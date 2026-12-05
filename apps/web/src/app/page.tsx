@@ -4,32 +4,18 @@ import Link from "next/link";
 import { useMemo } from "react";
 import { api } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
-import { erc8004IdOf, ensAppUrl, ENS_KEYS } from "@/lib/ens";
-import { EnsLivePanel } from "@/components/ens-panel";
-import { Panel } from "@/components/panel";
 import { CopyButton, StatusBadge } from "@/components/primitives";
 import { SeparationMap } from "@/components/separation-map";
 import { formatHbar } from "@/lib/format";
-import { COMPARISON_FOOTNOTE, COMPARISON_ROWS } from "@/lib/comparison";
+import { COMPARISON_FOOTNOTE, COMPARISON_ROWS, RECOVERY_TIME_LABEL } from "@/lib/comparison";
 import { recoveryTimeClaim } from "@/lib/judge-links";
 import { HirePipeline } from "@/components/diagrams/hire-pipeline";
-import { PermissionMatrix } from "@/components/diagrams/permission-matrix";
 import { RecoveryAnatomy } from "@/components/diagrams/recovery-anatomy";
-
-const CONTINUUM_TEXT_KEYS = [
-  ENS_KEYS.description,
-  ENS_KEYS.url,
-  ENS_KEYS.agentContext,
-  ENS_KEYS.agentEndpointWeb,
-  ENS_KEYS.attestationSigner,
-  ENS_KEYS.attestationTopic,
-] as const;
-const CONTINUUM_DATA_KEYS = [ENS_KEYS.paymentPreference] as const;
 
 function BehindCell({ row }: { row: (typeof COMPARISON_ROWS)[number] }) {
   return (
     <>
-      {row.label === "Time to recover" ? <RecoveryTime /> : row.behind}
+      {row.label === RECOVERY_TIME_LABEL ? <RecoveryTime /> : row.behind}
       {row.note && <sup className="ml-0.5 text-ink-3">{row.note}</sup>}
     </>
   );
@@ -58,21 +44,6 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
     </div>
   );
 }
-
-const steps = [
-  {
-    title: "Identity stays put",
-    body: "The agent's ENS name keeps resolving on Sepolia through every rotation. Whoever pays it can find it again.",
-  },
-  {
-    title: "Treasury is separated",
-    body: "Capital sits in a vault contract on Hedera. A guardian key can freeze the vault or replace its execution key. It cannot move funds itself, and any key it installs is still bound by the vault's allowlists and limits.",
-  },
-  {
-    title: "Execution is replaceable",
-    body: "The hot key does the daily work. If it leaks, Continuum swaps in a fresh key and proves the recovery on chain.",
-  },
-];
 
 export default function LandingPage() {
   const manifest = usePoll(api.services, 5000);
@@ -113,9 +84,8 @@ export default function LandingPage() {
               The security layer for the autonomous agent economy
             </h1>
             <p className="mt-5 max-w-xl text-base leading-relaxed text-ink-2">
-              Continuum is an autonomous security agent that other agents hire. It watches the
-              treasury, and when an execution key is compromised it replaces it and proves the
-              recovery with an on-chain attestation.
+              Agents hire Continuum to guard their treasury. When a key leaks, it swaps the key
+              and proves the recovery on chain.
             </p>
             {manifest.state === "ready" && manifest.data.ensName !== "unset" && (
               <p className="mt-4 flex flex-wrap items-center gap-2 text-sm text-ink-3">
@@ -171,9 +141,6 @@ export default function LandingPage() {
       <section>
         <div className="mb-3">
           <h2 className="text-xl font-semibold tracking-tight text-ink">One hot key vs. behind Continuum</h2>
-          <p className="mt-1 text-sm text-ink-3">
-            What a leaked execution key can do on its own, and what the vault still refuses.
-          </p>
         </div>
         <div className="space-y-3 sm:hidden">
           {COMPARISON_ROWS.map((row) => (
@@ -216,49 +183,21 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <PermissionMatrix />
-
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        {steps.map((s, i) => (
-          <div key={s.title} className="rounded-lg border border-line bg-paper p-5 transition-colors hover:border-line-2">
-            <div className="flex items-center justify-between">
-              <span className="mono text-xs text-accent">{String(i + 1).padStart(2, "0")}</span>
-              <span className="label">Step {i + 1}</span>
-            </div>
-            <h3 className="mt-3 text-base font-semibold text-ink">{s.title}</h3>
-            <p className="mt-1.5 text-sm leading-relaxed text-ink-3">{s.body}</p>
-          </div>
-        ))}
-      </section>
-
-      {manifest.state === "ready" && manifest.data.ensName !== "unset" && (
-        <Panel
-          title={`Continuum on ENS: ${manifest.data.ensName}`}
-          subtitle="resolved live from Sepolia in your browser, the same way any customer discovers us"
-          action={
-            <a
-              href={ensAppUrl(manifest.data.ensName)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-sm text-accent hover:underline"
-            >
-              app.ens.domains ↗
-            </a>
-          }
-        >
-          <EnsLivePanel
-            ensName={manifest.data.ensName}
-            textKeys={CONTINUUM_TEXT_KEYS}
-            dataKeys={CONTINUUM_DATA_KEYS}
-            agentIds={erc8004IdOf(manifest.data) ? [erc8004IdOf(manifest.data)!] : []}
-          />
-          {erc8004IdOf(manifest.data) && (
-            <p className="mt-2 text-sm text-ink-3">
-              ERC-8004 agent id: <span className="mono">{erc8004IdOf(manifest.data)}</span>
-            </p>
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-paper px-5 py-4">
+        <p className="text-sm text-ink-2">
+          Who can do what, every ENS record, and the evidence for each prize.
+        </p>
+        <div className="flex flex-wrap gap-3 text-sm">
+          <Link href="/judges" className="rounded-md bg-ink px-3 py-1.5 font-semibold text-bg hover:bg-white">
+            For judges
+          </Link>
+          {manifest.state === "ready" && manifest.data.ensName !== "unset" && (
+            <Link href={`/agents/${manifest.data.ensName}`} className="rounded-md border border-line-2 px-3 py-1.5 text-ink hover:bg-wash">
+              Live ENS records
+            </Link>
           )}
-        </Panel>
-      )}
+        </div>
+      </section>
     </div>
   );
 }
