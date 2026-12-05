@@ -26,9 +26,9 @@ Continuum is an autonomous security agent that other agents hire. It separates a
 | Atlas recovery authority | Hedera | Atlas owner, offline; never on Continuum's machines | everything on the vault: policy, allowlist, guardian, sweep HBAR and tokens |
 | Atlas executor (rotates) | Hedera | Atlas runtime keystore (in this demo, on Continuum's host: the harness plays Atlas) | `pay` allowlisted recipients within limits; DeFi actions |
 | Continuum guardian | Hedera | Continuum | `freeze`, `revokeExecutor`, `rotateExecutor` only. Cannot move funds directly, but an executor it installs can, within the vault's limits |
-| Continuum business account | Hedera | Continuum | receives x402 revenue, pays for inputs, publishes HCS (also the attestation topic's admin key) |
+| Continuum business account | Hedera | Continuum | receives x402 revenue, pays for inputs, publishes HCS (also the attestation topic's admin key); owns ERC-8004 agent 330 on Hedera |
 | Continuum attester | none (signing only) | Continuum | signs attestation evidence hashes (EIP-191) |
-| Atlas ENS controller | Sepolia | Atlas owner (demo: script-only key on Continuum's host) | owns `atlas` ENS name; approves Continuum's ENS operator as a record delegate |
+| Atlas ENS controller | Sepolia + Hedera | Atlas owner (demo: script-only key on Continuum's host) | owns `atlas` ENS name; approves Continuum's ENS operator as a record delegate; owns ERC-8004 agent 331 on Hedera and 11730 on Sepolia |
 | Continuum ENS controller | Sepolia | Continuum owner (script-only key) | owns Continuum's ENS name, and as parent controls the `atlas` subname |
 | Continuum ENS operator | Sepolia | Continuum | sets execution records on names that approved it as delegate |
 

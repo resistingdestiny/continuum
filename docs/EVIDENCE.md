@@ -48,7 +48,7 @@ IdentityRegistry: `0x8004A818BFB912233c491871b3d84c89A494BD9e` = Hedera contract
 | Agent | agentId | Owner | Registration tx |
 |---|---|---|---|
 | Continuum | 330 | `0x4795cdd6c3933ad406fb246700f0563d865f46a3` | [tx](https://hashscan.io/testnet/transaction/0x564ee4dd3f5d626a687a3329733e6aee0700a22c9773f39e4e3d036389ca5a81) |
-| Atlas | 331 | `0x317b775c4f851445fe5eef5d0c2da3b6753be555` | [tx](https://hashscan.io/testnet/transaction/0xfa3aea0870a41e64d55955b9a0463d3671dc71d53b2bd18e70221f8f0f201f76) |
+| Atlas | 331 | `0xbee4632b0b05a9bcd80a7e76254f96c34c86591c` (Atlas's ENS controller, since 2026-12-05; [transfer](https://hashscan.io/testnet/transaction/0x5aea14efba0793481e1705799e29b715fa2afad9081fa6edc948cf7661110c45)) | [tx](https://hashscan.io/testnet/transaction/0xfa3aea0870a41e64d55955b9a0463d3671dc71d53b2bd18e70221f8f0f201f76) |
 
 
 ## Recovery exercises

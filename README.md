@@ -101,6 +101,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for components, key separation 
 | Executor (agent, hot, replaceable) | pay allowlisted recipients within per-tx and daily limits; swap along allowlisted paths within the same limits, output to the vault | change anything, pay anyone else |
 | Guardian (Continuum) | freeze, revoke, rotate executor | move funds directly, change limits or allowlist, lift a freeze the owner set |
 | ENS operator (Continuum) | update the agent's execution records | transfer or change ownership of the name |
+| Atlas ENS controller (Atlas owner, script-only key) | own `atlas.continuum-security.eth` and Atlas's ERC-8004 identities (Hedera 331, Sepolia 11730) | anything on the vault |
+| Continuum business account (Continuum) | receive revenue, pay for inputs and fees, publish to HCS, own Continuum's ERC-8004 identity (Hedera 330) | anything on Atlas's vault or name |
 
 The LLM never holds or sees a key. It proposes one of `monitor`, `restrict_execution`, `rotate_credentials`
 or `require_approval`, and deterministic policy code checks the proposal before any signer is touched.
