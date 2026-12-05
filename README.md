@@ -22,6 +22,23 @@ counterparty can check before it transacts with them.
 > Live demo: https://continuum.benedictaltier.com
 > Status: hackathon prototype on testnets. Not production custody infrastructure. See [Limitations](#limitations).
 
+## Live on testnet
+
+| What | Where |
+|---|---|
+| Continuum's ENS name | [`continuum-security.eth`](https://sepolia.app.ens.domains/continuum-security.eth) (Sepolia, ENSv2) |
+| Protected demo agent | [`atlas.continuum-security.eth`](https://sepolia.app.ens.domains/atlas.continuum-security.eth) |
+| Atlas's vault (ContinuumVaultDefi) | [`0xaa371836a5af0f049e32be72ddeb81a865610b4a`](https://hashscan.io/testnet/contract/0xaa371836a5af0f049e32be72ddeb81a865610b4a) (Hedera testnet) |
+| Attestation topic (HCS) | [`0.0.11743343`](https://hashscan.io/testnet/topic/0.0.11743343) |
+| Continuum's business account | [`0.0.11743330`](https://hashscan.io/testnet/account/0.0.11743330) |
+| ERC-8004 identities (Hedera testnet registry) | Continuum agent 330, Atlas agent 331 |
+| Service manifest | https://continuum.benedictaltier.com/api/services |
+
+Every step of an exercise is a real transaction; the dashboard links each one. A full run (discovery,
+payment, compromise, decision, rotation, rejection of the old key, permitted payment, treasury step, ENS
+update, attestation) takes about 70 seconds. [docs/EVIDENCE.md](docs/EVIDENCE.md) is generated from live
+chain data and lists every contract, transaction and attestation.
+
 ## What the demo shows
 
 1. **Atlas**, a protected trading agent, resolves Continuum's ENS name and reads its service endpoint.
@@ -35,10 +52,20 @@ counterparty can check before it transacts with them.
 6. Continuum's guardian key rotates the vault's executor to a new key that Atlas generated itself.
    Continuum never sees Atlas's private keys.
 7. The old key tries again and is rejected. The new key makes a permitted payment and succeeds.
-8. Continuum updates Atlas's ENS execution records. The name does not change.
-9. An independent verifier re-reads Hedera and ENS state itself and checks every claim.
-10. Continuum signs an attestation and publishes its hash and evidence references to an HCS topic.
-11. The dashboard shows the timeline, every transaction link, and Continuum's revenue and costs.
+8. A treasury step reads the market and an oracle, the model proposes a small swap, a deterministic guard
+   checks it against the vault's limits and allowlists, and the new key executes it through the vault on
+   SaucerSwap. The output stays in the vault.
+9. Continuum updates Atlas's ENS execution records. The name does not change, and Continuum's ENS operator
+   is only delegated those execution records: it cannot change Atlas's treasury record.
+10. An independent verifier re-reads Hedera and ENS state itself and checks every claim.
+11. Continuum signs an attestation and publishes its hash and evidence references to an HCS topic, posts
+    ERC-8004 reputation feedback, and issues Atlas a post-quantum (ML-DSA-65) signed statement of its new
+    credential, with the statement hash on HCS.
+12. The dashboard shows the timeline, every transaction link, and Continuum's revenue and costs.
+
+Assessments are not limited to registered agents: any agent can pay 1 HBAR for a posture report on its own
+Hedera account (`{ "hederaAccountId": "0.0.x" }`). To enrich assessments, Continuum buys market data from
+other agents over x402 and records it as an expense.
 
 ## Architecture
 
@@ -91,8 +118,9 @@ agents the builders control.
 ```bash
 pnpm install
 cp .env.example .env   # fill in testnet accounts and keys
-pnpm --filter @continuum/api start      # API on 127.0.0.1:8790
+pnpm --filter @continuum/api start      # API on 127.0.0.1:8790 (API_PORT)
 pnpm --filter @continuum/web dev        # dashboard on 127.0.0.1:3790
+pnpm exec tsx scripts/e2e.ts http://127.0.0.1:8790   # full exercise against your own deployment
 ```
 
 ## Integrate your agent
@@ -111,9 +139,18 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
 - A compromised guardian key can rotate the executor to an attacker key. The attacker is then still bound by
   the vault's daily limit and allowlist, and the recovery authority can freeze, rotate back or sweep.
 - The recovery authority is a single key in this prototype. A multisig or threshold key is the obvious next step.
+- The vault's daily limit resets at midnight UTC, so up to twice the limit can leave across the boundary.
+  A rolling window is the fix.
+- For token-to-HBAR swaps the on-chain limit counts token units; the agent-side guard enforces HBAR value.
+- "External revenue" only counts payers whose funding history on the mirror node has no link to our own
+  accounts; anything unverifiable is counted as demo. Payments between our own accounts are always demo.
+- The post-quantum statement covers Continuum's claims about a credential. It does not make Hedera or
+  Ethereum accounts quantum-safe.
 
 ## How this was built
 
-Built during ETHGlobal Agentic Markets by a human lead with AI coding agents working in parallel
-workstreams. The agent briefs and planning documents are in [docs/agents](docs/agents) and
-[docs/research](docs/research).
+Built during ETHGlobal Agentic Markets. The design and decisions are the team's; the code was written
+with AI coding agents: Claude Code as integration lead and reviewer, and Kimi K3 agents for the parallel
+workstreams (contracts, security agent, identity, payments, recovery, web, DeFi, post-quantum statements,
+independent security review). The briefs each agent worked from are in [docs/agents](docs/agents),
+research notes in [docs/research](docs/research), and the internal review in [docs/review](docs/review).
