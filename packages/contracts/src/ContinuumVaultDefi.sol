@@ -24,10 +24,15 @@ interface IHederaTokenService {
 /// @notice Extends ContinuumVault with guard-railed DeFi swaps through allowlisted routers.
 ///  - The recovery authority allowlists routers and swappable tokens.
 ///  - The executor can only swap along allowlisted paths, with output always back to the
-///    vault, and every swap consumes the same per-tx / daily limits as payments. For
-///    token->hbar swaps `amountIn` is denominated in token units, so the limits act as a
-///    per-tx and daily activity budget on the input side of each swap.
+///    vault. HBAR->token swaps consume the same tinybar per-tx / daily limits as payments.
+///    Token->hbar swaps consume a separate per-token daily limit (`tokenDailyLimit`,
+///    token-denominated, own UTC day window) set by the recovery authority; a token
+///    without a limit set cannot be swapped back to HBAR (default deny).
 ///  - The guardian's freeze also halts swaps. The guardian still cannot move funds.
+/// @dev minOut must be non-zero and is computed off-chain from a fresh quote with max
+/// slippage. A compromised executor could still accept a bad price by passing a low
+/// minOut; the damage is bounded by the per-tx/daily HBAR limits on the way in and by
+/// the per-token daily limit on the way out.
 contract ContinuumVaultDefi is ContinuumVault {
     bytes32 public constant ACTION_SWAP_HBAR_FOR_TOKENS = bytes32("SWAP_HBAR_FOR_TOKENS");
     bytes32 public constant ACTION_SWAP_TOKENS_FOR_HBAR = bytes32("SWAP_TOKENS_FOR_HBAR");
@@ -41,13 +46,21 @@ contract ContinuumVaultDefi is ContinuumVault {
     address[] private _allowedRouters;
     address[] private _allowedTokens;
 
+    /// @notice per-token daily swap-out budget, in the token's smallest units
+    mapping(address => uint256) public tokenDailyLimit;
+    mapping(address => uint256) private _tokenSpent;
+    mapping(address => uint256) private _tokenSpentDay;
+
     event RouterAllowed(address indexed router, bool allowed);
     event TokenAllowed(address indexed token, bool allowed);
+    event TokenLimitChanged(address indexed token, uint256 perDay);
 
     error RouterNotAllowed(address router);
     error TokenNotAllowed(address token);
     error InvalidPath();
     error DeadlineExpired();
+    error MinOutRequired();
+    error TokenDailyLimitExceeded(uint256 wouldSpend, uint256 limit);
     error NotExecutorOrRecovery();
     error HtsCallFailed(int64 responseCode);
 
@@ -90,6 +103,19 @@ contract ContinuumVaultDefi is ContinuumVault {
         _setTokenAllowed(token, allowed);
     }
 
+    /// @notice Set the per-day budget (token smallest units) for swapping `token` back
+    /// to HBAR. Zero (the default) denies token->hbar swaps of that token.
+    function setTokenLimit(address token, uint256 perDay) external onlyRecovery {
+        if (!isAllowedToken[token]) revert TokenNotAllowed(token);
+        tokenDailyLimit[token] = perDay;
+        emit TokenLimitChanged(token, perDay);
+    }
+
+    /// @notice Token units consumed against `tokenDailyLimit` in the current UTC day window.
+    function currentTokenSpent(address token) external view returns (uint256) {
+        return block.timestamp / 1 days == _tokenSpentDay[token] ? _tokenSpent[token] : 0;
+    }
+
     /// @notice Associate the vault with an HTS token so it can receive swap output.
     /// Callable by the recovery authority or the executor; token must be allowlisted.
     function associateToken(address token) external onlyExecutorOrRecovery {
@@ -99,6 +125,7 @@ contract ContinuumVaultDefi is ContinuumVault {
     }
 
     /// @notice Swap vault HBAR (tinybars) for an allowlisted token; output stays in the vault.
+    /// `minOut` is the slippage floor from a fresh off-chain quote and must be non-zero.
     function swapExactHbarForTokens(address router, uint256 amountIn, uint256 minOut, address[] calldata path, uint256 deadline)
         external
         nonReentrant
@@ -106,6 +133,7 @@ contract ContinuumVaultDefi is ContinuumVault {
     {
         _requireExecutorActive();
         _checkSwap(router, path, deadline);
+        if (minOut == 0) revert MinOutRequired();
         _consumeLimits(amountIn);
         uint256[] memory amounts =
             ISaucerV1Router(router).swapExactETHForTokens{value: amountIn}(minOut, path, address(this), deadline);
@@ -114,6 +142,7 @@ contract ContinuumVaultDefi is ContinuumVault {
     }
 
     /// @notice Swap an allowlisted token held by the vault back to HBAR; output stays in the vault.
+    /// Consumes the token-denominated `tokenDailyLimit`, not the tinybar payment limits.
     function swapExactTokensForHbar(address router, uint256 amountIn, uint256 minOut, address[] calldata path, uint256 deadline)
         external
         nonReentrant
@@ -121,7 +150,8 @@ contract ContinuumVaultDefi is ContinuumVault {
     {
         _requireExecutorActive();
         _checkSwap(router, path, deadline);
-        _consumeLimits(amountIn);
+        if (minOut == 0) revert MinOutRequired();
+        _consumeTokenLimit(path[0], amountIn);
         int64 rc = HTS.approve(path[0], router, amountIn);
         if (rc != HTS_SUCCESS) revert HtsCallFailed(rc);
         uint256[] memory amounts = ISaucerV1Router(router).swapExactTokensForETH(amountIn, minOut, path, address(this), deadline);
@@ -139,6 +169,15 @@ contract ContinuumVaultDefi is ContinuumVault {
         for (uint256 i = 0; i < path.length; i++) {
             if (!isAllowedToken[path[i]]) revert TokenNotAllowed(path[i]);
         }
+    }
+
+    function _consumeTokenLimit(address token, uint256 amount) internal {
+        uint256 limit = tokenDailyLimit[token];
+        uint256 day = block.timestamp / 1 days;
+        uint256 spent = day == _tokenSpentDay[token] ? _tokenSpent[token] : 0;
+        if (spent + amount > limit) revert TokenDailyLimitExceeded(spent + amount, limit);
+        _tokenSpentDay[token] = day;
+        _tokenSpent[token] = spent + amount;
     }
 
     function _setRouterAllowed(address router, bool allowed) internal {

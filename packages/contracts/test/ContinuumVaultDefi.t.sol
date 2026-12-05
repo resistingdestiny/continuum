@@ -142,6 +142,8 @@ contract ContinuumVaultDefiTest is Test {
     function testExecutorCanSwapTokensForHbar() public {
         vm.prank(executor);
         vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
+        vm.prank(recovery);
+        vault.setTokenLimit(address(sauce), 60e8);
         uint256 before = address(vault).balance;
         vm.prank(executor);
         vm.expectEmit(true, true, true, true);
@@ -156,6 +158,77 @@ contract ContinuumVaultDefiTest is Test {
         vm.prank(executor);
         vm.expectRevert("MIN_OUT");
         vault.swapExactHbarForTokens(address(router), 1e8, 200e8, hbarToSauce(), block.timestamp + 300);
+    }
+
+    function testRevertMinOutZero() public {
+        vm.prank(executor);
+        vm.expectRevert(ContinuumVaultDefi.MinOutRequired.selector);
+        vault.swapExactHbarForTokens(address(router), 1e8, 0, hbarToSauce(), block.timestamp + 300);
+        vm.prank(recovery);
+        vault.setTokenLimit(address(sauce), 100e8);
+        vm.prank(executor);
+        vm.expectRevert(ContinuumVaultDefi.MinOutRequired.selector);
+        vault.swapExactTokensForHbar(address(router), 1e8, 0, sauceToHbar(), block.timestamp + 300);
+    }
+
+    // ---------- token daily limit (token->hbar direction) ----------
+
+    function testTokenLimitDefaultDeny() public {
+        vm.prank(executor);
+        vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
+        vm.prank(executor);
+        vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.TokenDailyLimitExceeded.selector, 5e8, 0));
+        vault.swapExactTokensForHbar(address(router), 5e8, 1, sauceToHbar(), block.timestamp + 300);
+    }
+
+    function testTokenDailyLimitEnforced() public {
+        vm.prank(executor);
+        vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
+        vm.prank(recovery);
+        vault.setTokenLimit(address(sauce), 60e8);
+        vm.prank(executor);
+        vault.swapExactTokensForHbar(address(router), 5e8, 1, sauceToHbar(), block.timestamp + 300);
+        assertEq(vault.currentTokenSpent(address(sauce)), 5e8);
+        vm.prank(executor);
+        vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.TokenDailyLimitExceeded.selector, 65e8, 60e8));
+        vault.swapExactTokensForHbar(address(router), 60e8, 1, sauceToHbar(), block.timestamp + 300);
+    }
+
+    function testTokenLimitDayRollover() public {
+        vm.prank(executor);
+        vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
+        vm.prank(recovery);
+        vault.setTokenLimit(address(sauce), 60e8);
+        vm.prank(executor);
+        vault.swapExactTokensForHbar(address(router), 60e8, 1, sauceToHbar(), block.timestamp + 300);
+        assertEq(vault.currentTokenSpent(address(sauce)), 60e8);
+        vm.warp(block.timestamp + 1 days);
+        assertEq(vault.currentTokenSpent(address(sauce)), 0);
+        vm.prank(executor);
+        vault.swapExactTokensForHbar(address(router), 35e8, 1, sauceToHbar(), block.timestamp + 300);
+        assertEq(vault.currentTokenSpent(address(sauce)), 35e8);
+    }
+
+    function testOnlyRecoverySetsTokenLimit() public {
+        vm.prank(attacker);
+        vm.expectRevert(IContinuumVault.NotRecoveryAuthority.selector);
+        vault.setTokenLimit(address(sauce), 1);
+        MockERC20 random = new MockERC20();
+        vm.prank(recovery);
+        vm.expectRevert(abi.encodeWithSelector(ContinuumVaultDefi.TokenNotAllowed.selector, address(random)));
+        vault.setTokenLimit(address(random), 1);
+        vm.prank(recovery);
+        vm.expectEmit(true, false, false, true);
+        emit ContinuumVaultDefi.TokenLimitChanged(address(sauce), 42);
+        vault.setTokenLimit(address(sauce), 42);
+        assertEq(vault.tokenDailyLimit(address(sauce)), 42);
+    }
+
+    function testHbarSwapUnaffectedByTokenLimit() public {
+        // no token limit set: hbar->token still works (tinybar limits only)
+        vm.prank(executor);
+        vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
+        assertEq(sauce.balanceOf(address(vault)), 100e8);
     }
 
     // ---------- guardrails ----------
