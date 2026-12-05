@@ -1,11 +1,12 @@
 /**
  * Read-only re-verification of a completed recovery exercise against live chain data.
- * Defaults are the tx set of job_52fcde3eabc241fa (attestation att_7602f8f7f25a4285),
- * reconstructed from the vault's mirror-node history. No keys, no transactions, no writes.
+ * Defaults are the published example on the live vault. No keys, no transactions, no writes.
  *
  * Run: pnpm exec tsx packages/recovery/scripts/reverify.ts [--vault 0x... --previous 0x...
- *      --replacement 0x... --rotation 0x... --rejected 0x... --permitted 0x...
- *      --before <tinybars> --outflows <tinybars> --ens <name>]
+ *      --replacement 0x... --rotation 0x... --rejected 0x... --permitted 0x... --ens <name>]
+ *
+ * --before and --outflows are accepted but ignored: the verifier reads the pre-rotation
+ * balance and the outflows from the mirror node itself.
  */
 import { loadEnv, type EvmAddress, type TxRef } from "@continuum/shared";
 import { recoveryVerifier } from "../src/verify.ts";

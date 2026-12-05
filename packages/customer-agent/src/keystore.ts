@@ -61,7 +61,8 @@ export class Keystore {
   }
 
   has(address: EvmAddress): boolean {
-    return address in this.data.keys;
+    // `in` is true for inherited names ("toString", "constructor") on a JSON-parsed object.
+    return Object.hasOwn(this.data.keys, address);
   }
 
   status(address: EvmAddress): KeyStatus | undefined {

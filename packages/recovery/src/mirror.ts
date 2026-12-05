@@ -70,10 +70,18 @@ export async function getTokenInfo(idOrEvm: string): Promise<{ tokenId: string; 
   }
 }
 
+export interface MirrorTransfer {
+  account: string;
+  amount: number;
+}
+
 export interface MirrorTransaction {
   transaction_id: string;
+  name?: string;
   result: string; // e.g. "SUCCESS"
   consensus_timestamp: string;
+  transfers?: MirrorTransfer[];
+  transaction_hash?: string;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -116,6 +124,45 @@ export async function getHederaTransaction(txId: string): Promise<MirrorTransact
   const tx = res.transactions[0];
   if (!tx) throw new Error(`mirror node returned no transaction for ${txId}`);
   return tx;
+}
+
+/** Resolve an EVM address or account id to a `0.0.x` account id (needed for transfer queries). */
+export async function getAccountId(idOrEvm: string): Promise<string> {
+  if (/^0\.0\.\d+$/.test(idOrEvm)) return idOrEvm;
+  const res = await mirrorGet<{ account: string }>(`/api/v1/accounts/${encodeURIComponent(idOrEvm)}`);
+  if (!res.account) throw new Error(`mirror node returned no account id for ${idOrEvm}`);
+  return res.account;
+}
+
+/**
+ * HBAR transfers that touched an account, newest last. `timestampLt` is exclusive
+ * (consensus timestamp strictly before the bound). Amounts are tinybars.
+ */
+export async function getAccountTransfers(
+  accountId: string,
+  opts: { timestampLt?: string } = {},
+): Promise<{ consensusTimestamp: string; amount: bigint; result: string }[]> {
+  let path =
+    `/api/v1/transactions?account.id=${encodeURIComponent(accountId)}&limit=100&order=asc` +
+    (opts.timestampLt ? `&timestamp=lt:${opts.timestampLt}` : "");
+  const out: { consensusTimestamp: string; amount: bigint; result: string }[] = [];
+  while (path) {
+    const res = await mirrorGet<{ transactions: MirrorTransaction[]; links?: { next?: string | null } }>(path, {
+      retries: 2,
+      delayMs: 1_000,
+    });
+    for (const tx of res.transactions) {
+      let amount = 0n;
+      for (const t of tx.transfers ?? []) {
+        if (t.account === accountId) amount += BigInt(t.amount);
+      }
+      if (amount !== 0n || (tx.transfers ?? []).some((t) => t.account === accountId)) {
+        out.push({ consensusTimestamp: tx.consensus_timestamp, amount, result: tx.result });
+      }
+    }
+    path = res.links?.next ?? "";
+  }
+  return out;
 }
 
 export function getTopicMessage(topicId: string, sequenceNumber: number): Promise<MirrorTopicMessage> {

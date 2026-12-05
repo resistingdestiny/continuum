@@ -1,0 +1,160 @@
+/**
+ * Pure checks the verifier and attestation service share. Kept free of network calls
+ * so the security boundaries can be tested without a chain.
+ */
+import { decodeErrorResult, type Hex, type Log } from "viem";
+import type { RecoveryAttestation, TxRef } from "@continuum/shared";
+import { VAULT_ABI } from "./vault-abi.ts";
+
+const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Reverts the verifier accepts as proof the old authority was rejected by the vault. */
+export const ACCEPTED_REJECTION_ERRORS = ["NotExecutor", "RecipientNotAllowed"] as const;
+
+export function addressesEqual(a: string, b: string): boolean {
+  return eq(a, b);
+}
+
+/** Keep only logs emitted by the vault. An identical event from another contract must not count. */
+export function vaultLogs<T extends { address: string }>(logs: T[] | undefined, vault: string): T[] {
+  return (logs ?? []).filter((l) => eq(l.address, vault));
+}
+
+export function toViemLogs(logs: { address: string; data: string; topics: string[] }[]): Log[] {
+  return logs.map((l) => ({
+    address: l.address as Hex,
+    data: l.data as Hex,
+    topics: l.topics as [Hex, ...Hex[]],
+  })) as unknown as Log[];
+}
+
+export interface DecodedRevert {
+  errorName: string;
+  /** True only for NotExecutor or RecipientNotAllowed. Any other failure is not a rejection. */
+  accepted: boolean;
+}
+
+/**
+ * Decode mirror-node revert data. Hedera returns the selector (and args) as hex, e.g.
+ * `0xc32d1d76` for NotExecutor. A non-hex or unknown payload is not an accepted rejection.
+ */
+export function decodeVaultRevert(errorMessage: string | null | undefined): DecodedRevert | undefined {
+  if (!errorMessage) return undefined;
+  const hex = errorMessage.startsWith("0x") ? errorMessage : `0x${errorMessage}`;
+  if (!/^0x[0-9a-fA-F]*$/.test(hex) || (hex.length - 2) % 2 !== 0 || hex.length < 10) return undefined;
+  try {
+    const decoded = decodeErrorResult({ abi: VAULT_ABI, data: hex as Hex });
+    const accepted = (ACCEPTED_REJECTION_ERRORS as readonly string[]).includes(decoded.errorName);
+    return { errorName: decoded.errorName, accepted };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Tinybar flows recorded by the vault's own events. Caller-supplied outflow figures are
+ * not used. Payments and sweeps leave the vault; deposits enter it. HBAR spent on
+ * hbar->token swaps is an outflow; HBAR received from token->hbar swaps is an inflow.
+ */
+export function sumVaultFlows(events: {
+  payments: { amount: bigint }[];
+  deposits?: { amount: bigint }[];
+  sweeps?: { amount: bigint }[];
+  defi: { action: Hex; amountIn: bigint; amountOut: bigint; target: string }[];
+  swapHbarForTokens: Hex;
+  swapTokensForHbar: Hex;
+}): {
+  paymentOut: bigint;
+  depositIn: bigint;
+  sweepOut: bigint;
+  defiHbarOut: bigint;
+  defiHbarIn: bigint;
+  tokensBought: Map<string, { hbarIn: bigint; units: bigint }>;
+} {
+  let paymentOut = 0n;
+  for (const p of events.payments) paymentOut += p.amount;
+  let depositIn = 0n;
+  for (const d of events.deposits ?? []) depositIn += d.amount;
+  let sweepOut = 0n;
+  for (const s of events.sweeps ?? []) sweepOut += s.amount;
+  let defiHbarOut = 0n;
+  let defiHbarIn = 0n;
+  const tokensBought = new Map<string, { hbarIn: bigint; units: bigint }>();
+  for (const ev of events.defi) {
+    const action = ev.action.toLowerCase();
+    const target = ev.target.toLowerCase();
+    if (action === events.swapHbarForTokens.toLowerCase()) {
+      defiHbarOut += ev.amountIn;
+      const cur = tokensBought.get(target) ?? { hbarIn: 0n, units: 0n };
+      tokensBought.set(target, { hbarIn: cur.hbarIn + ev.amountIn, units: cur.units + ev.amountOut });
+    } else if (action === events.swapTokensForHbar.toLowerCase()) {
+      defiHbarIn += ev.amountOut;
+    }
+  }
+  return { paymentOut, depositIn, sweepOut, defiHbarOut, defiHbarIn, tokensBought };
+}
+
+/**
+ * Balance immediately before `beforeTimestamp`, summed from the account's own transfers.
+ * Only successful transfers count. This is the mirror-node source of truth; a caller-supplied
+ * "balance before" is ignored.
+ */
+export function balanceBeforeTimestamp(
+  transfers: { consensusTimestamp: string; amount: bigint; result: string }[],
+  beforeTimestamp: string,
+): bigint {
+  let balance = 0n;
+  for (const t of transfers) {
+    if (t.consensusTimestamp >= beforeTimestamp) continue;
+    if (t.result !== "SUCCESS") continue;
+    balance += t.amount;
+  }
+  return balance;
+}
+
+/** Compact HCS txs map, matching what attestationService publishes. */
+export function anchoredTxIds(att: Pick<
+  RecoveryAttestation,
+  "revocationTransaction" | "replacementTransaction" | "verificationTransaction" | "rejectedOldAuthorityTransaction" | "ensUpdateTransaction"
+>): Record<string, string> {
+  return {
+    rev: att.revocationTransaction.id,
+    rot: att.replacementTransaction.id,
+    pay: att.verificationTransaction.id,
+    ...(att.rejectedOldAuthorityTransaction ? { rej: att.rejectedOldAuthorityTransaction.id } : {}),
+    ...(att.ensUpdateTransaction ? { ens: att.ensUpdateTransaction.id } : {}),
+  };
+}
+
+export interface AnchoredTxCheck {
+  passed: boolean;
+  detail: string;
+}
+
+/** The HCS message must name the same tx ids the attestation's TxRefs name. */
+export function compareAnchoredTxs(
+  decodedTxs: unknown,
+  att: Pick<
+    RecoveryAttestation,
+    "revocationTransaction" | "replacementTransaction" | "verificationTransaction" | "rejectedOldAuthorityTransaction" | "ensUpdateTransaction"
+  >,
+): AnchoredTxCheck {
+  if (!decodedTxs || typeof decodedTxs !== "object" || Array.isArray(decodedTxs)) {
+    return { passed: false, detail: "HCS message has no txs map" };
+  }
+  const expected = anchoredTxIds(att);
+  const got = decodedTxs as Record<string, unknown>;
+  const mismatches: string[] = [];
+  for (const [key, id] of Object.entries(expected)) {
+    if (got[key] !== id) mismatches.push(`${key}: anchored ${String(got[key])} != attestation ${id}`);
+  }
+  for (const key of Object.keys(got)) {
+    if (!(key in expected)) mismatches.push(`${key}: anchored but not in the attestation`);
+  }
+  if (mismatches.length) return { passed: false, detail: mismatches.join("; ") };
+  return { passed: true, detail: `anchored txs match (${Object.keys(expected).join(", ")})` };
+}
+
+export function txIdOf(ref: Pick<TxRef, "id" | "evmHash">): string {
+  return ref.evmHash ?? ref.id;
+}

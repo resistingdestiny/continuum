@@ -5,7 +5,8 @@
  * the HCS message and every referenced transaction from the mirror node.
  */
 import { privateKeyToAccount } from "viem/accounts";
-import { recoverMessageAddress, type Hex } from "viem";
+import { createPublicClient, http, recoverMessageAddress, type Hex } from "viem";
+import { sepolia } from "viem/chains";
 import {
   env,
   hashscanTopicUrl,
@@ -19,6 +20,7 @@ import {
   type TxRef,
 } from "@continuum/shared";
 import type { AttestationService } from "@continuum/shared";
+import { compareAnchoredTxs } from "./boundaries.ts";
 import { publishTopicMessage } from "./hcs.ts";
 import { getContractResult, getHederaTransaction, getTopicMessage } from "./mirror.ts";
 
@@ -74,6 +76,14 @@ function compactHcsMessage(att: RecoveryAttestation, signature: string, evidence
 async function checkTxRef(ref: TxRef): Promise<{ passed: boolean; detail: string }> {
   try {
     const idOrHash = ref.evmHash ?? ref.id;
+    if (ref.network === "sepolia") {
+      if (!idOrHash.startsWith("0x")) return { passed: false, detail: `sepolia tx ${ref.id} has no evm hash` };
+      const client = createPublicClient({ chain: sepolia, transport: http(env.sepoliaRpcUrl()) });
+      const receipt = await client.getTransactionReceipt({ hash: idOrHash as Hex });
+      const result = receipt.status === "success" ? "SUCCESS" : "reverted";
+      const ok = ref.status === "success" ? result === "SUCCESS" : ref.status === "reverted" ? result !== "SUCCESS" : true;
+      return { passed: ok, detail: `sepolia receipt status=${receipt.status} for ${idOrHash} (claimed ${ref.status})` };
+    }
     const result = idOrHash.startsWith("0x")
       ? (await getContractResult(idOrHash)).result
       : (await getHederaTransaction(idOrHash)).result;
@@ -84,7 +94,7 @@ async function checkTxRef(ref: TxRef): Promise<{ passed: boolean; detail: string
       detail: `mirror node reports result=${result} for ${idOrHash} (claimed ${ref.status})`,
     };
   } catch (err) {
-    return { passed: false, detail: `could not confirm ${ref.id} on mirror node: ${(err as Error).message}` };
+    return { passed: false, detail: `could not confirm ${ref.id} on its network: ${(err as Error).message}` };
   }
 }
 
@@ -164,11 +174,13 @@ export const attestationService: AttestationService = {
       const hashOk = decoded.evidenceHash === attestation.evidenceHash;
       const sigOk = decoded.signature === attestation.signature;
       const idOk = decoded.attestationId === attestation.attestationId;
+      const txs = compareAnchoredTxs(decoded.txs, attestation);
       push(
         "hcs_message",
-        hashOk && sigOk && idOk,
+        hashOk && sigOk && idOk && txs.passed,
         `topic ${attestation.hcsReference.topicId} seq ${msg.sequence_number} consensus ${msg.consensus_timestamp}: ` +
-          `id=${idOk ? "match" : "MISMATCH"}, hash=${hashOk ? "match" : "MISMATCH"}, signature=${sigOk ? "match" : "MISMATCH"}`,
+          `id=${idOk ? "match" : "MISMATCH"}, hash=${hashOk ? "match" : "MISMATCH"}, ` +
+          `signature=${sigOk ? "match" : "MISMATCH"}, txs=${txs.passed ? "match" : "MISMATCH"} (${txs.detail})`,
       );
     } catch (err) {
       push("hcs_message", false, `HCS read-back failed: ${(err as Error).message}`);
