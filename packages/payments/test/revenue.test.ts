@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { MirrorTransaction } from "../src/mirror.ts";
+import { classifyDebit, readChainExpenses } from "../src/expenses.ts";
 import { incomingCredit, readChainRevenue, selectCredits } from "../src/revenue.ts";
 
 const BUSINESS = "0.0.5001";
@@ -14,6 +15,26 @@ const SELLER = "0.0.4242";
 function tx(partial: Partial<MirrorTransaction> & { transaction_id: string }): MirrorTransaction {
   return { result: "SUCCESS", nonce: 0, ...partial };
 }
+
+test("a credit the account itself paid includes the fee already counted as an expense", () => {
+  const selfPaid = tx({
+    transaction_id: "0.0.5001-1796465406-463407843",
+    name: "CRYPTOTRANSFER",
+    charged_tx_fee: 442_105,
+    transfers: [
+      { account: "0.0.802", amount: 442_105 },
+      { account: BUSINESS, amount: 99_557_895 },
+      { account: "0.0.9002", amount: -100_000_000 },
+    ],
+  });
+  const credit = incomingCredit(selfPaid, BUSINESS);
+  assert.equal(credit?.amount, 100_000_000n);
+  assert.equal(credit?.payer, "0.0.9002");
+  const fee = classifyDebit(selfPaid, BUSINESS, new Set([SELLER])).find((item) => item.kind === "networkFee");
+  assert.equal(fee?.amount, "442105");
+  // The fee is in the credit and in expenses once each, not subtracted twice.
+  assert.equal((credit?.amount ?? 0n) - BigInt(fee?.amount ?? "0"), 99_557_895n);
+});
 
 test("a credit is the amount that landed, paid by the largest debit", () => {
   const payment = tx({
@@ -132,6 +153,44 @@ test("a facilitator dust credit with no recorded payment is unrecorded, never ex
   assert.equal(view.credits[0]?.payer, FACILITATOR);
   assert.equal(view.credits[0]?.external, false);
   assert.equal(view.total, "1");
+});
+
+test("revenue and expenses share one history walk", async () => {
+  let walks = 0;
+  const page = {
+    transactions: [
+      tx({
+        transaction_id: "0.0.7777@8.000000000",
+        transfers: [
+          { account: PAYER, amount: -2_000_000 },
+          { account: BUSINESS, amount: 2_000_000 },
+        ],
+      }),
+    ],
+    truncated: false,
+    pages: 1,
+  };
+  let pending: Promise<typeof page> | undefined;
+  const history = {
+    load: () => {
+      if (pending) return pending;
+      pending = new Promise<typeof page>((resolve) => {
+        setTimeout(() => {
+          walks++;
+          resolve(page);
+        }, 20);
+      });
+      return pending;
+    },
+  };
+  const [expenses, revenue] = await Promise.all([
+    readChainExpenses(BUSINESS, { fromTimestamp: "1.0", sellers: new Set([SELLER]), history }),
+    readChainRevenue(BUSINESS, { fromTimestamp: "1.0", history }),
+  ]);
+  assert.equal(walks, 1);
+  assert.equal(expenses.pages, page.pages);
+  assert.equal(revenue.total, "2000000");
+  assert.equal(revenue.truncated, expenses.truncated);
 });
 
 test("a truncated history is reported", async () => {
