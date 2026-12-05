@@ -214,7 +214,7 @@ contract RollingWindowTest is Test {
 
     // ---------- gas ----------
 
-    /// @dev Worst case: one payment in each of the last 24 hours, then the clock moves 24
+    /// @dev Most bucket reads: one payment in each of the last 24 hours, then the clock moves 24
     /// hours so every bucket is read once. Also long idle gaps. Gas stays bounded. Each
     /// measured call reads its buckets cold (checked: a view of the same buckets earlier in
     /// the test does not make the next payment cheaper).
@@ -247,9 +247,32 @@ contract RollingWindowTest is Test {
             }
         }
         emit log_named_uint("max pay gas", maxGas);
-        // the worst case (24 bucket reads) costs at most about 70k gas over a same-hour payment
+        // 24 bucket reads cost at most about 70k gas over a same-hour payment (fresh slot case below)
         assertLt(maxGas - minGas, 70_000);
         assertLt(maxGas, 140_000);
+    }
+
+    /// @dev Highest case: the payment writes a bucket slot that was never used before (a fresh
+    /// storage slot) while the 23 other buckets of the window still hold spend that expires on
+    /// the way, so it pays for 24 bucket reads and a zero to non-zero write.
+    function test_PayGasBoundedFreshSlot() public {
+        uint256 h0 = MIDNIGHT;
+        for (uint256 i = 0; i <= 22; i++) {
+            vm.warp(h0 + i * 1 hours);
+            _pay(1);
+        }
+        // skip hour h0 + 23, so its slot stays unused
+        vm.warp(h0 + 24 hours);
+        _pay(1);
+        // 24 hours later: 23 buckets expire, and the slot of this hour is the unused one
+        vm.warp(h0 + 48 hours);
+        vm.prank(executor);
+        uint256 g = gasleft();
+        vault.pay(payable(payee), 1, "m");
+        g -= gasleft();
+        emit log_named_uint("pay gas, fresh slot after a 24 hour gap", g);
+        assertEq(vault.spentToday(), 2);
+        assertLt(g, 160_000);
     }
 
     // ---------- fuzz: every 24 hour interval, against a reference model ----------

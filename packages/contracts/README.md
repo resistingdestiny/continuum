@@ -46,9 +46,10 @@ return what is counted now, so `spentToday() + amount <= dailyLimit` is still th
 daily-limit check for a payment (perTxLimit, freeze and allowlist apply as before).
 
 Gas is bounded: each payment reads at most 24 hourly buckets and writes one. Measured in
-`test/RollingWindow.t.sol` (`test_PayGasBounded`): a payment after a 24 hour gap with every
-bucket in use took about 129k gas in the test, against about 65k for a payment in the same
-hour as the previous one.
+`test/RollingWindow.t.sol`: a payment after a 24 hour gap with every bucket in use took about
+129k gas in the test (`test_PayGasBounded`), against about 65k for a payment in the same hour
+as the previous one. The highest case is the same gap when the bucket slot written is used
+for the first time (a fresh storage slot): about 146k (`test_PayGasBoundedFreshSlot`).
 
 ## Development
 
