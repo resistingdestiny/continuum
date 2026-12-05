@@ -9,7 +9,7 @@ import { HashValue, StatusBadge } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
 import { TxRow } from "@/components/txrow";
 import { formatHbar, formatTime, truncMiddle } from "@/lib/format";
-import { checkStatus, isLegacyPqAttestation, legacyOutcome, withLegacyPqCheck, type VerifyCheck, type VerifyView } from "@/lib/verify-view";
+import { checkStatus, legacyOutcome, legacyPqNote, type VerifyCheck, type VerifyView } from "@/lib/verify-view";
 
 type PqFields = {
   statementHash?: string;
@@ -83,26 +83,23 @@ function Checks({ checks }: { checks: VerifyCheck[] }) {
   );
 }
 
-function VerifyResult({ view }: { view: VerifyView }) {
+function VerifyResult({ view, pqNote }: { view: VerifyView; pqNote?: string }) {
   const outcome = legacyOutcome(view);
-  if (outcome) {
-    return (
-      <div>
+  return (
+    <div>
+      {outcome ? (
         <p className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           <StatusBadge value="unknown" label="LEGACY" />
           <span className="text-ink-2">{outcome}</span>
         </p>
-        <Checks checks={view.checks} />
-      </div>
-    );
-  }
-  return (
-    <div>
-      <p className="mb-2 text-sm">
-        Result:{" "}
-        <StatusBadge value={view.valid ? "passed" : "failed"} label={view.valid ? "valid" : "invalid"} />
-      </p>
+      ) : (
+        <p className="mb-2 text-sm">
+          Result:{" "}
+          <StatusBadge value={view.valid ? "passed" : "failed"} label={view.valid ? "valid" : "invalid"} />
+        </p>
+      )}
       <Checks checks={view.checks} />
+      {pqNote && <p className="mt-2 text-xs text-ink-3">pq_credential_statement: {pqNote}</p>}
     </div>
   );
 }
@@ -266,10 +263,10 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                     </a>
                   </div>
                 )}
-                {!attestation.data.pqStatement && isLegacyPqAttestation(id) && (
+                {legacyPqNote(attestation.data.pqStatement, attestation.data.checks) && (
                   <div className="mt-3 rounded-lg border border-line bg-wash p-3">
                     <p className="text-sm text-ink-3">pq_credential_statement: legacy, not counted</p>
-                    <p className="mt-1 text-xs text-ink-3">This document has no statement, and the statement route returns nothing for it.</p>
+                    <p className="mt-1 text-xs text-ink-3">This document has no stored statement. The recorded check below is unchanged.</p>
                   </div>
                 )}
                 {attestation.data.pqStatement && (
@@ -294,9 +291,10 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
             </Panel>
 
             <Panel title="Checks" subtitle="results recorded when the attestation was issued">
-              <Checks
-                checks={withLegacyPqCheck(id, attestation.data.pqStatement, attestation.data.checks)}
-              />
+              <Checks checks={attestation.data.checks} />
+              {legacyPqNote(attestation.data.pqStatement, attestation.data.checks) && (
+                <p className="mt-2 text-xs text-ink-3">pq_credential_statement: legacy, not counted</p>
+              )}
             </Panel>
 
             <Panel
@@ -334,10 +332,11 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
               )}
               {verifyState.state === "ready" && (
                 <VerifyResult
-                  view={{
-                    ...verifyState.data,
-                    checks: withLegacyPqCheck(id, attestation.state === "ready" ? attestation.data.pqStatement : undefined, verifyState.data.checks),
-                  }}
+                  view={verifyState.data}
+                  pqNote={legacyPqNote(
+                    attestation.state === "ready" ? attestation.data.pqStatement : undefined,
+                    verifyState.data.checks,
+                  )}
                 />
               )}
             </Panel>

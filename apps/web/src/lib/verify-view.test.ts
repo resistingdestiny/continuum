@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkStatus, isLegacyPqAttestation, legacyOutcome, withLegacyPqCheck } from "./verify-view.ts";
+import { LEGACY_OUTCOME_PREFIX } from "@continuum/recovery/boundaries";
+import { checkStatus, legacyOutcome, legacyPqNote } from "./verify-view.ts";
 
-test("a legacy outcome replaces a valid or invalid badge", () => {
-  assert.equal(legacyOutcome({ valid: false, outcome: "legacy: issued before the refused-call field; 8 of 9 checks re-verified" }), "legacy: issued before the refused-call field; 8 of 9 checks re-verified");
+test("only an outcome with the legacy prefix replaces the badge", () => {
+  const outcome = `${LEGACY_OUTCOME_PREFIX}; 11 of 12 checks re-verified`;
+  assert.equal(legacyOutcome({ valid: false, outcome }), outcome);
+  assert.equal(legacyOutcome({ valid: false, outcome: "something else happened" }), undefined);
   assert.equal(legacyOutcome({ valid: false }), undefined);
   assert.equal(legacyOutcome({ valid: true, outcome: "  " }), undefined);
 });
@@ -14,17 +17,14 @@ test("a skip is never a failure, even when passed is false", () => {
   assert.equal(checkStatus({ name: "expiry", passed: true, detail: "ok" }), "pass");
 });
 
-test("the four older documents show the statement check as legacy, not counted", () => {
-  for (const id of ["att_a5af7906c2424f61", "att_3699cbc5511c4c6c", "att_d3d91abe83224e22", "att_2628dfd5068f4fb8"]) {
-    assert.equal(isLegacyPqAttestation(id), true);
-    const rows = withLegacyPqCheck(id, null, [{ name: "expiry", passed: true, detail: "ok" }]);
-    const pq = rows.find((c) => c.name === "pq_credential_statement");
-    assert.equal(pq?.status, "skip");
-    assert.equal(pq?.detail, "legacy, not counted");
-  }
-  assert.equal(withLegacyPqCheck("att_later", null, []).some((c) => c.name === "pq_credential_statement"), false);
-  assert.equal(
-    withLegacyPqCheck("att_a5af7906c2424f61", { statementHash: "abc" }, []).some((c) => c.name === "pq_credential_statement"),
-    false,
-  );
+test("a missing statement with a recorded check is a note, and the rows stay the verifier's", () => {
+  const rows = [
+    { name: "expiry", passed: true, detail: "ok" },
+    { name: "pq_credential_statement", passed: false, detail: "statement recorded at issue, hash abc" },
+  ];
+  assert.equal(legacyPqNote(null, rows), "legacy, not counted");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1]?.detail, "statement recorded at issue, hash abc");
+  assert.equal(legacyPqNote(null, [{ name: "expiry" }]), undefined);
+  assert.equal(legacyPqNote({ statementHash: "abc" }, rows), undefined);
 });
