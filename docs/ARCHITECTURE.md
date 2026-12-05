@@ -29,7 +29,7 @@ Continuum is an autonomous security agent that other agents hire. It separates a
 | Continuum business account | Hedera | Continuum | receives x402 revenue, pays for inputs, publishes HCS (also the attestation topic's admin key); owns ERC-8004 agent 330 on Hedera |
 | Continuum attester | none (signing only) | Continuum | signs attestation evidence hashes (EIP-191) |
 | Atlas ENS controller | Sepolia + Hedera | Atlas owner (demo: script-only key on Continuum's host) | owns `atlas` ENS name; approves Continuum's ENS operator as a record delegate; owns ERC-8004 agent 331 on Hedera and 11730 on Sepolia |
-| Continuum ENS controller | Sepolia | Continuum owner (script-only key) | owns Continuum's ENS name, and as parent controls the `atlas` subname |
+| Continuum ENS controller | Sepolia | Continuum owner (script-only key) | owns Continuum's ENS name; can register new subnames, but has given up on chain any control of existing ones such as `atlas` |
 | Continuum ENS operator | Sepolia | Continuum | sets execution records on names that approved it as delegate |
 
 Deploy and ENS setup keys live in a separate git-ignored `.env.owner`, loaded only by scripts with

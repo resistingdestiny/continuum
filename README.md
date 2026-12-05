@@ -170,9 +170,12 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
   same host as Continuum, and the harness signs Atlas's transactions. A real customer agent signs on its
   own infrastructure.
 - An exercise covers the vault it names. Other vaults the same key controls are not checked.
-- `atlas.continuum-security.eth` is a subname of Continuum's own name, so Continuum's ENS controller, as
-  the parent, can still reassign or remove it. A protected agent that needs full independence uses its own
-  `.eth` name; the operator's per-record delegation works the same way there.
+- `atlas.continuum-security.eth` is a subname of Continuum's own name. Continuum's ENS controller, as the
+  parent, has given up on chain the power to reassign, remove or re-point it: it dropped every root role on
+  the subregistry except registering new names ([tx](https://sepolia.etherscan.io/tx/0x4ad65fd14ac9e4903afc9039a9e1a18bb34548ff877b056c62eead1d5b50ed1d)), and its right to replace
+  `continuum-security.eth`'s subregistry ([tx](https://sepolia.etherscan.io/tx/0x76fffc82a423e957b4d1908faf8337718e46765717151bb07626110d11a0bdad)). Only the ENS registry's own administrators sit above
+  it. The trade-off: Continuum's name keeps this subregistry until it expires in December 2027. A protected
+  agent can also use its own `.eth` name; the operator's per-record delegation works the same way there.
 - Failed paid jobs are not refunded automatically yet.
 - The HCS attestation topic's admin key is Continuum's business account key. Attestations stay verifiable
   by their signature even if the topic changes.
