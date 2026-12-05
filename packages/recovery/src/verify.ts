@@ -65,6 +65,9 @@ export interface VerifierEndpoints {
 /** Public JSON-RPC defaults. Same hosts env.hederaRpcUrl() / env.sepoliaRpcUrl() fall back to. */
 const DEFAULT_HEDERA_RPC = "https://testnet.hashio.io/api";
 const DEFAULT_SEPOLIA_RPC = "https://ethereum-sepolia-rpc.publicnode.com";
+/** Re-reads of a lagging ENS record: up to 6 x 5 s, about two Sepolia blocks. */
+const ENS_LAG_RETRIES = 6;
+const ENS_LAG_DELAY_MS = 5_000;
 
 /**
  * Server RPC and guardian overrides, set by the package root from env.
@@ -573,10 +576,20 @@ async function runVerification(
       } else {
         const ensClient = sepoliaClient(endpoints);
         const name = normalize(input.ensName);
-        const [execRecord, versionRecord] = await Promise.all([
-          ensClient.getEnsText({ name, key: ENS_KEYS.executionAccount }),
-          ensClient.getEnsText({ name, key: ENS_KEYS.credentialVersion }),
-        ]);
+        const readRecords = () =>
+          Promise.all([
+            ensClient.getEnsText({ name, key: ENS_KEYS.executionAccount }),
+            ensClient.getEnsText({ name, key: ENS_KEYS.credentialVersion }),
+          ]);
+        let [execRecord, versionRecord] = await readRecords();
+        // A load-balanced RPC can answer from a node a block behind the ENS update. Re-read
+        // only while the record is older than this rotation; any other mismatch fails at once.
+        const behind = (v: string | null) =>
+          typeof rotationVersion === "bigint" && !!v && /^\d+$/.test(v) && BigInt(v) < rotationVersion;
+        for (let attempt = 0; attempt < ENS_LAG_RETRIES && behind(versionRecord); attempt++) {
+          await new Promise((r) => setTimeout(r, ENS_LAG_DELAY_MS));
+          [execRecord, versionRecord] = await readRecords();
+        }
         // The name must still point at the replacement from this rotation, or at a
         // later executor whose credential version is strictly newer. A stale or
         // unrelated record fails.
