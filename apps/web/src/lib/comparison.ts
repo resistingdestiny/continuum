@@ -10,6 +10,9 @@
  * pool price. That bound is the footnote under the table, not the cell.
  */
 
+/** The row whose cell is the live recovery time. */
+export const RECOVERY_TIME_LABEL = "Recovery";
+
 export interface ComparisonRow {
   label: string;
   hotKey: string;
@@ -20,33 +23,32 @@ export interface ComparisonRow {
 
 export const COMPARISON_ROWS: ComparisonRow[] = [
   {
-    label: "If the key leaks, the thief can",
-    hotKey: "move everything, to any address, at once",
-    behind: "Pay only recipients the owner approved, within per-transaction and daily limits. A withdrawal to the thief's own address reverts.",
+    label: "A leaked key",
+    hotKey: "drains everything, to anyone",
+    behind: "pays approved recipients only, within limits",
     note: "1",
   },
   {
     label: "Identity",
-    hotKey: "the name points at a key the thief now holds",
-    behind: "the ENS name stays. Its records move to the new key.",
+    hotKey: "lost with the key",
+    behind: "the ENS name stays; its records follow the new key",
   },
   {
-    label: "Time to recover",
-    hotKey: "as long as it takes a human to notice and move funds by hand",
+    label: RECOVERY_TIME_LABEL,
+    hotKey: "manual, if someone notices",
     behind: "",
   },
   {
-    label: "Proof for counterparties",
+    label: "Proof",
     hotKey: "none",
-    behind: "a signed attestation anchored on Hedera Consensus Service that anyone can re-check",
+    behind: "a signed attestation anyone can re-check",
   },
   {
-    label: "Who can always take back control",
-    hotKey: "nobody but whoever holds the key",
-    behind:
-      "the owner's recovery key, separate from every key Continuum holds. Continuum's guardian can freeze and replace the key but cannot move funds.",
+    label: "Final control",
+    hotKey: "whoever holds the key",
+    behind: "the owner's recovery key. Continuum can't move funds.",
   },
 ];
 
 export const COMPARISON_FOOTNOTE =
-  "On the DeFi vault the same key can also swap within limits, and a swap at a poor price can pass value to whoever set the pool price.";
+  "On the DeFi vault the key can also swap within limits, and a bad swap price can still leak value.";

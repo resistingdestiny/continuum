@@ -169,6 +169,7 @@ async function runRecoveryExerciseLocked(
   }
 
   incident = setIncidentStatus(incident, "responding");
+  let rotationTx: TxRef | undefined;
   try {
     // 6. Atlas generates the replacement key; Continuum only sees the address.
     emit({ step: "exercise.provision", title: "Atlas provisions a fresh replacement executor key", status: "running" });
@@ -204,7 +205,7 @@ async function runRecoveryExerciseLocked(
     }
     emit({ step: "guardian.rotate", title: "Guardian rotates the executor on the vault", status: "running" });
     const guardian = await getGuardianVault();
-    const rotationTx = await guardian.rotateExecutor(
+    rotationTx = await guardian.rotateExecutor(
       agent.treasuryAddress,
       replacement.address,
       `Continuum recovery exercise ${incident.incidentId}`,
@@ -393,6 +394,20 @@ async function runRecoveryExerciseLocked(
   } catch (e) {
     setIncidentStatus(incident, "failed");
     emit({ step: "exercise.error", title: `Recovery exercise failed: ${(e as Error).message}`, status: "error" });
+    // The vault may already be on the new executor. Sync before rethrowing so the
+    // next precheck sees the chain, not the executor this run started from.
+    if (rotationTx?.status === "success") {
+      try {
+        const synced = await syncAgentFromVault(agentId);
+        emit({
+          step: "registry.sync",
+          title: `Registry now follows the vault executor ${synced.executionAccount}`,
+          status: "warning",
+        });
+      } catch (syncErr) {
+        emit({ step: "registry.sync", title: `Registry sync skipped: ${(syncErr as Error).message}`, status: "warning" });
+      }
+    }
     throw e;
   }
 }

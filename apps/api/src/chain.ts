@@ -11,6 +11,7 @@ import type { Address, Hex } from "./old-key.ts";
 
 interface PublicClient {
   getChainId(): Promise<number>;
+  getGasPrice(): Promise<bigint>;
   readContract(args: {
     address: Address;
     abi: readonly unknown[];

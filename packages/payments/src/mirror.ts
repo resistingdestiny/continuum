@@ -179,15 +179,55 @@ const HISTORY_CACHE_MS = 60_000;
 const historyCache = new Map<string, { at: number; value: AccountHistory }>();
 const historyInflight = new Map<string, Promise<AccountHistory>>();
 
+export function historyCacheKey(
+  accountId: string,
+  opts: { fromTimestamp?: string; pageSize?: number; maxPages?: number } = {},
+): string {
+  return `${accountId}|${opts.fromTimestamp ?? ""}|${opts.pageSize ?? ""}|${opts.maxPages ?? ""}`;
+}
+
+/** Something that can load an account's history. A request walk or the timed cache. */
+export interface AccountHistorySource {
+  load(
+    accountId: string,
+    opts?: { fromTimestamp?: string; pageSize?: number; maxPages?: number },
+  ): Promise<AccountHistory>;
+}
+
 /**
- * Cached account history. A failed read is not stored. Callers that pass the
- * same account and window share one walk.
+ * One walk per account and window for the life of this object. A failed read
+ * is dropped so a later call can try again. A ledger request uses one of these
+ * for expenses and incoming credits.
+ */
+export function createAccountHistoryWalk(): AccountHistorySource {
+  const inflight = new Map<string, Promise<AccountHistory>>();
+  return {
+    load(accountId, opts = {}) {
+      const key = historyCacheKey(accountId, opts);
+      const pending = inflight.get(key);
+      if (pending) return pending;
+      const job = accountTransactionsAll(accountId, opts).then(
+        (value) => value,
+        (err: unknown) => {
+          inflight.delete(key);
+          throw err;
+        },
+      );
+      inflight.set(key, job);
+      return job;
+    },
+  };
+}
+
+/**
+ * Cached account history, one TTL. A failed read is not stored. Prefer
+ * `createAccountHistoryWalk` when two readers must see the same pages.
  */
 export async function loadAccountHistory(
   accountId: string,
   opts: { fromTimestamp?: string; pageSize?: number; maxPages?: number } = {},
 ): Promise<AccountHistory> {
-  const key = `${accountId}|${opts.fromTimestamp ?? ""}|${opts.pageSize ?? ""}|${opts.maxPages ?? ""}`;
+  const key = historyCacheKey(accountId, opts);
   const hit = historyCache.get(key);
   if (hit && Date.now() - hit.at < HISTORY_CACHE_MS) return hit.value;
   const pending = historyInflight.get(key);

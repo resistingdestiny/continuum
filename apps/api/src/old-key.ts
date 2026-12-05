@@ -105,8 +105,15 @@ export interface OldKeyDeps {
   knownVaults?: Address[];
   /** Mirror-node charged fee of an attempt, in tinybars. */
   chargedFeeTinybars?(hash: Hex): Promise<bigint>;
-  /** Daily try ceiling. The live route sets this from the key's balance. */
+  /**
+   * Optional override of the hard daily ceiling (30). The key's balance is a
+   * separate check: one more try must still be payable.
+   */
   dailyCap?: number;
+  /** Tinybars one more try costs right now. Tests pass this; the live route reads gas price. */
+  nextTryCostTinybars?: bigint;
+  /** Test hook around the fee write. The live route uses recordFee. */
+  writeFee?(tinybars: bigint, now: number): void;
   keyBalanceTinybars(address: string): Promise<bigint>;
   vaultBalanceTinybars(): Promise<bigint>;
   /**
@@ -645,6 +652,24 @@ export function clearOldKeyState(): void {
 }
 
 /** Count a sent attempt's fee, or the fallback when it cannot be read. Never throws. */
+/**
+ * Tinybars one more try costs: the gas limit times the current gas price,
+ * converted from weibars. A read failure uses the measured fee so the check
+ * still refuses a nearly empty key.
+ */
+async function nextTryCost(): Promise<bigint> {
+  try {
+    const { hederaClient } = await import("./chain.ts");
+    const client = await hederaClient();
+    const price = await client.getGasPrice();
+    const weibars = TRY_GAS_LIMIT * price;
+    return weibars / 10_000_000_000n;
+  } catch (e) {
+    console.error("[old-key] gas price unread, using the measured fee", e instanceof Error ? e.message : e);
+    return FEE_PER_TRY_TINYBARS;
+  }
+}
+
 async function countFee(deps: OldKeyDeps, hash: Hex, now: number): Promise<void> {
   let fee = FEE_FALLBACK_TINYBARS;
   try {
@@ -652,8 +677,13 @@ async function countFee(deps: OldKeyDeps, hash: Hex, now: number): Promise<void>
   } catch (e) {
     console.error(`[old-key] fee read failed for ${hash}; counted ${FEE_FALLBACK_TINYBARS} tinybars`, e instanceof Error ? e.message : e);
   }
-  recordFee(fee, now);
-  if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) console.error(`[old-key] daily fee cap reached after ${hash}`);
+  try {
+    if (deps.writeFee) deps.writeFee(fee, now);
+    else recordFee(fee, now);
+    if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) console.error(`[old-key] daily fee cap reached after ${hash}`);
+  } catch (e) {
+    console.error("[old-key] fee total was not stored", e instanceof Error ? e.message : e);
+  }
 }
 
 /** Revert data from a viem error. viem nests it: CallExecutionError > ExecutionRevertedError > RpcRequestError.data. */
@@ -775,9 +805,11 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
       res.status(503).json({ error });
       return;
     }
-    const cap = deps.dailyCap ?? runwayCap(balance);
-    if (readOldKeyState().day === utcDay(now) && readOldKeyState().count >= cap) {
-      res.status(429).json({ error: "Today's tries are used up. This resets at 00:00 UTC.", remainingToday: limits.remainingToday });
+    // One more try must be payable from the live balance. The 30/day ceiling
+    // is its own check above and does not shrink as the balance falls.
+    const nextCost = deps.nextTryCostTinybars ?? (await nextTryCost());
+    if (balance < nextCost + KEY_RESERVE_TINYBARS) {
+      res.status(503).json({ error: "no funded old key right now" });
       return;
     }
 
@@ -833,7 +865,7 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     const mirror = await deps.confirmRevert(hash);
     if (mirror.result !== "CONTRACT_REVERT_EXECUTED") {
       console.error(`[old-key] mirror result for ${hash} is ${mirror.result}, not CONTRACT_REVERT_EXECUTED`);
-      res.status(502).json({
+      res.status(503).json({
         error: `The mirror node has not confirmed a revert (result ${mirror.result || "unknown"}).`,
         tx: { hash, hashscanUrl: hashscanTxUrl(hash) },
         remainingToday,
@@ -869,10 +901,18 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     if (reserved) releaseTry(ip, salt, now);
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[old-key] failed:", sanitize(msg));
-    if (!res.headersSent) res.status(502).json({ error: "The try could not be completed. Nothing was confirmed." });
+    if (!res.headersSent) {
+      res.status(503).json({
+        error: "The try could not be completed. Nothing was confirmed.",
+        ...(sentHash ? { tx: { hash: sentHash, hashscanUrl: hashscanTxUrl(sentHash) } } : {}),
+      });
+    }
   } finally {
-    if (sentHash) await countFee(deps, sentHash, now);
-    running = false;
+    try {
+      if (sentHash) await countFee(deps, sentHash, now);
+    } finally {
+      running = false;
+    }
   }
 }
 
@@ -993,14 +1033,40 @@ export async function tryOldKey(req: Request, res: Response): Promise<void> {
   }
 }
 
-/** Origins allowed to call this route from a browser. The site itself, plus local dev. */
-export function oldKeyOrigins(): string[] {
+const OLD_KEY_PATH = "/api/demo/try-old-key";
+
+/** Lowercase, no trailing slash. Express itself is loose about both. */
+export function normalisePath(path: string): string {
+  const noQuery = path.split("?")[0] ?? path;
+  return noQuery.toLowerCase().replace(/\/+$/, "") || "/";
+}
+
+export function isOldKeyPath(path: string): boolean {
+  return normalisePath(path) === OLD_KEY_PATH;
+}
+
+/** Origins allowed to call the old-key route from a browser. */
+export function oldKeyOrigins(envName = process.env.NODE_ENV): string[] {
   const origins = new Set<string>();
   const pub = env.opt("PUBLIC_WEB_ORIGIN");
   if (pub) origins.add(pub.replace(/\/$/, ""));
   const api = env.publicApiBase();
   if (api) origins.add(api.replace(/\/$/, ""));
-  origins.add("http://127.0.0.1:3790");
-  origins.add("http://localhost:3790");
+  if (envName !== "production" || env.opt("OLD_KEY_ALLOW_LOCAL") === "1") {
+    origins.add("http://127.0.0.1:3790");
+    origins.add("http://localhost:3790");
+  }
   return [...origins];
+}
+
+/**
+ * One CORS decision for the whole app. The old-key route allows only its own
+ * origins. Every other route reflects the request origin. The path is
+ * normalised first, so a trailing slash or different case still takes the
+ * tight list.
+ */
+export function corsFor(path: string, origin: string | undefined, envName = process.env.NODE_ENV): boolean {
+  if (!isOldKeyPath(path)) return true;
+  if (!origin) return true;
+  return oldKeyOrigins(envName).includes(origin.replace(/\/$/, ""));
 }

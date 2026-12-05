@@ -266,6 +266,30 @@ test("retired key still accepted -> exercise fails and incident marked failed", 
   assert.equal(incidents[0]?.status, "failed");
 });
 
+test("a failure after rotation syncs the registry from the vault", async () => {
+  upsertAgent(agent);
+  setupDeps(fakeAtlas({ performPermittedPayment: async () => { throw new Error("payment send failed"); } }));
+  const { events, emit } = collect();
+  await assert.rejects(
+    runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx }),
+    /payment send failed/,
+  );
+  const reg = store.get<RegisteredAgent>("agent", "atlas");
+  assert.equal(reg?.executionAccount, REPLACEMENT);
+  assert.equal(reg?.credentialVersion, 2);
+  assert.ok(events.some((e) => e.step === "registry.sync" && e.status === "warning"));
+  // A failure before the rotation leaves the registry on the executor the run started from.
+  upsertAgent(agent);
+  setupDeps(fakeAtlas({ simulateAttackerWithdrawal: async () => { throw new Error("attack send failed"); } }));
+  await assert.rejects(
+    runRecoveryExercise("atlas", emit, { propose: rotateProposal, buildPolicyContext: policyCtx }),
+    /attack send failed/,
+  );
+  const untouched = store.get<RegisteredAgent>("agent", "atlas");
+  assert.equal(untouched?.executionAccount, EXECUTOR);
+  assert.equal(untouched?.credentialVersion, 1);
+});
+
 test("non-rotation decision stops the exercise cleanly", async () => {
   upsertAgent(agent);
   setupDeps(fakeAtlas());

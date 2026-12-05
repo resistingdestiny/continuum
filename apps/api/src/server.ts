@@ -7,10 +7,10 @@ import cors from "cors";
 import { env, store, newId, nowIso, assertNoOwnerKeys, type Job, type TimelineEvent, type ServiceManifest } from "@continuum/shared";
 import { paymentGate } from "./gate.ts";
 import { buildManifest } from "./manifest.ts";
-import { runJob, sanitize } from "./jobs.ts";
+import { failInterruptedJobs, runJob, sanitize } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
-import { oldKeyOrigins, tryOldKey } from "./old-key.ts";
-import { exercisePrecheck } from "./exercise-precheck.ts";
+import { corsFor, tryOldKey } from "./old-key.ts";
+import { exercisePrecheck, releaseExerciseReservation } from "./exercise-precheck.ts";
 
 // Owner and deploy keys never live in the API process (they stay in .env.owner for scripts).
 assertNoOwnerKeys("continuum-api");
@@ -20,8 +20,7 @@ const app = express();
 // req.ip is the client address from X-Forwarded-For, not the proxy itself.
 app.set("trust proxy", 1);
 app.use((req, res, next) => {
-  if (req.path === "/api/demo/try-old-key") return next();
-  cors()(req, res, next);
+  cors({ origin: (origin, cb) => cb(null, corsFor(req.path, origin)) })(req, res, next);
 });
 app.use(express.json({ limit: "256kb" }));
 
@@ -129,6 +128,8 @@ app.post("/api/assessments", paymentGate("security_assessment", (req) => {
 app.post("/api/recovery-exercises", exercisePrecheck, paymentGate("recovery_exercise"), (req, res) => {
   const agentId = String(req.body?.agentId ?? "");
   const job = createJob("recovery_exercise", agentId, res.locals.paymentId);
+  // The job is queued now; the exercise lock covers the run. Drop the precheck hold.
+  releaseExerciseReservation(agentId);
   void runJob(job.jobId);
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
@@ -196,8 +197,7 @@ app.get("/api/ledger", async (_req, res, next) => {
 });
 
 app.post("/api/demo/run-exercise", (req, res) => void runDemoExercise(req, res));
-app.options("/api/demo/try-old-key", cors({ origin: oldKeyOrigins() }));
-app.post("/api/demo/try-old-key", cors({ origin: oldKeyOrigins() }), (req, res, next) => {
+app.post("/api/demo/try-old-key", (req, res, next) => {
   void tryOldKey(req, res).catch(next);
 });
 
@@ -213,14 +213,13 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
 
 const port = env.apiPort();
 if (!process.env.CONTINUUM_API_NO_LISTEN) {
+  const interrupted = await failInterruptedJobs();
+  if (interrupted > 0) console.log(`[api] marked ${interrupted} interrupted job(s) failed`);
   app.listen(port, "127.0.0.1", () => void boot(port));
 }
 
 async function boot(listenPort: number): Promise<void> {
   console.log(`[api] continuum listening on 127.0.0.1:${listenPort}`);
-  const { failInterruptedJobs } = await import("./jobs.ts");
-  const interrupted = await failInterruptedJobs();
-  if (interrupted > 0) console.log(`[api] marked ${interrupted} interrupted job(s) failed`);
   void runReconcile();
   setInterval(() => void runReconcile(), 5 * 60_000).unref();
   try {

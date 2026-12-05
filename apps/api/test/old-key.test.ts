@@ -29,6 +29,8 @@ import {
   runOldKeyTry,
   TRY_AMOUNT_TINYBARS,
   noteChainRead,
+  corsFor,
+  isOldKeyPath,
   oldKeyOrigins,
   resetReadThrottle,
   setAtlasLoader,
@@ -49,6 +51,7 @@ const LIVE = "0xdddddddddddddddddddddddddddddddddddddddd";
 const RECIPIENT = "0x1111111111111111111111111111111111111111";
 const SALT = "test-salt";
 const HASH = "0xabc123abc123abc123abc123abc123abc123abc123abc123abc123abc123ab12";
+let clock = 0;
 
 process.env.CONTINUUM_DB = join(mkdtempSync(join(tmpdir(), "old-key-")), "test.db");
 
@@ -89,6 +92,7 @@ interface Script {
   simulation?: "revert" | "ok" | "transport" | "nested";
   executorOf?: string;
   knownVaults?: `0x${string}`[];
+  nextCost?: bigint;
   readExecutorOf?: (vault: string) => Promise<string>;
   send?: () => Promise<`0x${string}`>;
   mirror?: { result: string; errorMessage?: string | null };
@@ -110,6 +114,7 @@ function deps(script: Script = {}): OldKeyDeps & { sent: number } {
     readExecutorOf: script.readExecutorOf ?? (async () => script.executorOf ?? "0x0000000000000000000000000000000000000001"),
     readRevoked: async () => script.revoked ?? true,
     knownVaults: script.knownVaults ?? ["0xaa371836a5af0f049e32be72ddeb81a865610b4a"],
+    nextTryCostTinybars: script.nextCost ?? 0n,
     vault: "0xaa371836a5af0f049e32be72ddeb81a865610b4a",
     keyBalanceTinybars: async () => script.balance ?? MIN_KEY_BALANCE_TINYBARS,
     vaultBalanceTinybars: async () => {
@@ -135,7 +140,12 @@ function deps(script: Script = {}): OldKeyDeps & { sent: number } {
       return HASH;
     },
     confirmRevert: async () => script.mirror ?? { result: "CONTRACT_REVERT_EXECUTED", errorMessage: NOT_EXECUTOR, timestamp: "1.0" },
-    now: () => Date.now() + Math.floor(Math.random() * 1_000_000),
+    // Unique per call so the 15s read throttle does not collide, and under a
+    // minute so a run near midnight UTC stays on one day.
+    now: () => {
+      clock += 20_000;
+      return Date.parse("2026-12-05T12:00:00.000Z") + clock;
+    },
     salt: SALT,
   };
 }
@@ -496,9 +506,75 @@ test("the handler answers 503 when Atlas cannot be loaded", async () => {
 });
 
 test("the route origin list is the site, not every origin", () => {
-  const origins = oldKeyOrigins();
+  const origins = oldKeyOrigins("test");
   assert.equal(origins.includes("*"), false);
-  assert.ok(origins.every((o) => o.startsWith("http://127.0.0.1") || o.startsWith("http://localhost") || o.startsWith("https://")));
+  assert.equal(origins.includes("http://127.0.0.1:3790"), true);
+  const prod = oldKeyOrigins("production");
+  assert.equal(prod.includes("http://localhost:3790"), false);
+  assert.equal(prod.includes("http://127.0.0.1:3790"), false);
+});
+
+test("path variants of the old-key route take the tight origin list", () => {
+  assert.equal(isOldKeyPath("/api/demo/try-old-key"), true);
+  assert.equal(isOldKeyPath("/api/demo/try-old-key/"), true);
+  assert.equal(isOldKeyPath("/API/demo/try-old-key"), true);
+  assert.equal(isOldKeyPath("/api/demo/try-old-key/?x=1"), true);
+  assert.equal(corsFor("/api/demo/try-old-key/", "https://stranger.example", "production"), false);
+  assert.equal(corsFor("/API/demo/try-old-key", "http://localhost:3790", "production"), false);
+  assert.equal(corsFor("/api/health", "https://stranger.example", "production"), true);
+  assert.equal(corsFor("/api/demo/try-old-key", "http://localhost:3790", "development"), true);
+});
+
+test("a fee count that throws does not leave the route busy", async () => {
+  const d = freshDeps();
+  d.writeFee = () => {
+    throw new Error("fee store down");
+  };
+  const first = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), first as never, d);
+  assert.equal(first.statusCode, 200);
+  const second = fakeRes();
+  const again = freshDeps();
+  again.now = () => Date.now() + 20_000;
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }, "203.0.113.40"), second as never, again);
+  assert.notEqual(second.statusCode, 429);
+  assert.equal((second.body as { error?: string }).error?.includes("already in progress") ?? false, false);
+});
+
+test("a chain read that throws answers 503 and keeps the HashScan link", async () => {
+  const d = freshDeps();
+  d.confirmRevert = async () => {
+    throw new Error("mirror down");
+  };
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  const body = res.body as { tx?: { hashscanUrl: string } };
+  assert.match(body.tx?.hashscanUrl ?? "", /hashscan\.io\/testnet\/transaction\//);
+
+  const unconfirmed = freshDeps();
+  unconfirmed.confirmRevert = async () => ({ result: "SUCCESS", errorMessage: null });
+  unconfirmed.now = () => Date.now() + 20_000;
+  const res2 = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }, "198.51.100.40"), res2 as never, unconfirmed);
+  assert.equal(res2.statusCode, 503);
+  assert.match((res2.body as { tx: { hashscanUrl: string } }).tx.hashscanUrl, /hashscan/);
+});
+
+test("a balance that cannot pay one more try is refused, the daily ceiling is separate", async () => {
+  const d = freshDeps({ balance: MIN_KEY_BALANCE_TINYBARS });
+  d.nextTryCostTinybars = MIN_KEY_BALANCE_TINYBARS;
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal(d.sent, 0);
+
+  const funded = freshDeps({ balance: 2n * 100_000_000n });
+  funded.nextTryCostTinybars = 7_000_000n;
+  funded.now = () => Date.now() + 20_000;
+  const ok = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }, "203.0.113.70"), ok as never, funded);
+  assert.equal(ok.statusCode, 200);
 });
 
 test("a bad recipient is 400 and sends nothing", async () => {
@@ -538,7 +614,8 @@ test("a sent attempt's fee counts and its try is spent even when the mirror show
   d.chargedFeeTinybars = async () => 5_000_000n;
   const res = fakeRes();
   await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
-  assert.equal(res.statusCode, 502);
+  assert.equal(res.statusCode, 503);
+  assert.match((res.body as { tx: { hashscanUrl: string } }).tx.hashscanUrl, /hashscan/);
   assert.equal(d.sent, 1);
   assert.equal(feesToday(now), 5_000_000n);
   assert.equal(readOldKeyState().count, 1);
