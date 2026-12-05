@@ -50,7 +50,7 @@ chain data and lists every contract, transaction and attestation.
 5. Continuum's monitor turns the failed transaction and the leak report into an incident. An LLM classifies it
    and proposes a response. A deterministic policy engine decides whether that response is allowed.
 6. Continuum's guardian key rotates the vault's executor to a new key that Atlas generated itself.
-   Continuum's security logic never asks for or uses Atlas's private keys. In this demo the harness that
+   Continuum's policy, guardian and verifier code never use Atlas's keys. Two post-rotation demo steps, the treasury swap and the PQ statement, are signed with Atlas's keys by the demo code acting for Atlas, in the same process. In this demo the harness that
    plays Atlas runs inside the same API process, so that process does hold Atlas's executor, funder and
    demo-customer keys next to Continuum's own (see Limitations).
 7. The old key tries again and is rejected. The new key makes a permitted payment and succeeds.
@@ -177,7 +177,7 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
 - In this demo a harness plays Atlas inside Continuum's API process: Atlas's executor keystore, post-quantum
   identity key, funder and demo-customer keys sit in the same process and environment as Continuum's own
   keys, and the harness signs Atlas's transactions. A real customer agent signs on its own infrastructure;
-  Continuum's security logic never asks for its keys.
+  Continuum's policy, guardian and verifier code never use Atlas's keys. Two post-rotation demo steps, the treasury swap and the PQ statement, are signed with Atlas's keys by the demo code acting for Atlas, in the same process.
 - An exercise covers the vault it names. Other vaults the same key controls are not checked.
 - `atlas.continuum-security.eth` is a subname of Continuum's own name. Continuum's ENS controller, as the
   parent, has given up on chain the power to reassign, remove or re-point it: it dropped every root role on
