@@ -47,6 +47,8 @@ export interface EnsRecord {
   key: string;
   label: string;
   value: string | null;
+  /** Set when the read failed, as opposed to the record being absent. */
+  readError?: string;
   operatorManaged: boolean;
 }
 
@@ -197,12 +199,24 @@ export async function resolveEnsLive(
     // ENSIP-11 coin type for Hedera testnet: 0x80000000 | chainId 296
     client.getEnsAddress({ name, coinType: BigInt(2147483944) }).catch(() => null),
     Promise.all(
-      textKeys.map(async (key) => ({
-        key,
-        label: LABELS[key] ?? key,
-        value: await client.getEnsText({ name, key }).catch(() => null),
-        operatorManaged: (OPERATOR_DELEGATED_KEYS as readonly string[]).includes(key),
-      })),
+      textKeys.map(async (key) => {
+        try {
+          return {
+            key,
+            label: LABELS[key] ?? key,
+            value: await client.getEnsText({ name, key }),
+            operatorManaged: (OPERATOR_DELEGATED_KEYS as readonly string[]).includes(key),
+          };
+        } catch (err) {
+          return {
+            key,
+            label: LABELS[key] ?? key,
+            value: null,
+            readError: String((err as Error)?.message ?? err).split("\n")[0],
+            operatorManaged: (OPERATOR_DELEGATED_KEYS as readonly string[]).includes(key),
+          };
+        }
+      }),
     ),
     Promise.all(dataKeys.map((key) => getEnsData(name, key))),
   ]);
@@ -233,4 +247,10 @@ export async function resolveEnsLive(
 /** Read one text record from an ENS resolution, or null. */
 export function recordOf(res: EnsResolution, key: string): string | null {
   return res.records.find((r) => r.key === key)?.value ?? null;
+}
+
+/** Like recordOf, but also reports whether the read itself failed. */
+export function recordRead(res: EnsResolution, key: string): { value: string | null; readError?: string } {
+  const r = res.records.find((x) => x.key === key);
+  return { value: r?.value ?? null, readError: r?.readError };
 }

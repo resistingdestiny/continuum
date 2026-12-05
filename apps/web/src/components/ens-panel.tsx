@@ -100,6 +100,8 @@ export function EnsRecordsTable({
                 ) : (
                   <span className="mono text-xs text-ink-2">{r.value}</span>
                 )
+              ) : r.readError ? (
+                <span className="text-xs text-amber" title={r.readError}>could not be read</span>
               ) : (
                 <span className="text-xs text-ink-3">not set</span>
               )}
@@ -241,14 +243,21 @@ export function EnsCompact({
         <span className="mono">{res.data.blockNumber.toString()}</span>
       </div>
       {keys.map((key) => {
-        const value = recordOf(res.data, key);
+        const rec = res.data.records.find((r) => r.key === key);
+        const value = rec?.value ?? null;
         return (
           <div key={key} className="flex flex-wrap items-center gap-2">
             <span className="mono w-56 shrink-0 text-xs text-ink-3">{key}</span>
             {key === ENS_KEYS.executionAccount && execMatch && (
               <StatusBadge value="passed" label="matches vault executor" />
             )}
-            {value ? <HashValue value={value} /> : <span className="text-xs text-ink-3">not set</span>}
+            {value ? (
+              <HashValue value={value} />
+            ) : rec?.readError ? (
+              <span className="text-xs text-amber" title={rec.readError}>could not be read</span>
+            ) : (
+              <span className="text-xs text-ink-3">not set</span>
+            )}
           </div>
         );
       })}

@@ -1311,3 +1311,79 @@ test("HCS body decode rejects a non-object payload", () => {
   const good = decodeHcsBody(btoa(JSON.stringify({ attestationId: "att_x" })));
   assert.equal(good.ok, true);
 });
+
+test("records that failed to read are reported as read errors, not as unset", async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const draft = baseAtt({
+    vault: VAULT,
+    issuer: { ensName: "continuum-security.eth", signer: account.address },
+    hcsReference: {
+      topicId: TOPIC,
+      sequenceNumber: 1,
+      consensusTimestamp: "1.0",
+      url: "https://hashscan.io/testnet/topic/0.0.11743343",
+    },
+    rejectedOldAuthorityTransaction: tx("0x" + "33".repeat(32), "reverted"),
+    attackTransaction: tx("0x" + "55".repeat(32), "reverted"),
+  });
+  draft.evidenceHash = await evidenceDigest(draft);
+  draft.signature = await account.signMessage({ message: { raw: draft.evidenceHash as `0x${string}` } });
+  const readErrorEns = async (name: string) => ({
+    name,
+    resolvedAt: new Date(),
+    blockNumber: 1n,
+    address: null,
+    hederaAddress: null,
+    records: [
+      { key: "continuum.attestation-signer", label: "signer", value: null, readError: "rpc timeout", operatorManaged: false },
+      { key: "continuum.attestation-topic", label: "topic", value: null, readError: "rpc timeout", operatorManaged: false },
+      { key: "continuum.guardian", label: "guardian", value: null, readError: "rpc timeout", operatorManaged: false },
+      { key: "continuum.treasury", label: "treasury", value: null, readError: "rpc timeout", operatorManaged: false },
+    ],
+    dataRecords: [],
+    agentRegistrations: [],
+  });
+  const body = {
+    attestationId: draft.attestationId,
+    evidenceHash: draft.evidenceHash,
+    signature: draft.signature,
+    txs: {
+      rev: draft.revocationTransaction.id,
+      rot: draft.replacementTransaction.id,
+      pay: draft.verificationTransaction.id,
+      rej: draft.rejectedOldAuthorityTransaction!.id,
+      ens: draft.ensUpdateTransaction!.id,
+      atk: draft.attackTransaction!.id,
+    },
+  };
+  const out = await runBrowserCheck({
+    att: draft,
+    source: { kind: "paste" },
+    ensName: "atlas.continuum-security.eth",
+    readEns: readErrorEns,
+    readEnsUpdateLogs: async () => touchedLogs("atlas.continuum-security.eth"),
+    readEnsResolver: async () => null,
+    readVaultGuardian: async () => GUARDIAN,
+    readBalanceCurrent: async () => 90n,
+    readContractResult: async (): Promise<never> => {
+      throw new Error("not used");
+    },
+    readTopic: async () => ({
+      sequence_number: 1,
+      consensus_timestamp: "1.0",
+      message: btoa(JSON.stringify(body)),
+      topic_id: TOPIC,
+    }),
+    verify: passingVerify(),
+  });
+  const signer = out.steps.find((s) => s.id === "signer");
+  assert.equal(signer?.status, "skipped");
+  assert.match(signer?.read ?? "", /could not be read/);
+  const topic = out.steps.find((s) => s.id === "ens_topic");
+  assert.equal(topic?.status, "skipped");
+  assert.match(topic?.read ?? "", /could not be read/);
+  const identity = out.steps.find((s) => s.id === "identity_continuity");
+  assert.equal(identity?.status, "skipped");
+  assert.match(identity?.read ?? "", /could not be read/);
+  assert.equal(out.banner.kind, "incomplete");
+});
