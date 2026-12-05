@@ -176,8 +176,6 @@ export async function accountTransactionsAll(
 }
 
 const HISTORY_CACHE_MS = 45_000;
-const historyCache = new Map<string, { at: number; value: AccountHistory }>();
-const historyInflight = new Map<string, Promise<AccountHistory>>();
 
 export function historyCacheKey(
   accountId: string,
@@ -248,32 +246,18 @@ export function pinnedHistory(source: AccountHistorySource): AccountHistorySourc
 }
 
 /**
- * Process-wide history cache, same 45 second window and the same failure rule.
- * A ledger request should pass `createAccountHistoryWalk` instead, so one
+ * Process-wide history cache: one shared walk instance with the same 45 second
+ * window and the same failure rule. A ledger request should pass its own
+ * `createAccountHistoryWalk` (wrapped in `pinnedHistory`) instead, so one
  * request cannot mix two walks.
  */
-export async function loadAccountHistory(
+const processHistory = createAccountHistoryWalk();
+
+export function loadAccountHistory(
   accountId: string,
   opts: { fromTimestamp?: string; pageSize?: number; maxPages?: number } = {},
 ): Promise<AccountHistory> {
-  const key = historyCacheKey(accountId, opts);
-  const hit = historyCache.get(key);
-  if (hit && Date.now() - hit.at < HISTORY_CACHE_MS) return hit.value;
-  const pending = historyInflight.get(key);
-  if (pending) return pending;
-  const job = accountTransactionsAll(accountId, opts).then(
-    (value) => {
-      historyCache.set(key, { at: Date.now(), value });
-      historyInflight.delete(key);
-      return value;
-    },
-    (err: unknown) => {
-      historyInflight.delete(key);
-      throw err;
-    },
-  );
-  historyInflight.set(key, job);
-  return job;
+  return processHistory.load(accountId, opts);
 }
 
 /** Transactions at an exact consensus timestamp (used to find an account's creation record). */
