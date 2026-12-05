@@ -18,6 +18,7 @@ import {
   type VaultState,
 } from "@continuum/shared";
 import { setDepsForTests } from "../src/deps.ts";
+import { setExerciseChainProbeForTests } from "../src/vault-read.ts";
 import { runRecoveryExercise } from "../src/exercise.ts";
 import { upsertAgent, type RegisteredAgent } from "../src/registry.ts";
 
@@ -150,6 +151,7 @@ function setupDeps(atlas: CustomerAgent, world?: Partial<FakeWorld>): FakeWorld 
     },
     customerAgent: () => atlas,
   });
+  setExerciseChainProbeForTests(async () => ({ chainId: 296, executor: w.vaultState.executor }));
   return w;
 }
 
@@ -303,6 +305,34 @@ test("executor mismatch refuses before any spend", async () => {
   await assert.rejects(
     runRecoveryExercise("atlas", emit, { propose, buildPolicyContext: policyCtx }),
     /not the registered executor/,
+  );
+  assert.deepEqual(calls, { send: 0, propose: 0, provision: 0 });
+});
+
+test("chain id other than 296 refuses before any spend", async () => {
+  upsertAgent(agent);
+  const calls = { send: 0, propose: 0, provision: 0 };
+  setupDeps(
+    fakeAtlas({
+      simulateAttackerWithdrawal: async () => {
+        calls.send += 1;
+        return tx("0xattack", "reverted");
+      },
+      provisionReplacementExecutor: async () => {
+        calls.provision += 1;
+        return { address: REPLACEMENT, fundingTx: tx("0xfund", "success") };
+      },
+    }),
+  );
+  setExerciseChainProbeForTests(async () => ({ chainId: 1, executor: EXECUTOR }));
+  const { emit } = collect();
+  const propose = async () => {
+    calls.propose += 1;
+    return rotateProposal();
+  };
+  await assert.rejects(
+    runRecoveryExercise("atlas", emit, { propose, buildPolicyContext: policyCtx }),
+    /chainId 1/,
   );
   assert.deepEqual(calls, { send: 0, propose: 0, provision: 0 });
 });

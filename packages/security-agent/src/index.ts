@@ -21,3 +21,4 @@ export { validateAction, countRotationsToday, type PolicyContext } from "./polic
 export { getAgent, listAgents, registerAtlasFromEnv, requireAgent, upsertAgent, type RegisteredAgent, type AgentPolicy } from "./registry.ts";
 export { setDepsForTests, readVaultState, getExternalInput } from "./deps.ts";
 export { acquireExerciseLock, exerciseLockHeld, releaseExerciseLocksFor, releaseExerciseLock } from "./lock.ts";
+export { assertExerciseReady, setExerciseChainProbeForTests } from "./vault-read.ts";

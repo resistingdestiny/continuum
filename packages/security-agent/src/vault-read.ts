@@ -25,6 +25,65 @@ export function resetChainAssertion(): void {
   chainAsserted = false;
 }
 
+const EXECUTOR_ABI = [
+  {
+    type: "function",
+    name: "executor",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "address" }],
+  },
+] as const;
+
+export interface ExerciseChainProbe {
+  chainId: number;
+  executor: EvmAddress;
+}
+
+/** Test hook: supply chain id and vault executor without a live RPC. */
+let probeForTests: ((vault: EvmAddress) => Promise<ExerciseChainProbe>) | undefined;
+
+export function setExerciseChainProbeForTests(fn?: (vault: EvmAddress) => Promise<ExerciseChainProbe>): void {
+  probeForTests = fn;
+}
+
+/**
+ * Read eth_chainId and the vault executor. chainId must be 296. VaultState.network
+ * is a constant and is not a substitute for this read.
+ */
+export async function readExerciseChain(vault: EvmAddress): Promise<ExerciseChainProbe> {
+  const probed = probeForTests ? await probeForTests(vault) : await readExerciseChainLive(vault);
+  if (probed.chainId !== EXPECTED_CHAIN_ID) {
+    throw new Error(`Refusing RPC: chainId ${probed.chainId} is not Hedera testnet (${EXPECTED_CHAIN_ID}).`);
+  }
+  return probed;
+}
+
+async function readExerciseChainLive(vault: EvmAddress): Promise<ExerciseChainProbe> {
+  const client = createPublicClient({ chain: hederaTestnet, transport: http(env.hederaRpcUrl()) });
+  const chainId = await client.getChainId();
+  if (chainId !== EXPECTED_CHAIN_ID) {
+    return { chainId, executor: "0x0000000000000000000000000000000000000000" };
+  }
+  chainAsserted = true;
+  const executor = await client.readContract({
+    address: vault as `0x${string}`,
+    abi: EXECUTOR_ABI,
+    functionName: "executor",
+  });
+  return { chainId, executor: executor as EvmAddress };
+}
+
+/** Refuse unless the RPC is chain 296 and the vault executor is the registered one. */
+export async function assertExerciseReady(vault: EvmAddress, registeredExecutor: EvmAddress): Promise<void> {
+  const { executor } = await readExerciseChain(vault);
+  if (executor.toLowerCase() !== registeredExecutor.toLowerCase()) {
+    throw new Error(
+      `vault executor is ${executor}, not the registered executor ${registeredExecutor}; not starting (sync the agent from the vault first)`,
+    );
+  }
+}
+
 const IS_REVOKED_ABI = [
   {
     type: "function",

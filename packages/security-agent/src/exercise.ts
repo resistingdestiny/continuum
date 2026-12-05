@@ -30,6 +30,7 @@ import { acquireExerciseLock, releaseExerciseLock } from "./lock.ts";
 import { requireAgent, syncAgentFromVault, upsertAgent } from "./registry.ts";
 import { maybeIssuePqStatement, maybeRunTreasuryCycle } from "./post-rotation.ts";
 import { readVaultState } from "./deps.ts";
+import { assertExerciseReady } from "./vault-read.ts";
 
 const PERMITTED_PAYMENT_TINYBARS = 10_000_000n; // 0.1 HBAR
 
@@ -72,16 +73,13 @@ async function runRecoveryExerciseLocked(
 
   // Preconditions that can refuse the run, before any spend: the simulation
   // transaction, the model call, and provisioning a replacement key all come later.
-  const liveBefore = await readVaultState(agent.treasuryAddress);
-  if (liveBefore.executor.toLowerCase() !== agent.executionAccount.toLowerCase()) {
-    const title = `vault executor is ${liveBefore.executor}, not the registered executor ${agent.executionAccount}; not starting (sync the agent from the vault first)`;
+  // Chain id is read from the RPC (eth_chainId must be 296). VaultState.network is a constant.
+  try {
+    await assertExerciseReady(agent.treasuryAddress, agent.executionAccount);
+  } catch (e) {
+    const title = (e as Error).message;
     emit({ step: "exercise.stop", title, status: "error" });
-    throw new Error(title);
-  }
-  if (liveBefore.network !== "hedera-testnet") {
-    const title = `vault network is ${liveBefore.network}; refusing to start`;
-    emit({ step: "exercise.stop", title, status: "error" });
-    throw new Error(title);
+    throw e;
   }
 
   // 1. Assess: captures the treasury balance before anything happens.
