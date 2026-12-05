@@ -170,7 +170,8 @@ That loads attestation `att_bd1876b4703b4aa1` from
 the vault, the transactions and ENS on Hedera testnet and Sepolia. The guardian address
 comes from the `continuum.guardian` text record on `atlas.continuum-security.eth` (Sepolia);
 the script prints where it came from. A check that cannot run is printed as `SKIP`, never
-`PASS`.
+`PASS`. Exit codes: `0` for a current document that passed, `3` for a consistent legacy
+document (a legacy document is never a pass), `1` for any failure.
 
 ```bash
 # another published attestation
