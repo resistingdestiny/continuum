@@ -47,8 +47,13 @@ async function getJson<T>(url: string): Promise<T> {
  * per nonce/duplicate of a transaction id. A SUCCESS entry wins; otherwise
  * the first row (so a genuine failure is still visible).
  */
+/**
+ * The record that decides a transaction's outcome: the parent (nonce 0). Child records (nonce > 0,
+ * e.g. an auto-created account) never stand in for it; among duplicate parents a SUCCESS wins.
+ */
 export function pickConsensusTransaction(all: MirrorTransaction[]): MirrorTransaction | undefined {
-  return all.find((t) => t.result === "SUCCESS") ?? all[0];
+  const parents = all.filter((t) => (t.nonce ?? 0) === 0);
+  return parents.find((t) => t.result === "SUCCESS") ?? parents[0];
 }
 
 /** One transaction by id, or undefined when the mirror node does not know it (yet). */

@@ -326,7 +326,19 @@ export class X402PaymentGate {
       if (!existing.retryable) {
         return this.challenge(service, resourceUrl, "payment already presented and failed; sign a fresh payment");
       }
-      // retryable transport failure: fall through and process again.
+      // Retryable transport failure. The earlier settle may have landed after all: check the
+      // mirror node before settling again, so a landed payment is honoured, not re-submitted.
+      const landed = await this.confirmFn(existing.transactionId, this.cfg.confirmTimeoutMs).catch(() => undefined);
+      if (landed?.result === "SUCCESS") {
+        const settled: StoredPayment = { ...existing, settlementStatus: "settled", retryable: false, timestamp: nowIso() };
+        store.put("payment", txId, settled);
+        return this.paidOutcome(settled, service, resourceUrl);
+      }
+      if (landed) {
+        store.put("payment", txId, { ...existing, retryable: false });
+        return this.challenge(service, resourceUrl, "payment failed on chain; sign a fresh payment");
+      }
+      // Not on chain: process it again.
     }
     return this.settleFresh(service, resourceUrl, payload, requirement, txId, inspectedPayer);
   }
@@ -411,6 +423,17 @@ export class X402PaymentGate {
       );
     } catch (e) {
       console.error(`[gate] facilitator settle error for ${txId}:`, e instanceof Error ? e.message : e);
+      // The facilitator may have submitted before the error. Ask the mirror node before
+      // treating the payment as unsettled, so a payer is never charged without being served.
+      const seen = await this.confirmFn(txId, this.cfg.confirmTimeoutMs).catch(() => undefined);
+      if (seen?.result === "SUCCESS") {
+        const settled: StoredPayment = { ...baseRecord, settlementStatus: "settled", timestamp: nowIso() };
+        store.put("payment", txId, settled);
+        return this.paidOutcome(settled, service, resourceUrl);
+      }
+      if (seen) {
+        return fail(402, { error: "settlement_failed", message: "the payment failed on chain" }, { retryable: false });
+      }
       return fail(502, { error: "facilitator_settle_failed", message: "settlement failed upstream; retry with the same payment header" }, { retryable: true });
     }
     const settledTxId = canonicalTxId(settleResponse.transaction || txId);

@@ -277,7 +277,8 @@ test("a settle transport failure is retryable with the same header", async () =>
   fac.settleImpl = async () => {
     throw new Error("socket hang up: facilitator 502 body");
   };
-  const gate = gateWith(fac, async () => mirrorTx("SUCCESS"));
+  let onChain = false;
+  const gate = gateWith(fac, async () => (onChain ? mirrorTx("SUCCESS") : undefined));
   const first = await gate.settle("security_assessment", headerFor(txId), RESOURCE);
   assert.equal(first.kind, "reject");
   if (first.kind !== "reject") return;
@@ -285,8 +286,29 @@ test("a settle transport failure is retryable with the same header", async () =>
   assert.equal(JSON.stringify(first.body).includes("socket hang up"), false);
 
   fac.settleImpl = async () => ({ success: true, transaction: txId, network: "hedera:testnet", payer: PAYER });
+  onChain = true;
   const second = await gate.settle("security_assessment", headerFor(txId), RESOURCE);
   assert.equal(second.kind, "paid", "same header settles after a transport failure");
+});
+
+test("a settle error after the payment landed still serves the payer, without settling twice", async () => {
+  const txId = freshTxId();
+  const fac = scriptedFacilitator();
+  fac.settleImpl = async () => {
+    throw new Error("facilitator timeout");
+  };
+  const gate = gateWith(fac, async () => mirrorTx("SUCCESS"));
+  const out = await gate.settle("security_assessment", headerFor(txId), RESOURCE);
+  assert.equal(out.kind, "paid", "the mirror node shows the payment, so it is honoured");
+  assert.equal(fac.calls.settle, 1);
+  const again = await gate.settle("security_assessment", headerFor(txId), RESOURCE);
+  assert.equal(again.kind, "reject", "and it is used only once");
+});
+
+test("a child record's success never stands in for a failed parent", () => {
+  const parent = { ...mirrorTx("INSUFFICIENT_PAYER_BALANCE"), nonce: 0 };
+  const child = { ...mirrorTx("SUCCESS"), nonce: 1 };
+  assert.equal(pickConsensusTransaction([parent, child])?.result, "INSUFFICIENT_PAYER_BALANCE");
 });
 
 test("garbage payload is rejected without a store record", async () => {
@@ -300,8 +322,9 @@ test("garbage payload is rejected without a store record", async () => {
 });
 
 test("pickConsensusTransaction prefers SUCCESS over an earlier failed duplicate", () => {
+  // Duplicate submissions of one tx id are separate parent (nonce 0) records.
   const failed = mirrorTx("DUPLICATE_TRANSACTION", 0);
-  const ok = mirrorTx("SUCCESS", 1);
+  const ok = mirrorTx("SUCCESS", 0);
   assert.equal(pickConsensusTransaction([failed, ok])?.result, "SUCCESS");
   assert.equal(pickConsensusTransaction([failed])?.result, "DUPLICATE_TRANSACTION");
   assert.equal(pickConsensusTransaction([]), undefined);
