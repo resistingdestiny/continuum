@@ -110,7 +110,9 @@ or `require_approval`, and deterministic policy code checks the proposal before 
 The guardian cannot move funds itself, but it can install an executor that can: a compromised guardian
 means capped payments to pre-approved recipients, and swaps within the same caps, until the owner freezes
 the vault (see Limitations). Continuum's API process holds only Continuum's service keys; deploy and ENS
-setup keys are loaded only by scripts, and the owner's recovery key never touches our machines.
+setup keys are loaded only by scripts, and the owner's recovery key never touches our machines. Live service
+keys are held only by the service host; the coding agents that built Continuum get none, and its unit tests
+never sign or pay.
 
 ## Economic model
 
