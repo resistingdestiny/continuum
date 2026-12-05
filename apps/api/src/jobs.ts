@@ -36,7 +36,9 @@ export async function runJob(jobId: string): Promise<void> {
       emit({ step: "assess.account", title: `Assessing ${target.hederaAccountId ?? target.evmAddress} from public Hedera mirror node data`, status: "running" });
       const posture = await assessAccount(target);
       store.put("posture", `${jobId}`, posture as object, job.agentId);
-      emit({ step: "assess.done", title: "Assessment complete", status: "success" });
+      const ps = posture as { score?: number; status?: string };
+      // Same step key as the "running" event, so the timeline collapses to one row.
+      emit({ step: "assess.account", title: `Assessment complete: score ${ps.score ?? "?"}/100 (${ps.status ?? "unknown"})`, status: "success" });
       store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: { posture: posture as Job["result"] extends infer R ? R extends { posture?: infer P } ? P : never : never }, updatedAt: nowIso() }));
     } else if (job.kind === "security_assessment") {
       const posture = await sa.assess(job.agentId, emit);

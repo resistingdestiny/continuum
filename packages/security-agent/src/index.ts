@@ -19,4 +19,4 @@ export { decide, proposeWithLlm, buildEvidenceBundle } from "./decide.ts";
 export { signalToIncident, withEvidence, type RawSignal } from "./monitor.ts";
 export { validateAction, countRotationsToday, type PolicyContext } from "./policy.ts";
 export { getAgent, listAgents, registerAtlasFromEnv, requireAgent, upsertAgent, type RegisteredAgent, type AgentPolicy } from "./registry.ts";
-export { setDepsForTests } from "./deps.ts";
+export { setDepsForTests, readVaultState } from "./deps.ts";

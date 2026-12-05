@@ -7,7 +7,7 @@ import cors from "cors";
 import { env, store, newId, nowIso, type Job, type TimelineEvent, type ServiceManifest } from "@continuum/shared";
 import { paymentGate } from "./gate.ts";
 import { buildManifest } from "./manifest.ts";
-import { runJob } from "./jobs.ts";
+import { runJob, sanitize } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
 
 const app = express();
@@ -35,10 +35,29 @@ app.get("/api/agents/:id", (req, res) => {
   if (!a) return res.status(404).json({ error: "unknown agent" });
   res.json(a);
 });
-app.get("/api/security/:id", (req, res) => {
-  const p = store.list("posture", { agentId: req.params.id, limit: 1 })[0];
+/** Live vault reads for the dashboard, cached briefly so page polling does not hammer the RPC. */
+const liveVault = new Map<string, { at: number; state: unknown }>();
+async function readLiveVault(address: string): Promise<unknown | undefined> {
+  const hit = liveVault.get(address);
+  if (hit && Date.now() - hit.at < 15_000) return hit.state;
+  try {
+    const { readVaultState } = (await import("@continuum/security-agent")) as { readVaultState: (a: string) => Promise<unknown> };
+    const state = await readVaultState(address);
+    liveVault.set(address, { at: Date.now(), state });
+    return state;
+  } catch (e) {
+    console.warn("[api] live vault read failed:", sanitize(e instanceof Error ? e.message : String(e)));
+    return hit?.state;
+  }
+}
+
+app.get("/api/security/:id", async (req, res) => {
+  const p = store.list<Record<string, unknown> & { vault?: { address?: string } }>("posture", { agentId: req.params.id, limit: 1 })[0];
   if (!p) return res.status(404).json({ error: "no assessment yet" });
-  res.json(p);
+  // The posture is a snapshot from the last assessment; the vault block is re-read live so balances
+  // and the executor shown between exercises are current. `vaultAssessed` keeps the snapshot.
+  const live = p.vault?.address ? await readLiveVault(p.vault.address) : undefined;
+  res.json(live ? { ...p, vault: live, vaultAssessed: p.vault, vaultReadAt: new Date().toISOString() } : p);
 });
 
 function createJob(kind: Job["kind"], agentId: string, paymentId?: string, target?: Record<string, string>): Job {
