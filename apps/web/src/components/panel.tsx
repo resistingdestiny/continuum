@@ -1,6 +1,7 @@
 "use client";
 
 import type { ApiResult } from "@/lib/api";
+import { firstLine } from "@/lib/captions";
 
 /** Uniform loading / error / empty states for every panel. Never shows fake data. */
 export function StateBox({
@@ -30,7 +31,7 @@ export function StateBox({
       <div className="rounded-md border border-line bg-wash p-4 text-sm">
         <p className="font-medium text-ink-2">Not available yet</p>
         <p className="mt-1 text-ink-3">{errorHint}</p>
-        <p className="mono mt-2 text-xs text-ink-3">{result.message}</p>
+        <p className="mono mt-2 text-xs text-ink-3">{firstLine(result.message)}</p>
       </div>
     );
   }

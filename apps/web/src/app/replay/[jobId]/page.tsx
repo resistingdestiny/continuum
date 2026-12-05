@@ -5,6 +5,7 @@ import { use, useEffect, useState } from "react";
 import { StatusBadge } from "@/components/primitives";
 import { ReplayPlayer } from "@/components/replay-player";
 import { api, type ApiResult } from "@/lib/api";
+import { firstLine } from "@/lib/captions";
 import { formatUtc } from "@/lib/format";
 import type { Job } from "@continuum/shared";
 
@@ -75,7 +76,7 @@ function ReplayError({ message }: { message: string }) {
           ? "No stored run has that id. Check the link, or pick a run from the dashboard."
           : "The job could not be read from the API. Nothing was sent."}
       </p>
-      <p className="mono mt-2 text-xs text-ink-3">{message}</p>
+      <p className="mono mt-2 text-xs text-ink-3">{firstLine(message)}</p>
     </div>
   );
 }
