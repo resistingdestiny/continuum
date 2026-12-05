@@ -12,7 +12,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | x402 payments + ledger + purchase | Kimi 4 | running since 09:43Z | | ws/payments |
 | Recovery exercise, verifier, attestation, HCS, Atlas | Kimi 5 | running since 09:43Z | | ws/recovery |
 | Frontend + deploy | Kimi 6 | in progress: all pages live, build passes | waiting on API integration (ledger, demo endpoint) | ws/web |
-| DeFi execution | Kimi 7 | running since 09:43Z | | ws/defi |
+| DeFi execution | Kimi 7 | done: ContinuumVaultDefi 0xfb5995f10ba5e4307e9a6b381cdd710573b9d439 live, LLM+guard swaps both directions confirmed on testnet, HCS audit line published, 17 forge tests green | none | ws/defi |
 | Independent security review | Kimi 8 | running since 09:43Z | | ws/review |
 
 ## Integration checklist (definition of done)
