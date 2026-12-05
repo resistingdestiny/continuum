@@ -79,7 +79,7 @@ interface Script {
   vaultBefore?: bigint;
   vaultAfter?: bigint;
   /** "revert" throws with NotExecutor data. "ok" resolves. */
-  simulation?: "revert" | "ok";
+  simulation?: "revert" | "ok" | "transport";
   executorOf?: string;
   knownVaults?: `0x${string}`[];
   readExecutorOf?: (vault: string) => Promise<string>;
@@ -111,6 +111,7 @@ function deps(script: Script = {}): OldKeyDeps & { sent: number } {
     },
     simulatePay: async () => {
       if (script.simulation === "ok") return;
+      if (script.simulation === "transport") throw new Error("fetch failed");
       const err = new Error("execution reverted") as Error & { data?: string };
       err.data = NOT_EXECUTOR;
       throw err;
@@ -416,4 +417,39 @@ test("a bad recipient is 400 and sends nothing", async () => {
   await runOldKeyTry(fakeReq({ to: "nope" }), res as never, d);
   assert.equal(res.statusCode, 400);
   assert.equal(d.sent, 0);
+});
+
+test("a simulation that fails for any reason other than NotExecutor sends nothing", async () => {
+  resetOldKeyLock();
+  const d = freshDeps({ simulation: "transport" });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal(d.sent, 0);
+  assert.equal(readOldKeyState().count, 0);
+});
+
+test("reserving a try keeps the day's fee total", { concurrency: false }, () => {
+  clearOldKeyState();
+  const day = Date.parse("2026-12-05T08:00:00.000Z");
+  recordFee(100_000_000n, day);
+  reserveTry("203.0.113.7", SALT, day + 1000);
+  reserveTry("203.0.113.8", SALT, day + 20_000);
+  assert.equal(feesToday(day + 30_000), 100_000_000n);
+  clearOldKeyState();
+});
+
+test("a sent attempt's fee counts and its try is spent even when the mirror shows no revert", async () => {
+  resetOldKeyLock();
+  const d = freshDeps({ mirror: { result: "SUCCESS", errorMessage: null } });
+  const now = Date.now();
+  d.now = () => now;
+  d.chargedFeeTinybars = async () => 5_000_000n;
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 502);
+  assert.equal(d.sent, 1);
+  assert.equal(feesToday(now), 5_000_000n);
+  assert.equal(readOldKeyState().count, 1);
+  clearOldKeyState();
 });

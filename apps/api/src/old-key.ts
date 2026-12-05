@@ -63,6 +63,8 @@ export const TRY_GAS_LIMIT = 40_000n;
 
 /** Fees these attempts may pay in one UTC day, in tinybars (3 HBAR). */
 export const DAILY_FEE_CAP_TINYBARS = 3n * HEDERA_TESTNET.tinybarsPerHbar;
+/** Counted when a sent attempt's fee cannot be read: 0.1 HBAR, above any measured attempt. */
+const FEE_FALLBACK_TINYBARS = HEDERA_TESTNET.tinybarsPerHbar / 10n;
 
 const STATE_ID = "old-key-try";
 const SALT_ID = "old-key-try-salt";
@@ -496,7 +498,9 @@ export function reserveTry(ip: string, salt: string, now = Date.now()): number {
   const mineToday = visitors[visitor]?.count ?? 0;
   visitors[visitor] = { day: today, count: mineToday + 1 };
   const count = (state.day === today ? state.count : 0) + 1;
-  writeOldKeyState({ lastStart: now, day: today, count, visitors });
+  // Keep today's fee total: it is what the daily fee cap counts.
+  const feesTinybars = state.day === today ? (state.feesTinybars ?? "0") : "0";
+  writeOldKeyState({ lastStart: now, day: today, count, visitors, feesTinybars });
   return Math.max(0, PER_VISITOR_CAP - (mineToday + 1));
 }
 
@@ -630,6 +634,14 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
       simulationReverted = true;
       simulationHex = revertHex(e);
     }
+    // Only the vault's own refusal of this key counts. A transport error, out of gas or a
+    // revert for another reason is not evidence the vault refuses the key: send nothing.
+    const simulated = simulationReverted ? decodeVaultRevert(simulationHex)?.errorName : undefined;
+    if (simulationReverted && simulated !== "NotExecutor") {
+      console.error(`[old-key] not sending: simulation did not revert with NotExecutor (${simulated ?? "no vault error decoded"})`);
+      res.status(503).json({ error: "Could not confirm in advance that the vault refuses this key, so nothing was sent. Try again later." });
+      return;
+    }
     if (!simulationReverted) {
       console.error(
         `[old-key] REFUSED TO SEND: eth_call of pay() from replaced key ${chosen.address} to ${to} succeeded. A replaced key was still accepted.`,
@@ -653,7 +665,19 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
       reserved = false;
       throw e;
     }
+    // Sent: the try is spent whatever happens next, and its fee counts toward the daily cap.
+    reserved = false;
     const mirror = await deps.confirmRevert(hash);
+    if (deps.chargedFeeTinybars) {
+      try {
+        recordFee(await deps.chargedFeeTinybars(hash), now);
+      } catch (e) {
+        // Count the gas limit at the current price ceiling rather than nothing.
+        recordFee(FEE_FALLBACK_TINYBARS, now);
+        console.error(`[old-key] fee read failed for ${hash}; counted ${FEE_FALLBACK_TINYBARS} tinybars`, e instanceof Error ? e.message : e);
+      }
+      if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) console.error(`[old-key] daily fee cap reached after ${hash}`);
+    }
     if (mirror.result !== "CONTRACT_REVERT_EXECUTED") {
       console.error(`[old-key] mirror result for ${hash} is ${mirror.result}, not CONTRACT_REVERT_EXECUTED`);
       res.status(502).json({
@@ -664,13 +688,6 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
       return;
     }
 
-    if (deps.chargedFeeTinybars) {
-      const fee = await deps.chargedFeeTinybars(hash);
-      recordFee(fee, now);
-      if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) {
-        console.error(`[old-key] daily fee cap reached after ${hash}`);
-      }
-    }
 
     const vaultBalanceAfter = await deps.vaultBalanceTinybars();
     const tx: TxRef = {
