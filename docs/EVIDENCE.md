@@ -1,6 +1,6 @@
 # Evidence manifest
 
-Generated: 2026-12-05T13:04:49.212Z by `scripts/evidence.ts` (all inputs read live).
+Generated: 2026-12-05T13:13:16.243Z by `scripts/evidence.ts` (all inputs read live).
 
 Networks: **Hedera testnet** (chainId 296) and **Sepolia** (chainId 11155111). Testnets only; no mainnet value is involved anywhere below.
 
@@ -57,6 +57,13 @@ IdentityRegistry: `0x8004A818BFB912233c491871b3d84c89A494BD9e` = Hedera contract
 | Atlas | 331 | `0x317b775c4f851445fe5eef5d0c2da3b6753be555` | `0xbee4632b0b05a9bcd80a7e76254f96c34c86591c` (Atlas's ENS controller) | [tx](https://hashscan.io/testnet/transaction/0xfa3aea0870a41e64d55955b9a0463d3671dc71d53b2bd18e70221f8f0f201f76) | [transfer 1](https://hashscan.io/testnet/transaction/0x5aea14efba0793481e1705799e29b715fa2afad9081fa6edc948cf7661110c45) |
 
 A transfer clears the token's `agentWallet` (ERC-8004).
+
+Sepolia, same registry address:
+
+| Agent | agentId | Current owner (live `ownerOf`) |
+|---|---|---|
+| Continuum | 11728 | `0x7e65be9732cb6623ebb832767c5f363486c63e9c` (Continuum's ENS controller) |
+| Atlas | 11730 | `0xbee4632b0b05a9bcd80a7e76254f96c34c86591c` (Atlas's ENS controller) |
 
 
 ## Recovery exercises
@@ -183,7 +190,7 @@ Executor rotation and revocation events (mirror node contract logs, Hedera testn
 
 ## Revenue and costs
 
-As of 2026-12-05T13:04:48.783Z. Revenue: external **0 HBAR**, demo **38 HBAR**. Expenses: paid inputs **0.65 HBAR**, network fees **2.61011661 HBAR**.
+As of 2026-12-05T13:13:15.684Z. Revenue: external **0 HBAR**, demo **38 HBAR**. Expenses: paid inputs **0.65 HBAR**, network fees **2.61011661 HBAR**.
 
 | Direction | Service | Amount | Counterparty | Settlement | Transaction |
 |---|---|---|---|---|---|
