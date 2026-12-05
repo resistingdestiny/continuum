@@ -58,6 +58,19 @@ function readDeployment(path: string): EvmAddress | undefined {
   }
 }
 
+/** True when the mirror node lists `token` among the vault's token relationships. Fails open to "not associated". */
+async function isAssociated(vault: EvmAddress, token: EvmAddress): Promise<boolean> {
+  try {
+    const tokenId = `0.0.${BigInt(token).toString()}`;
+    const r = await fetch(`${env.mirrorNodeUrl()}/api/v1/accounts/${vault}/tokens?token.id=${tokenId}`);
+    if (!r.ok) return false;
+    const d = (await r.json()) as { tokens?: { token_id: string }[] };
+    return (d.tokens ?? []).some((t) => t.token_id === tokenId);
+  } catch {
+    return false;
+  }
+}
+
 function defaultVault(): EvmAddress {
   const explicit = env.opt("DEFI_VAULT_ADDRESS");
   if (explicit) return explicit as EvmAddress;
@@ -134,8 +147,8 @@ export async function runDefiCycle(opts: DefiCycleOptions = {}): Promise<DefiCyc
   if (guard.ok && guard.execution && !opts.dryRun) {
     const token = guard.execution.path[guard.execution.path.length - 1];
     if (guard.execution.kind === "swap_hbar_to_token") {
-      // one-time association; the vault accepts "already associated" so this is safe to retry
-      await associateToken(client, vaultAddress, token);
+      // one-time association; skipped when the mirror node already shows it (saves ~1.6 HBAR of gas)
+      if (!(await isAssociated(vaultAddress, token))) await associateToken(client, vaultAddress, token);
     }
     const out = await executeSwap(client, vaultAddress, guard.execution);
     tx = out.ref;

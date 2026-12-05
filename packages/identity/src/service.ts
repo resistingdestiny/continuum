@@ -109,9 +109,8 @@ export async function setExecutionRecords(
     encodeSetText(name, ENS_KEYS.executionAccount, getAddress(update.executionAccount)),
     encodeSetText(name, ENS_KEYS.credentialVersion, String(update.credentialVersion)),
   ];
-  if (update.treasuryAddress) {
-    calls.push(encodeSetText(name, ENS_KEYS.treasury, getAddress(update.treasuryAddress)));
-  }
+  // continuum.treasury is NOT written here: it belongs to the agent's own controller, and the
+  // operator's delegation (OPERATOR_DELEGATED_KEYS) does not cover it, so the resolver would revert.
   if (update.attestationRef) calls.push(encodeSetText(name, ENS_KEYS.attestation, update.attestationRef));
   if (update.status) calls.push(encodeSetText(name, ENS_KEYS.securityStatus, update.status));
 

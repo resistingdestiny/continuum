@@ -168,7 +168,6 @@ export async function runRecoveryExercise(
     const ensTx = await identity.setExecutionRecords(agent.ensName, {
       executionAccount: replacement.address,
       credentialVersion: agent.credentialVersion + 1,
-      treasuryAddress: agent.treasuryAddress,
       status: "protected",
     });
     emit({ step: "ens.update", title: "ENS execution record now names the new executor", status: "success", txRef: ensTx });

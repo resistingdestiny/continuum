@@ -29,7 +29,10 @@ const ALL_ACTIONS: RecommendedAction[] = [
   "require_approval",
 ];
 
-export const DEFAULT_POLICY: AgentPolicy = { allowedActions: ALL_ACTIONS, maxRotationsPerDay: 3 };
+export const DEFAULT_POLICY: AgentPolicy = {
+  allowedActions: ALL_ACTIONS,
+  maxRotationsPerDay: Number(env.opt("ATLAS_MAX_ROTATIONS_PER_DAY") ?? 3),
+};
 
 export function getAgent(agentId: string): RegisteredAgent | undefined {
   return store.get<RegisteredAgent>("agent", agentId);
