@@ -14,7 +14,6 @@ const COOLDOWN_MS = Number(env.opt("DEMO_COOLDOWN_MS") ?? 5 * 60_000);
 const DAILY_CAP = Number(env.opt("DEMO_DAILY_CAP") ?? 24);
 let running = false;
 
-/** Cooldown and daily cap persist in the store, so a restart does not reset them. */
 /** The paid exercise route answered with an error; status is that route's own HTTP status. */
 export class PaidRequestRefused extends Error {
   constructor(readonly status: number, message: string) {
@@ -27,6 +26,7 @@ export function demoFailureStatus(e: unknown): number {
   return e instanceof PaidRequestRefused && (e.status === 409 || e.status === 429) ? e.status : 503;
 }
 
+/** Cooldown and daily cap persist in the store, so a restart does not reset them. */
 function demoState(): { lastStart: number; day: string; count: number } {
   return store.get("kv", "demo-state") ?? { lastStart: 0, day: "", count: 0 };
 }
