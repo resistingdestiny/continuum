@@ -27,8 +27,17 @@ export async function runJob(jobId: string): Promise<void> {
       store.update<Job>("job", jobId, (j) => ({ ...j, status: "succeeded", result: r, updatedAt: nowIso() }));
     }
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = sanitize(e instanceof Error ? e.message : String(e));
     emit({ step: "job.failed", title: `Job failed: ${msg}`, status: "error" });
     store.update<Job>("job", jobId, (j) => ({ ...j, status: "failed", error: msg, updatedAt: nowIso() }));
   }
+}
+
+/** Strip anything that looks like a secret or a local path before it reaches public job timelines. */
+export function sanitize(msg: string): string {
+  let out = msg.slice(0, 400);
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v && v.length >= 16 && /KEY|PK|TOKEN|SECRET/.test(k)) out = out.split(v).join("[redacted]");
+  }
+  return out.replace(/\/home\/[^\s"']+/g, "[path]");
 }
