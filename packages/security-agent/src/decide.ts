@@ -82,7 +82,7 @@ const REQUIRED_PERMISSIONS: Record<RecommendedAction, Permission[]> = {
   rotate_credentials: ["vault.rotateExecutor", "ens.setExecutionRecords", "hcs.publish"],
 };
 
-function deterministicFallback(incident: SecurityIncident): LlmProposalT {
+export function deterministicFallback(incident: SecurityIncident): LlmProposalT {
   if (incident.incidentType === "credential_compromise") {
     return {
       classification: "credential_compromise",
