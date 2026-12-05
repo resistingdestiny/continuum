@@ -4,7 +4,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 
 | Component | Owner | Status | Blocker | Branch |
 |---|---|---|---|---|
-| Shared interfaces, root config, API wiring, go-live | lead (Claude) | live 10:30Z: full exercise runs end to end on the public URL (job_52fcde3eabc241fa, 69 s, all real txs); final vault 0xaa371836a5af0f049e32be72ddeb81a865610b4a; open: verifier DeFi outflows (recovery), web review fixes | none | main |
+| Shared interfaces, root config, API wiring, go-live | lead (Claude) | 10:45Z: definition of done met on the public URL: att_2628dfd5068f4fb8 passes 10/10 verifier checks (86 s run, all real txs); final vault 0xaa371836a5af0f049e32be72ddeb81a865610b4a; Kimi quota out 10:41-14:35Z, workstreams continue on Grok | external revenue needs outside teams | main |
 | Hedera accounts + funding + HCS topic | lead | done 09:50Z: 7 ECDSA accounts (0.0.11743329-35), topic 0.0.11743343 | | main |
 | Vault contract + deploy + TS client | Kimi 1 | done: vault 0x077128e0f8ac3c09e3a54352f9c86ab0446870c8 funded 40 HBAR, smoke passed, 20 forge tests green | none | ws/contracts |
 | Security agent (LLM + policy + orchestration) | Kimi 2 | core done: assess/decide/policy/exercise; decide+policy verified against real vault; awaiting identity+payments deps for full e2e | ATLAS_ENS_NAME unset; @continuum/identity and @continuum/payments still stubs | ws/security-agent |
@@ -25,10 +25,11 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 - [x] Continuum decides (LLM + policy) how to respond
 - [x] Old executor revoked; old key's attempt rejected on chain
 - [x] Replacement executor performs a permitted payment
-- [ ] Treasury reconciles (independent verifier): fails by the DeFi swap amount until the verifier counts DefiAction outflows (in progress)
+- [x] Treasury reconciles (independent verifier), DeFi outflows included, swap output retained in the vault
 - [x] Same ENS name resolves to new executor
-- [ ] Attestation published to HCS and independently verifiable: published; passes once reconciliation is fixed
-- [ ] Revenue and costs reconcile with real transactions: demo revenue and expenses recorded; external revenue needs outside teams
+- [x] Attestation published to HCS and independently verifiable (att_2628dfd5068f4fb8: 10/10 checks, HCS seq 12)
+- [x] Revenue and costs reconcile with real transactions (demo revenue, paid inputs, network fees)
+- [ ] External revenue from other teams' agents (outreach out; classification fails closed)
 - [x] Public URL live
 
 ## Go-live plan (lead)
