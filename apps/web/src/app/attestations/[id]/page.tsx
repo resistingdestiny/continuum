@@ -80,6 +80,12 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
               action={<StatusBadge value={attestation.data.testResult} />}
             >
               <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm md:grid-cols-2">
+                {attestation.data.vault && (
+                  <div className="md:col-span-2">
+                    <dt className="text-ink-3">Vault covered by this attestation</dt>
+                    <dd><HashValue value={attestation.data.vault} /></dd>
+                  </div>
+                )}
                 <div>
                   <dt className="text-ink-3">Previous execution account</dt>
                   <dd><HashValue value={attestation.data.previousExecutionAccount} /></dd>
@@ -109,6 +115,7 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
 
             <Panel title="Evidence on chain" subtitle="every link opens the live explorer">
               <div className="divide-y divide-line">
+                <TxRow label="Withdrawal by the leaked key, refused by the vault" tx={attestation.data.attackTransaction} />
                 <TxRow label="Revocation of compromised key" tx={attestation.data.revocationTransaction} />
                 <TxRow label="Rotation to replacement key" tx={attestation.data.replacementTransaction} />
                 <TxRow label="Permitted action by replacement" tx={attestation.data.verificationTransaction} />
@@ -120,6 +127,18 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                   <span className="text-ink-3">Evidence hash</span>
                   <HashValue value={attestation.data.evidenceHash} />
                 </div>
+                {attestation.data.postRecoveryConfigurationHash && (
+                  <>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <span className="text-ink-3">Vault configuration before</span>
+                      <HashValue value={attestation.data.configurationHash} />
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <span className="text-ink-3">Vault configuration after</span>
+                      <HashValue value={attestation.data.postRecoveryConfigurationHash} />
+                    </div>
+                  </>
+                )}
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <span className="text-ink-3">Signer</span>
                   <HashValue value={attestation.data.issuer.signer} />
@@ -142,6 +161,28 @@ export default function AttestationDetailPage({ params }: { params: Promise<{ id
                     >
                       topic {attestation.data.hcsReference.topicId} · seq {attestation.data.hcsReference.sequenceNumber} ↗
                     </a>
+                  </div>
+                )}
+                {attestation.data.pqStatement && (
+                  <div className="mt-3 rounded-lg border border-line p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-ink-3">Post-quantum statement (experiment, not part of the result)</span>
+                      {attestation.data.pqStatement.url && (
+                        <a
+                          href={attestation.data.pqStatement.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mono text-xs text-accent hover:underline"
+                        >
+                          ML-DSA-65 statement ↗
+                        </a>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-ink-3">
+                      Signature {attestation.data.pqStatement.signatureValid ? "valid" : "invalid"}; fields{" "}
+                      {attestation.data.pqStatement.matchesRotation ? "match" : "do not match"} the rotation. Its public
+                      key is not anchored on chain yet.
+                    </p>
                   </div>
                 )}
               </div>
