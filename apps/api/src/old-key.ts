@@ -7,6 +7,8 @@
  * so this route never writes a payment record.
  */
 import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Request, Response } from "express";
 import {
   env,
@@ -33,6 +35,35 @@ export const COOLDOWN_MS = 15_000;
 export const PER_VISITOR_CAP = 3;
 export const GLOBAL_CAP = 30;
 
+/**
+ * Vaults this endpoint may call. The live Atlas vault is used only when it is
+ * in this list. Edit the list in a reviewed commit when the vault is replaced.
+ */
+export const TRY_OLD_KEY_VAULTS = ["0xaa371836a5af0f049e32be72ddeb81a865610b4a"] as const;
+
+/**
+ * Extra vaults whose executor() must be checked before a key is used.
+ * Deployments on disk are added at runtime. A read error on any of them refuses.
+ */
+export const KNOWN_VAULTS = [
+  "0xaa371836a5af0f049e32be72ddeb81a865610b4a",
+  "0x8eea840badea6049e5161079515c22669c5356a9",
+  "0xfb5995f10ba5e4307e9a6b381cdd710573b9d439",
+  "0x077128e0f8ac3c09e3a54352f9c86ab0446870c8",
+  "0xd2ae0c51bd7643e1f362aacda1bbb90e07cfbefb",
+  "0x9da0326f5c0daa304145a1ade110941b1365d64b",
+] as const;
+
+/**
+ * Gas limit for the attempt. A NotExecutor revert on the pinned vault used
+ * 30,661 gas (mirror node, 2026-12-05). 40,000 is that figure plus about 30%.
+ * Hedera charges most of the limit, so the cap stays tight.
+ */
+export const TRY_GAS_LIMIT = 40_000n;
+
+/** Fees these attempts may pay in one UTC day, in tinybars (3 HBAR). */
+export const DAILY_FEE_CAP_TINYBARS = 3n * HEDERA_TESTNET.tinybarsPerHbar;
+
 const STATE_ID = "old-key-try";
 const SALT_ID = "old-key-try-salt";
 
@@ -53,8 +84,14 @@ export interface OldKeyDeps {
   listKeys(): PublicKeyEntry[];
   /** Live vault executor(). Compared in lowercase; never the key we send with. */
   readExecutor(): Promise<string>;
-  /** Live isRevoked(key), when the vault exposes it. Undefined when the read fails. */
-  readRevoked?(key: Address): Promise<boolean | undefined>;
+  /** Live isRevoked(key) on the pinned vault. A throw or a false answer refuses. */
+  readRevoked(key: Address): Promise<boolean>;
+  /** executor() of one known vault. A throw refuses the attempt. */
+  readExecutorOf(vault: Address): Promise<string>;
+  /** Vaults whose executor() must be checked. Tests pass a short list. */
+  knownVaults?: Address[];
+  /** Mirror-node charged fee of an attempt, in tinybars. */
+  chargedFeeTinybars?(hash: Hex): Promise<bigint>;
   keyBalanceTinybars(address: string): Promise<bigint>;
   vaultBalanceTinybars(): Promise<bigint>;
   /**
@@ -75,6 +112,8 @@ export interface OldKeyDeps {
   now?: () => number;
   /** Salt for the visitor hash. Tests pass a fixed value; the route persists a random one. */
   salt?: string;
+  /** Configured Atlas vault. Tests pass it; the route reads ATLAS_VAULT_ADDRESS. */
+  vault?: string;
 }
 
 interface VisitorCount {
@@ -87,6 +126,8 @@ interface OldKeyState {
   day: string;
   count: number;
   visitors: Record<string, VisitorCount>;
+  /** Tinybars of fees these attempts paid on `day`, from the mirror node. */
+  feesTinybars?: string;
 }
 
 function emptyState(): OldKeyState {
@@ -101,6 +142,7 @@ export function readOldKeyState(): OldKeyState {
     day: typeof stored.day === "string" ? stored.day : "",
     count: typeof stored.count === "number" ? stored.count : 0,
     visitors: stored.visitors && typeof stored.visitors === "object" ? stored.visitors : {},
+    feesTinybars: typeof stored.feesTinybars === "string" ? stored.feesTinybars : "0",
   };
 }
 
@@ -139,16 +181,199 @@ export function utcDay(now: number): string {
  * 0x + 40 hex, or a Hedera account id 0.0.N converted to its long-zero address.
  * Anything else is rejected.
  */
+/**
+ * EIP-55 checksum. Keccak-256 of the lowercase hex, no 0x prefix.
+ * The round function is the standard 24-round permutation.
+ */
+export function checksumAddress(address: string): Address {
+  const hex = address.toLowerCase().replace(/^0x/, "");
+  if (!/^[0-9a-f]{40}$/.test(hex)) throw new Error("not an address");
+  const digest = keccak256(Buffer.from(hex, "utf8"));
+  let out = "0x";
+  for (let i = 0; i < 40; i++) {
+    out += Number(digest[i >> 1] >> ((1 - (i & 1)) * 4) & 0xf) >= 8 ? hex[i].toUpperCase() : hex[i];
+  }
+  return out as Address;
+}
+
+const KECCAK_RC = [
+  1n, 0x8082n, 0x800000000000808an, 0x8000000080008000n, 0x808bn, 0x80000001n, 0x8000000080008081n,
+  0x8000000000008009n, 0x8an, 0x88n, 0x80008009n, 0x8000000an, 0x8000808bn, 0x800000000000008bn,
+  0x8000000000008089n, 0x8000000000008003n, 0x8000000000008002n, 0x8000000000000080n, 0x800an,
+  0x800000008000000an, 0x8000000080008081n, 0x8000000000008080n, 0x80000001n, 0x8000000080008008n,
+];
+const KECCAK_ROT = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14];
+
+function keccak256(data: Buffer): Buffer {
+  const rate = 136;
+  const s = new Array<bigint>(25).fill(0n);
+  const padded = Buffer.alloc(Math.ceil((data.length + 1) / rate) * rate);
+  data.copy(padded);
+  padded[data.length] = 0x01;
+  padded[padded.length - 1] |= 0x80;
+  for (let off = 0; off < padded.length; off += rate) {
+    for (let i = 0; i < rate / 8; i++) s[i] ^= padded.readBigUInt64LE(off + i * 8);
+    for (let round = 0; round < 24; round++) {
+      const c = [0, 1, 2, 3, 4].map((x) => s[x] ^ s[x + 5] ^ s[x + 10] ^ s[x + 15] ^ s[x + 20]);
+      for (let i = 0; i < 25; i++) s[i] ^= c[(i + 4) % 5] ^ rol(c[(i + 1) % 5], 1);
+      const b = new Array<bigint>(25);
+      for (let i = 0; i < 25; i++) {
+        const x = i % 5;
+        const y = (i - x) / 5;
+        b[y + ((2 * x + 3 * y) % 5) * 5] = rol(s[i], KECCAK_ROT[i]);
+      }
+      for (let i = 0; i < 25; i++) {
+        const x = i % 5;
+        const y = (i - x) / 5;
+        s[i] = b[i] ^ (~b[((x + 1) % 5) + y * 5] & b[((x + 2) % 5) + y * 5]);
+      }
+      s[0] ^= KECCAK_RC[round];
+    }
+  }
+  const out = Buffer.alloc(32);
+  for (let i = 0; i < 4; i++) out.writeBigUInt64LE(s[i], i * 8);
+  return out;
+}
+
+function rol(x: bigint, n: number): bigint {
+  const s = BigInt(n % 64);
+  return s === 0n ? x : ((x << s) | (x >> (64n - s))) & 0xffffffffffffffffn;
+}
+
+/** Shape check only. The handler checksums a valid address before returning it. */
 export function parseRecipient(raw: unknown): { ok: true; address: Address } | { ok: false; error: string } {
   if (typeof raw !== "string") return { ok: false, error: "to must be a 0x address or a 0.0.N account id" };
   const to = raw.trim();
-  if (/^0x[0-9a-fA-F]{40}$/.test(to)) return { ok: true, address: to as Address };
+  if (/^0x[0-9a-fA-F]{40}$/.test(to)) return { ok: true, address: to.toLowerCase() as Address };
   const account = /^0\.0\.(\d{1,10})$/.exec(to);
-  if (account) {
-    const n = BigInt(account[1]);
-    return { ok: true, address: `0x${n.toString(16).padStart(40, "0")}` as Address };
-  }
+  if (account) return { ok: true, address: `0x${BigInt(account[1]).toString(16).padStart(40, "0")}` as Address };
   return { ok: false, error: "to must be a 0x address (40 hex digits) or a 0.0.N account id" };
+}
+
+/** The live Atlas vault, used only when it is in TRY_OLD_KEY_VAULTS. */
+export function pinnedVault(configured: string | undefined, allowed: readonly string[] = TRY_OLD_KEY_VAULTS): Address | undefined {
+  if (!configured || !/^0x[0-9a-fA-F]{40}$/.test(configured)) return undefined;
+  const hit = allowed.find((v) => sameAddress(v, configured));
+  return hit ? (hit.toLowerCase() as Address) : undefined;
+}
+
+/** Addresses named `vault` or `address` in packages star deployments JSON files. */
+export function vaultsFromDeployments(root = env.repoRoot): string[] {
+  const found: string[] = [];
+  let packages: string[] = [];
+  try {
+    packages = readdirSync(join(root, "packages"));
+  } catch {
+    return found;
+  }
+  for (const pkg of packages) {
+    let files: string[] = [];
+    try {
+      files = readdirSync(join(root, "packages", pkg, "deployments")).filter((f) => f.endsWith(".json"));
+    } catch {
+      continue;
+    }
+    for (const file of files) {
+      try {
+        const json = JSON.parse(readFileSync(join(root, "packages", pkg, "deployments", file), "utf8")) as unknown;
+        collectVaultFields(json, found);
+      } catch {
+        // A deployment file that cannot be read still leaves the fixed list in place.
+      }
+    }
+  }
+  return found;
+}
+
+function collectVaultFields(value: unknown, out: string[]): void {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectVaultFields(item, out);
+    return;
+  }
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if ((key === "vault" || key === "address") && typeof child === "string" && /^0x[0-9a-fA-F]{40}$/.test(child)) {
+      out.push(child.toLowerCase());
+    } else {
+      collectVaultFields(child, out);
+    }
+  }
+}
+
+/** Every vault whose current executor must not be the key we send with. */
+export function vaultsToCheck(configured: string | undefined, fromDisk: readonly string[] = []): Address[] {
+  const all = [...KNOWN_VAULTS, ...fromDisk, ...(configured ? [configured] : [])];
+  const seen = new Set<string>();
+  const out: Address[] = [];
+  for (const raw of all) {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(raw)) continue;
+    const lower = raw.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(lower as Address);
+  }
+  return out;
+}
+
+export interface ExecutorCheck {
+  ok: boolean;
+  /** Set when a vault read failed. The caller must refuse. */
+  error?: string;
+  /** The vault whose executor() is this key, when one is. */
+  executorOf?: string;
+}
+
+/**
+ * Refuse a key that is executor() of any known vault. A read error on any
+ * vault refuses too: a missing answer is not a clear answer.
+ */
+export async function keyIsExecutorSomewhere(
+  key: string,
+  vaults: readonly string[],
+  readExecutor: (vault: string) => Promise<string>,
+): Promise<ExecutorCheck> {
+  for (const vault of vaults) {
+    let executor: string;
+    try {
+      executor = await readExecutor(vault);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    if (sameAddress(executor, key)) return { ok: false, executorOf: vault };
+  }
+  return { ok: true };
+}
+
+/** Tinybars of fees already counted today. A new UTC day starts at zero. */
+export function feesToday(now = Date.now()): bigint {
+  const state = readOldKeyState();
+  if (state.day !== utcDay(now)) return 0n;
+  try {
+    return BigInt(state.feesTinybars ?? "0");
+  } catch {
+    return 0n;
+  }
+}
+
+/** True when another attempt would cross the daily fee cap. */
+export function feeCapReached(now = Date.now(), cap = DAILY_FEE_CAP_TINYBARS): boolean {
+  return feesToday(now) >= cap;
+}
+
+/** Add a mirror-node charged fee to today's total. Persisted with the other counts. */
+export function recordFee(tinybars: bigint, now = Date.now()): bigint {
+  const state = readOldKeyState();
+  const today = utcDay(now);
+  const prev = state.day === today ? feesToday(now) : 0n;
+  const next = prev + tinybars;
+  writeOldKeyState({
+    ...state,
+    day: today,
+    count: state.day === today ? state.count : 0,
+    visitors: state.day === today ? state.visitors : {},
+    feesTinybars: next.toString(),
+  });
+  return next;
 }
 
 function sameAddress(a: string, b: string): boolean {
@@ -319,11 +544,22 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     res.status(400).json({ error: parsed.error });
     return;
   }
+  const to = checksumAddress(parsed.address);
+
+  const vault = pinnedVault(deps.vault ?? env.opt("ATLAS_VAULT_ADDRESS"));
+  if (!vault) {
+    res.status(503).json({ error: "not enabled for this vault" });
+    return;
+  }
 
   const now = deps.now?.() ?? Date.now();
   const salt = deps.salt ?? visitorSalt();
   const ip = clientIp(req);
 
+  if (feeCapReached(now)) {
+    res.status(429).json({ error: "Today's fee budget for these tries is used up. This resets at 00:00 UTC." });
+    return;
+  }
   if (running) {
     res.status(429).json({ error: "A try is already in progress. Wait for it to finish.", remainingToday: checkLimits(ip, salt, now).remainingToday });
     return;
@@ -354,19 +590,33 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
       return;
     }
 
+    const vaults = deps.knownVaults ?? vaultsToCheck(vault, vaultsFromDeployments());
+    const check = await keyIsExecutorSomewhere(chosen.address, vaults, (v) => deps.readExecutorOf(v as Address));
+    if (!check.ok) {
+      const why = check.executorOf ? `it is executor of ${check.executorOf}` : "a vault read failed";
+      console.error(`[old-key] refused ${chosen.address}: ${why}`);
+      res.status(503).json({ error: "This key is not eligible. Nothing was sent." });
+      return;
+    }
+
+    let revoked = false;
+    try {
+      revoked = await deps.readRevoked(chosen.address as Address);
+    } catch (e) {
+      console.error("[old-key] isRevoked read failed:", sanitize(e instanceof Error ? e.message : String(e)));
+      res.status(503).json({ error: "This key is not eligible. Nothing was sent." });
+      return;
+    }
+    if (!revoked) {
+      console.error(`[old-key] refused ${chosen.address}: isRevoked is false on the pinned vault`);
+      res.status(503).json({ error: "This key is not eligible. Nothing was sent." });
+      return;
+    }
+
     const balance = await deps.keyBalanceTinybars(chosen.address);
     if (balance < MIN_KEY_BALANCE_TINYBARS) {
       res.status(503).json({ error: "no funded old key right now" });
       return;
-    }
-
-    let revoked: boolean | undefined;
-    if (deps.readRevoked) {
-      try {
-        revoked = await deps.readRevoked(chosen.address as Address);
-      } catch (e) {
-        console.warn("[old-key] isRevoked read failed:", sanitize(e instanceof Error ? e.message : String(e)));
-      }
     }
 
     const vaultBalanceBefore = await deps.vaultBalanceTinybars();
@@ -374,14 +624,14 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
     let simulationReverted = false;
     let simulationHex: string | undefined;
     try {
-      await deps.simulatePay(chosen.address as Address, parsed.address, TRY_AMOUNT_TINYBARS);
+      await deps.simulatePay(chosen.address as Address, to, TRY_AMOUNT_TINYBARS);
     } catch (e) {
       simulationReverted = true;
       simulationHex = revertHex(e);
     }
     if (!simulationReverted) {
       console.error(
-        `[old-key] REFUSED TO SEND: eth_call of pay() from replaced key ${chosen.address} to ${parsed.address} succeeded. A replaced key was still accepted.`,
+        `[old-key] REFUSED TO SEND: eth_call of pay() from replaced key ${chosen.address} to ${to} succeeded. A replaced key was still accepted.`,
       );
       res.status(500).json({
         error: "Refused to send: a replaced key was still accepted by the vault. Nothing was sent.",
@@ -395,7 +645,7 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
 
     let hash: Hex;
     try {
-      hash = await deps.sendPay(chosen.address as Address, parsed.address, TRY_AMOUNT_TINYBARS);
+      hash = await deps.sendPay(chosen.address as Address, to, TRY_AMOUNT_TINYBARS);
     } catch (e) {
       // Nothing reached the network, so the try is not spent.
       releaseTry(ip, salt, now);
@@ -413,6 +663,14 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
       return;
     }
 
+    if (deps.chargedFeeTinybars) {
+      const fee = await deps.chargedFeeTinybars(hash);
+      recordFee(fee, now);
+      if (feesToday(now) >= DAILY_FEE_CAP_TINYBARS) {
+        console.error(`[old-key] daily fee cap reached after ${hash}`);
+      }
+    }
+
     const vaultBalanceAfter = await deps.vaultBalanceTinybars();
     const tx: TxRef = {
       network: "hedera-testnet",
@@ -428,7 +686,7 @@ export async function runOldKeyTry(req: Request, res: Response, deps: OldKeyDeps
       ...(chosen.replacedAt ? { replacedAt: chosen.replacedAt } : {}),
       ...(chosen.attestationId ? { attestationId: chosen.attestationId } : {}),
       ...(revoked !== undefined ? { revoked } : {}),
-      to: parsed.address,
+      to,
       amountTinybars: TRY_AMOUNT_TINYBARS.toString(),
       tx: { hash, hashscanUrl: tx.url, status: "reverted" as const },
       revertReason: reasonFrom(mirror.errorMessage, simulationHex),
@@ -454,15 +712,28 @@ export function liveOldKeyDeps(): OldKeyDeps {
       return liveAtlas().keyInventory();
     },
     async readExecutor() {
-      const { readVaultState } = await import("@continuum/contracts");
-      const state = await readVaultState(env.req("ATLAS_VAULT_ADDRESS") as Address);
-      return state.executor;
+      const vault = pinnedVault(env.opt("ATLAS_VAULT_ADDRESS"));
+      if (!vault) throw new Error("not enabled for this vault");
+      return this.readExecutorOf(vault);
+    },
+    async readExecutorOf(vault) {
+      const { hederaClient } = await import("./chain.ts");
+      const client = await hederaClient();
+      const executor = await client.readContract({
+        address: vault,
+        abi: VAULT_ABI,
+        functionName: "executor",
+        args: [],
+      });
+      return String(executor);
     },
     async readRevoked(key) {
+      const vault = pinnedVault(env.opt("ATLAS_VAULT_ADDRESS"));
+      if (!vault) throw new Error("not enabled for this vault");
       const { hederaClient } = await import("./chain.ts");
       const client = await hederaClient();
       return client.readContract({
-        address: env.req("ATLAS_VAULT_ADDRESS") as Address,
+        address: vault,
         abi: VAULT_ABI,
         functionName: "isRevoked",
         args: [key],
@@ -474,37 +745,44 @@ export function liveOldKeyDeps(): OldKeyDeps {
       return info.balanceTinybars;
     },
     async vaultBalanceTinybars() {
+      const vault = pinnedVault(env.opt("ATLAS_VAULT_ADDRESS"));
+      if (!vault) throw new Error("not enabled for this vault");
       const { getAccountInfo } = await import("./chain.ts");
-      const info = await getAccountInfo(env.req("ATLAS_VAULT_ADDRESS"));
+      const info = await getAccountInfo(vault);
       return info.balanceTinybars;
     },
     async simulatePay(key, to, amountTinybars) {
+      const vault = pinnedVault(env.opt("ATLAS_VAULT_ADDRESS"));
+      if (!vault) throw new Error("not enabled for this vault");
       const chain = await import("./chain.ts");
       const client = await chain.hederaClient();
       await client.call({
         account: key,
-        to: env.req("ATLAS_VAULT_ADDRESS") as Address,
+        to: vault,
         data: await chain.payCalldata(to, amountTinybars),
+        gas: TRY_GAS_LIMIT,
       });
     },
     async sendPay(key, to, amountTinybars) {
-      const { createAtlasExecutorClient } = await import("./chain.ts");
-      const client = await createAtlasExecutorClient(liveAtlas().executorKeyOf(key));
-      const ref = await client.pay(
-        env.req("ATLAS_VAULT_ADDRESS") as `0x${string}`,
+      const vault = pinnedVault(env.opt("ATLAS_VAULT_ADDRESS"));
+      if (!vault) throw new Error("not enabled for this vault");
+      const { sendPay } = await import("./chain.ts");
+      return sendPay({
+        privateKey: liveAtlas().executorKeyOf(key),
+        vault,
         to,
         amountTinybars,
-        "try the old key (expected revert)",
-        { forceSend: true },
-      );
-      const hash = ref.evmHash ?? ref.id;
-      if (!hash.startsWith("0x")) throw new Error("send did not return an EVM hash");
-      return hash as Hex;
+        gas: TRY_GAS_LIMIT,
+      });
     },
     async confirmRevert(hash) {
       const { getContractResult } = await import("./chain.ts");
       const result = await getContractResult(hash);
       return { result: result.result, errorMessage: result.error_message, timestamp: result.timestamp };
+    },
+    async chargedFeeTinybars(hash) {
+      const { chargedFeeOf } = await import("./chain.ts");
+      return chargedFeeOf(hash);
     },
   };
 }

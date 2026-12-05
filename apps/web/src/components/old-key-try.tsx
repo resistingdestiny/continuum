@@ -107,6 +107,7 @@ export function OldKeyTryPanel() {
             Open the reverted transaction on HashScan
             <span aria-hidden>↗</span>
           </a>
+          <p className="text-xs text-ink-3">Sent to {result.to}</p>
           <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
             <div>
               <dt className="label">Old key</dt>

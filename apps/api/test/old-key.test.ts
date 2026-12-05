@@ -16,8 +16,13 @@ import {
   MIN_KEY_BALANCE_TINYBARS,
   parseRecipient,
   PER_VISITOR_CAP,
+  checksumAddress,
   clearOldKeyState,
+  DAILY_FEE_CAP_TINYBARS,
+  feeCapReached,
+  feesToday,
   readOldKeyState,
+  recordFee,
   releaseTry,
   reserveTry,
   resetOldKeyLock,
@@ -75,6 +80,10 @@ interface Script {
   vaultAfter?: bigint;
   /** "revert" throws with NotExecutor data. "ok" resolves. */
   simulation?: "revert" | "ok";
+  revoked?: boolean;
+  executorOf?: string;
+  knownVaults?: `0x${string}`[];
+  readExecutorOf?: (vault: string) => Promise<string>;
   send?: () => Promise<`0x${string}`>;
   mirror?: { result: string; errorMessage?: string | null };
 }
@@ -92,7 +101,10 @@ function deps(script: Script = {}): OldKeyDeps & { sent: number } {
         { address: RETIRED_NEW, status: "leaked", current: false },
       ],
     readExecutor: async () => script.executor ?? LIVE,
-    readRevoked: async () => script.revoked,
+    readExecutorOf: script.readExecutorOf ?? (async () => script.executorOf ?? "0x0000000000000000000000000000000000000001"),
+    readRevoked: async () => script.revoked ?? true,
+    knownVaults: script.knownVaults ?? ["0xaa371836a5af0f049e32be72ddeb81a865610b4a"],
+    vault: "0xaa371836a5af0f049e32be72ddeb81a865610b4a",
     keyBalanceTinybars: async () => script.balance ?? MIN_KEY_BALANCE_TINYBARS,
     vaultBalanceTinybars: async () => {
       sent.n; // read twice: before, then after
@@ -222,7 +234,7 @@ test("a reverted simulation is sent, confirmed on the mirror, and decoded", asyn
   assert.equal(body.attestationId, "att_new");
   assert.equal(body.replacedAt, "2026-12-04T12:00:00.000Z");
   assert.equal(body.revoked, true);
-  assert.equal(body.to, "0x000000000000000000000000000000000000002a");
+  assert.equal(body.to, checksumAddress("0x000000000000000000000000000000000000002a"));
   assert.equal(body.amountTinybars, TRY_AMOUNT_TINYBARS.toString());
   assert.equal(body.tx.hash, HASH);
   assert.match(body.tx.hashscanUrl, /hashscan\.io\/testnet\/transaction\//);
@@ -304,6 +316,98 @@ test("an old-key try writes no payment record", async () => {
   await runOldKeyTry(fakeReq({ to: RECIPIENT }, "203.0.113.77"), res as never, d);
   assert.equal(res.statusCode, 200);
   assert.equal(store.list("payment").length, before);
+});
+
+const PINNED = "0xaa371836a5af0f049e32be72ddeb81a865610b4a";
+const OLDER = "0x077128e0f8ac3c09e3a54352f9c86ab0446870c8";
+
+test("a vault outside the pinned list is refused and nothing is sent", async () => {
+  const d = freshDeps();
+  d.vault = "0x1111111111111111111111111111111111111111";
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal((res.body as { error: string }).error, "not enabled for this vault");
+  assert.equal(d.sent, 0);
+});
+
+test("a key that is executor of an older vault is refused", async () => {
+  const d = freshDeps({
+    knownVaults: [PINNED, OLDER],
+    readExecutorOf: async (vault) => (vault.toLowerCase() === OLDER ? RETIRED_NEW : LIVE),
+  });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal(d.sent, 0);
+});
+
+test("a vault read error refuses the attempt", async () => {
+  const d = freshDeps({
+    knownVaults: [PINNED, OLDER],
+    readExecutorOf: async (vault) => {
+      if (vault.toLowerCase() === OLDER) throw new Error("rpc down");
+      return LIVE;
+    },
+  });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 503);
+  assert.equal(d.sent, 0);
+});
+
+test("isRevoked false refuses, and a failed isRevoked read refuses", async () => {
+  const notRevoked = freshDeps({ revoked: false });
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, notRevoked);
+  assert.equal(res.statusCode, 503);
+  assert.equal(notRevoked.sent, 0);
+
+  const failed = freshDeps();
+  failed.readRevoked = async () => {
+    throw new Error("rpc down");
+  };
+  const res2 = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res2 as never, failed);
+  assert.equal(res2.statusCode, 503);
+  assert.equal(failed.sent, 0);
+});
+
+test("the daily fee cap refuses before anything is sent", async () => {
+  const d = freshDeps();
+  recordFee(DAILY_FEE_CAP_TINYBARS, Date.parse("2026-12-05T08:00:00.000Z"));
+  d.now = () => Date.parse("2026-12-05T09:00:00.000Z");
+  const res = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), res as never, d);
+  assert.equal(res.statusCode, 429);
+  assert.match((res.body as { error: string }).error, /fee budget/);
+  assert.equal(d.sent, 0);
+  clearOldKeyState();
+});
+
+test("a charged fee is added to today's total and a new day starts at zero", () => {
+  clearOldKeyState();
+  const day = Date.parse("2026-12-05T08:00:00.000Z");
+  recordFee(1_000_000n, day);
+  recordFee(2_000_000n, day);
+  assert.equal(feesToday(day), 3_000_000n);
+  assert.equal(feeCapReached(day), false);
+  const next = Date.parse("2026-12-06T00:00:01.000Z");
+  assert.equal(feesToday(next), 0n);
+  assert.equal(feeCapReached(next), false);
+});
+
+test("the response address is checksummed, not the raw input", async () => {
+  const d = freshDeps();
+  const res = fakeRes();
+  const raw = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+  await runOldKeyTry(fakeReq({ to: raw }), res as never, d);
+  assert.equal(res.statusCode, 200);
+  const body = res.body as { to: string };
+  assert.notEqual(body.to, raw);
+  assert.equal(body.to.toLowerCase(), raw);
+  assert.equal(body.to, checksumAddress(raw));
+  assert.match(body.to, /[A-F]/);
 });
 
 test("a bad recipient is 400 and sends nothing", async () => {

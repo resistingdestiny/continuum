@@ -17,7 +17,18 @@ interface PublicClient {
     functionName: string;
     args: readonly unknown[];
   }): Promise<boolean>;
-  call(args: { account: Address; to: Address; data: Hex }): Promise<unknown>;
+  call(args: { account: Address; to: Address; data: Hex; gas?: bigint }): Promise<unknown>;
+  waitForTransactionReceipt(args: { hash: Hex }): Promise<{ status: string }>;
+}
+
+interface Wallet {
+  sendTransaction(args: {
+    account: unknown;
+    chain: unknown;
+    to: Address;
+    data: Hex;
+    gas: bigint;
+  }): Promise<Hex>;
 }
 
 interface Viem {
@@ -27,6 +38,8 @@ interface Viem {
     args: readonly unknown[];
   }): Hex;
   createPublicClient(args: { chain: unknown; transport: unknown }): PublicClient;
+  createWalletClient(args: { account: unknown; chain: unknown; transport: unknown }): Wallet;
+  privateKeyToAccount(key: Hex): unknown;
   http(url: string): unknown;
 }
 
@@ -71,6 +84,10 @@ export async function hederaClient() {
   return client;
 }
 
+function rpcUrl(): string {
+  return env.hederaRpcUrl();
+}
+
 function packageSrc(pkg: string, file: string): string {
   return `${env.repoRoot}/packages/${pkg}/src/${file}`;
 }
@@ -82,19 +99,33 @@ export async function getAccountInfo(idOrEvm: string): Promise<{ account: string
   return mod.getAccountInfo(idOrEvm);
 }
 
-export async function createAtlasExecutorClient(privateKey: Hex) {
-  const mod = (await import(packageSrc("customer-agent", "vault.ts"))) as {
-    createAtlasExecutorClient: (pk: Hex) => {
-      pay: (
-        vault: Address,
-        recipient: Address,
-        amountTinybars: bigint,
-        memo: string,
-        opts?: { forceSend?: boolean },
-      ) => Promise<{ evmHash?: string; id: string }>;
-    };
-  };
-  return mod.createAtlasExecutorClient(privateKey);
+/**
+ * Send pay() with an explicit gas limit. The shared executor client always
+ * uses its own limit, which is far above what a revert needs, so this route
+ * sends the transaction itself.
+ */
+export async function sendPay(opts: {
+  privateKey: Hex;
+  vault: Address;
+  to: Address;
+  amountTinybars: bigint;
+  gas: bigint;
+}): Promise<Hex> {
+  const v = await viem();
+  const { hederaTestnet } = await viemChains();
+  const { VAULT_ABI } = await import("@continuum/recovery");
+  const account = v.privateKeyToAccount(opts.privateKey);
+  const wallet = v.createWalletClient({ account, chain: hederaTestnet, transport: v.http(rpcUrl()) });
+  const hash = await wallet.sendTransaction({
+    account,
+    chain: hederaTestnet,
+    to: opts.vault,
+    data: await payCalldata(opts.to, opts.amountTinybars),
+    gas: opts.gas,
+  });
+  const pub = await hederaClient();
+  await pub.waitForTransactionReceipt({ hash });
+  return hash;
 }
 
 export async function getContractResult(txHash: string): Promise<{
@@ -106,4 +137,20 @@ export async function getContractResult(txHash: string): Promise<{
     getContractResult: (id: string) => Promise<{ result: string; error_message?: string | null; timestamp: string }>;
   };
   return mod.getContractResult(txHash);
+}
+
+/** Charged fee of a contract call, in tinybars, from the mirror node. */
+export async function chargedFeeOf(txHash: string): Promise<bigint> {
+  const { env } = await import("@continuum/shared");
+  const base = env.mirrorNodeUrl().replace(/\/$/, "");
+  const res = await fetch(`${base}/api/v1/contracts/results/${txHash}`);
+  if (!res.ok) throw new Error(`mirror node ${res.status} for ${txHash}`);
+  const body = (await res.json()) as { timestamp?: string };
+  if (!body.timestamp) throw new Error(`mirror node has no timestamp for ${txHash}`);
+  const txs = await fetch(`${base}/api/v1/transactions?timestamp=${body.timestamp}`);
+  if (!txs.ok) throw new Error(`mirror node ${txs.status} for timestamp ${body.timestamp}`);
+  const list = (await txs.json()) as { transactions?: { charged_tx_fee?: number }[] };
+  const fee = list.transactions?.[0]?.charged_tx_fee;
+  if (typeof fee !== "number") throw new Error(`mirror node has no charged fee for ${txHash}`);
+  return BigInt(fee);
 }
