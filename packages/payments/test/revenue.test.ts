@@ -73,15 +73,22 @@ test("guardian credits and refunds of our outflows are left out", () => {
   assert.equal(kept[0]?.amount, 2_000_000n);
 });
 
-test("unknown payers count as not external, and a dash id matches a stored at id", async () => {
-  const known = tx({
+test("a recorded external payment is external; an unknown sender is unrecorded", async () => {
+  const recordedDemo = tx({
     transaction_id: "0.0.7777@4.000000000",
     transfers: [
       { account: PAYER, amount: -1_000_000 },
       { account: BUSINESS, amount: 1_000_000 },
     ],
   });
-  const missed = tx({
+  const recordedExternal = tx({
+    transaction_id: "0.0.9001@6.000000000",
+    transfers: [
+      { account: "0.0.9001", amount: -3_000_000 },
+      { account: BUSINESS, amount: 3_000_000 },
+    ],
+  });
+  const unknown = tx({
     transaction_id: "0.0.8888-5-000000000",
     transfers: [
       { account: "0.0.8888", amount: -1_000_000 },
@@ -89,25 +96,42 @@ test("unknown payers count as not external, and a dash id matches a stored at id
     ],
   });
   const view = await readChainRevenue(BUSINESS, {
-    transactions: [known, missed],
-    recordedIds: ["0.0.7777@4.000000000"],
-    classify: async (payer) => ({ external: payer === "0.0.8888" }),
+    transactions: [recordedDemo, recordedExternal, unknown],
+    recordedIds: ["0.0.7777@4.000000000", "0.0.9001@6.000000000"],
+    recordedExternalIds: ["0.0.9001@6.000000000"],
   });
-  assert.equal(view.external, "1000000");
+  assert.equal(view.external, "3000000");
   assert.equal(view.demo, "1000000");
-  assert.equal(view.total, "2000000");
   assert.equal(view.unrecordedCount, 1);
   assert.equal(view.unrecordedAmount, "1000000");
+  assert.equal(view.total, "5000000");
+  assert.equal(view.credits.find((c) => c.payer === "0.0.8888")?.external, false);
+  assert.equal(view.credits.find((c) => c.payer === "0.0.8888")?.unrecorded, true);
   assert.equal(view.accountUrl.includes("/account/0.0.5001"), true);
+  // chain = recorded + unrecorded
+  const recorded = BigInt(view.external) + BigInt(view.demo);
+  assert.equal(recorded + BigInt(view.unrecordedAmount), BigInt(view.total));
+});
 
-  const unknown = await readChainRevenue(BUSINESS, {
-    transactions: [missed],
-    classify: async () => {
-      throw new Error("lookup failed");
-    },
+test("a facilitator dust credit with no recorded payment is unrecorded, never external", async () => {
+  const FACILITATOR = "0.0.7162784";
+  const dust = tx({
+    transaction_id: `${FACILITATOR}@7.000000001`,
+    charged_tx_fee: 50_000,
+    transfers: [
+      { account: FACILITATOR, amount: -50_001 },
+      { account: BUSINESS, amount: 1 },
+      { account: "0.0.98", amount: 50_000 },
+    ],
   });
-  assert.equal(unknown.external, "0");
-  assert.equal(unknown.demo, "1000000");
+  const view = await readChainRevenue(BUSINESS, { transactions: [dust] });
+  assert.equal(view.external, "0");
+  assert.equal(view.demo, "0");
+  assert.equal(view.unrecordedCount, 1);
+  assert.equal(view.unrecordedAmount, "1");
+  assert.equal(view.credits[0]?.payer, FACILITATOR);
+  assert.equal(view.credits[0]?.external, false);
+  assert.equal(view.total, "1");
 });
 
 test("a truncated history is reported", async () => {

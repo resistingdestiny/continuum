@@ -1,11 +1,12 @@
 /**
  * Incoming HBAR to the business account, read from its mirror history since
- * the account was created. A payer counts as external only when the classifier
- * says so. Credits from the guardian, and HBAR coming back from an account we
- * paid, are left out.
+ * the account was created. A credit counts as external only when it matches a
+ * recorded payment the recheck classed external. A credit with no recorded
+ * payment is unrecorded, never external and never demo. Demo is a recorded
+ * payment the recheck did not class external. Credits from the guardian, and
+ * HBAR coming back from an account we paid, are left out.
  */
 import { hashscanAccountUrl, hashscanTxUrl } from "@continuum/shared";
-import { classifyCounterparty } from "./classify.ts";
 import { parentRecords, recordedKeys } from "./expenses.ts";
 import { loadAccountHistory, mirrorTxId, type MirrorTransaction } from "./mirror.ts";
 
@@ -16,7 +17,10 @@ export interface IncomingCredit {
   amount: string;
   /** Account that sent the HBAR, when a debit names it. */
   payer?: string;
+  /** True only when this credit matches a recorded external payment. */
   external: boolean;
+  /** True when no recorded payment matches this credit. */
+  unrecorded: boolean;
 }
 
 export interface ChainRevenue {
@@ -24,7 +28,9 @@ export interface ChainRevenue {
   accountUrl: string;
   truncated: boolean;
   external: string;
+  /** Recorded payments the recheck did not class external. */
   demo: string;
+  /** external + demo + unrecordedAmount. That is recorded + unrecorded. */
   total: string;
   unrecordedCount: number;
   unrecordedAmount: string;
@@ -89,8 +95,12 @@ export function selectCredits(
 }
 
 /**
- * Read incoming HBAR and classify each payer. Pass `transactions` to skip the
- * mirror. No `fromTimestamp` starts at the account's creation, same as expenses.
+ * Read incoming HBAR and split it. External is only a credit whose transaction
+ * id is in `recordedExternalIds` (a recorded payment the recheck classed
+ * external). A credit with no recorded payment is unrecorded, never external
+ * and never demo. Any other matched credit stays demo. Pass `transactions` to
+ * skip the mirror. No `fromTimestamp` starts at the account's creation, same
+ * as expenses.
  */
 export async function readChainRevenue(
   accountId: string,
@@ -100,7 +110,8 @@ export async function readChainRevenue(
     guardianId?: string;
     outflowPayees?: ReadonlySet<string>;
     recordedIds?: Iterable<string>;
-    classify?: (payer: string) => Promise<{ external: boolean }>;
+    /** Transaction ids of recorded revenue the recheck still classes external. */
+    recordedExternalIds?: Iterable<string>;
     transactions?: MirrorTransaction[];
     truncated?: boolean;
   } = {},
@@ -121,25 +132,22 @@ export async function readChainRevenue(
     excludePayers: exclude,
     outflowPayees: opts.outflowPayees,
   });
-  const classify = opts.classify ?? ((payer: string) => classifyCounterparty(payer));
   const known = recordedKeys(opts.recordedIds ?? []);
+  const recordedExternal = recordedKeys(opts.recordedExternalIds ?? []);
   const credits: IncomingCredit[] = [];
   let external = 0n;
   let demo = 0n;
   let unrecordedCount = 0;
   let unrecordedAmount = 0n;
   for (const source of sources) {
-    let isExternal = false;
-    if (source.payer) {
-      try {
-        isExternal = (await classify(source.payer)).external;
-      } catch {
-        isExternal = false;
-      }
-    }
+    const key = mirrorTxId(source.transactionId);
+    const matched = known.has(key);
+    // External only when this credit is a recorded payment the recheck classed external.
+    const isExternal = matched && recordedExternal.has(key);
+    const unrecorded = !matched;
     if (isExternal) external += source.amount;
-    else demo += source.amount;
-    if (!known.has(mirrorTxId(source.transactionId))) {
+    else if (matched) demo += source.amount;
+    else {
       unrecordedCount++;
       unrecordedAmount += source.amount;
     }
@@ -149,6 +157,7 @@ export async function readChainRevenue(
       amount: source.amount.toString(),
       ...(source.payer ? { payer: source.payer } : {}),
       external: isExternal,
+      unrecorded,
     });
   }
   return {
@@ -157,7 +166,7 @@ export async function readChainRevenue(
     truncated,
     external: external.toString(),
     demo: demo.toString(),
-    total: (external + demo).toString(),
+    total: (external + demo + unrecordedAmount).toString(),
     unrecordedCount,
     unrecordedAmount: unrecordedAmount.toString(),
     credits,

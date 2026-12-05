@@ -305,6 +305,8 @@ export const LedgerSummary = z.object({
       .object({
         external: BaseUnits,
         demo: BaseUnits,
+        /** external + demo + unrecordedAmount. */
+        total: BaseUnits.optional(),
         unrecordedCount: z.number().int().nonnegative(),
         unrecordedAmount: BaseUnits,
         truncated: z.boolean(),

@@ -2,7 +2,9 @@
  * Revenue/cost ledger. Payments are stored as PaymentRecord docs keyed by their
  * Hedera transaction id (insertOnce gives replay protection). Whether revenue
  * counts as external is decided by classifyCounterparty() (see classify.ts),
- * which fails closed: anything unverified is demo, never external.
+ * which fails closed: anything unverified is demo, never external. Chain
+ * external is narrower: only a credit that matches one of those recorded
+ * payments. Unmatched chain credits are unrecorded.
  */
 import {
   env,
@@ -145,8 +147,9 @@ function outflowPayees(entries: PaymentRecord[], guardianId: string | undefined)
 
 /**
  * Incoming HBAR since the business account was created. External only when the
- * payer classifier says so. Guardian credits and refunds of our own outflows
- * are left out.
+ * credit matches a recorded payment this recheck still classes external.
+ * Unmatched credits are unrecorded, never external. Guardian credits and
+ * refunds of our own outflows are left out.
  */
 export async function chainRevenueView(
   entries: PaymentRecord[],
@@ -157,10 +160,14 @@ export async function chainRevenueView(
   const guardianId = env.opt("CONTINUUM_GUARDIAN_ACCOUNT_ID");
   const payees = outflowPayees(entries, guardianId);
   for (const id of extraPayees ?? []) if (/^\d+\.\d+\.\d+$/.test(id)) payees.add(id);
+  const revenue = entries.filter((p) => p.direction === "revenue" && p.settlementStatus === "settled");
   return readChainRevenue(accountId, {
     guardianId,
     outflowPayees: payees,
-    recordedIds: entries.filter((p) => p.direction === "revenue").flatMap((p) => [p.transactionId, p.paymentId]),
+    recordedIds: revenue.flatMap((p) => [p.transactionId, p.paymentId]),
+    recordedExternalIds: revenue
+      .filter((p) => p.externalCounterparty)
+      .flatMap((p) => [p.transactionId, p.paymentId]),
   });
 }
 
@@ -219,6 +226,7 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
             chain: {
               external: incoming.external,
               demo: incoming.demo,
+              total: incoming.total,
               unrecordedCount: incoming.unrecordedCount,
               unrecordedAmount: incoming.unrecordedAmount,
               truncated: incoming.truncated,
