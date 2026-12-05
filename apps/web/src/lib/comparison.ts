@@ -30,7 +30,7 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
   },
   {
     label: "Identity",
-    hotKey: "lost with the key",
+    hotKey: "keeps pointing at the stolen key",
     behind: "the ENS name stays; its records follow the new key",
   },
   {
@@ -46,7 +46,7 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
   {
     label: "Final control",
     hotKey: "whoever holds the key",
-    behind: "the owner's recovery key. Continuum can't move funds.",
+    behind: "the owner's recovery key. Continuum's guardian can't move funds itself; any key it installs stays inside the allowlist and limits.",
   },
 ];
 

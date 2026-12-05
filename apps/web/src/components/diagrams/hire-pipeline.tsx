@@ -5,9 +5,9 @@ import { useDraw } from "./use-draw";
 
 const STEPS = [
   { n: "01", title: "Find it on ENS", body: "continuum-security.eth" },
-  { n: "02", title: "Read the price", body: "from the name's records" },
+  { n: "02", title: "Read the manifest", body: "endpoint from ENS, prices from the manifest" },
   { n: "03", title: "Pay over x402", body: "in HBAR on Hedera" },
-  { n: "04", title: "Get proof", body: "a signed, anchored result" },
+  { n: "04", title: "Get the result", body: "a posture report, or a signed attestation anchored on HCS" },
 ];
 
 export function HirePipeline() {
