@@ -19,7 +19,8 @@ import {IContinuumVault} from "./IContinuumVault.sol";
 /// the treasury, and can nominate a new guardian, which takes effect when the nominee
 /// accepts. Until then the current guardian can still rotate the executor, even while the
 /// recovery authority's freeze holds (the freeze stays in place), so the owner should keep
-/// the vault frozen until the new guardian has accepted. The guardian cannot lift a freeze
+/// the vault frozen, and not rotate the executor itself (a rotation by the owner lifts the
+/// freeze), until the new guardian has accepted. The guardian cannot lift a freeze
 /// the recovery authority set. Until the owner acts, the exposure per UTC day is up to
 /// dailyLimit of HBAR (payments plus HBAR->token swaps) plus up to tokenDailyLimit of each
 /// allowlisted token sold at a poor price.

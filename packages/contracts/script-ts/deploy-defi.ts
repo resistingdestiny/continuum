@@ -13,8 +13,10 @@
  * signs nothing at deploy.
  *
  * Usage:
- *   pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts --out deployments/<name>.json
- *   pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts --check-only
+ *   CONTINUUM_OWNER_ENV=1 pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts --check-only
+ *   CONTINUUM_OWNER_ENV=1 pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts --out deployments/<name>.json
+ * CONTINUUM_OWNER_ENV=1 loads .env.owner, so the held-key check also sees the deploy and ENS keys.
+ * Needs forge (on PATH or in ~/.foundry/bin): the script builds the contract itself.
  * --check-only runs every check (owner address, executor, artifact, balance) and stops before
  * any transaction. A deploy needs --out: a new file inside deployments/, never an existing one.
  * The script runs `forge build` and refuses an artifact whose sources differ from src/, and
@@ -29,6 +31,7 @@ import {
   createWalletClient,
   formatUnits,
   getAddress,
+  getContractAddress,
   http,
   keccak256,
   parseAbi,
@@ -53,6 +56,9 @@ const ABI = parseAbi([
   "function allowedRouters() view returns (address[])",
   "function allowedTokens() view returns (address[])",
   "function tokenDailyLimit(address token) view returns (uint256)",
+  "function perTxLimit() view returns (uint256)",
+  "function dailyLimit() view returns (uint256)",
+  "function allowedRecipients() view returns (address[])",
 ]);
 
 const SAUCERSWAP_V1_ROUTER = "0x0000000000000000000000000000000000004b40" as Address;
@@ -96,6 +102,7 @@ function addressesWeHold(): Set<string> {
     if (!value || !/(_KEY|_PK)$/.test(name)) continue;
     let raw = value.trim().replace(/^0x/i, "").toLowerCase();
     if (raw.startsWith(DER_ECDSA_PREFIX)) raw = raw.slice(DER_ECDSA_PREFIX.length);
+    else if (/^30(54|2e)0201010420/.test(raw)) raw = raw.slice(14, 14 + 64); // SEC1 ECPrivateKey
     if (!/^[0-9a-f]{64}$/.test(raw)) continue; // not a secp256k1 key (API keys, ED25519 DER keys)
     try {
       held.add(privateKeyToAccount(`0x${raw}`).address.toLowerCase());
@@ -121,7 +128,7 @@ function executorKey(executor: Address, carriedOver: boolean): Hex {
 
 function sourceCommit(): { commit: string; dirty: boolean } {
   const git = (args: string[]) => execFileSync("git", args, { cwd: PACKAGE_DIR, encoding: "utf8" }).trim();
-  return { commit: git(["rev-parse", "HEAD"]), dirty: git(["status", "--porcelain", "--", "src"]).length > 0 };
+  return { commit: git(["rev-parse", "HEAD"]), dirty: git(["status", "--porcelain", "--", "src", "lib", "foundry.toml"]).length > 0 };
 }
 
 /** Vault addresses named in deployments/*.json, plus ATLAS_VAULT_ADDRESS and the known list. */
@@ -258,7 +265,7 @@ async function main() {
   const { checkOnly, out } = parseArgs();
   const artifact = freshArtifact();
   const source = sourceCommit();
-  if (source.dirty && !checkOnly) throw new Error("src/ has uncommitted changes; deploy from a clean commit so the record names the code deployed");
+  if (source.dirty && !checkOnly) throw new Error("src/, lib/ or foundry.toml has uncommitted changes; deploy from a clean commit so the record names the code deployed");
 
   const deployer = privateKeyToAccount(
     (env.req("DEPLOYER_KEY").startsWith("0x") ? env.req("DEPLOYER_KEY") : `0x${env.req("DEPLOYER_KEY")}`) as Hex,
@@ -328,9 +335,14 @@ async function main() {
   });
   // Record the sent transaction at once: if the wait below is interrupted, the record shows a
   // deploy is in flight and a re-run refuses instead of deploying a second vault.
+  console.log(`deploy tx sent: ${hash}`);
+  const predictedVault = getContractAddress({ from: deployer.address, nonce: BigInt(nonce) });
   mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out, JSON.stringify({ network: "hedera-testnet", status: "sent", deployTx: hash, deployer: deployer.address, nonce, sentAt: new Date().toISOString() }, null, 2) + "\n");
-  console.log(`wrote ${out} (status sent, tx ${hash})`);
+  writeFileSync(
+    out,
+    JSON.stringify({ network: "hedera-testnet", status: "sent", vault: predictedVault, deployTx: hash, deployer: deployer.address, nonce, sentAt: new Date().toISOString() }, null, 2) + "\n",
+  );
+  console.log(`wrote ${out} (status sent, expected vault ${predictedVault})`);
   const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
   const vault = receipt.contractAddress;
   if (!vault || receipt.status !== "success") throw new Error(`deployment failed: ${hash}`);
@@ -366,31 +378,55 @@ async function main() {
   save();
   console.log(`wrote ${out} (status deployed)`);
 
-  // confirm wiring on chain, not from the constructor args we sent
-  const [onchainExecutor, onchainGuardian, onchainRecovery, routers, tokens] = await Promise.all([
-    publicClient.readContract({ address: vault, abi: ABI, functionName: "executor" }),
-    publicClient.readContract({ address: vault, abi: ABI, functionName: "guardian" }),
-    publicClient.readContract({ address: vault, abi: ABI, functionName: "recoveryAuthority" }),
-    publicClient.readContract({ address: vault, abi: ABI, functionName: "allowedRouters" }),
-    publicClient.readContract({ address: vault, abi: ABI, functionName: "allowedTokens" }),
-  ]);
+  // Confirm the wiring on chain, not from the constructor args we sent. Everything that limits
+  // what the vault can do is compared before any HBAR goes in. Reads retry, since the relay can lag.
   const same = (a: readonly Address[], b: readonly Address[]) =>
     a.length === b.length && a.every((x, i) => getAddress(x) === getAddress(b[i]));
-  const deployedCode = await publicClient.getBytecode({ address: vault });
-  const problems = [
-    getAddress(onchainExecutor) !== executor && `executor ${onchainExecutor}`,
-    getAddress(onchainGuardian) !== guardian && `guardian ${onchainGuardian}`,
-    getAddress(onchainRecovery) !== recoveryAuthority && `recovery ${onchainRecovery}`,
-    !same(routers, [SAUCERSWAP_V1_ROUTER]) && `routers ${routers.join(",")}`,
-    !same(tokens, [WHBAR_TOKEN, USDC_TOKEN]) && `tokens ${tokens.join(",")}`,
-    (!deployedCode || keccak256(deployedCode) !== keccak256(artifact.deployedBytecode)) && "runtime code differs from the artifact",
-  ].filter(Boolean);
+  const read = <T,>(functionName: string, args: unknown[] = []) =>
+    publicClient.readContract({ address: vault, abi: ABI, functionName, args } as never) as Promise<T>;
+  const wiringProblems = async (): Promise<string[]> => {
+    const [ex, gu, rec, perTx, daily, recipients, routers, tokens, whbarLimit, usdcLimit, deployedCode] = await Promise.all([
+      read<Address>("executor"),
+      read<Address>("guardian"),
+      read<Address>("recoveryAuthority"),
+      read<bigint>("perTxLimit"),
+      read<bigint>("dailyLimit"),
+      read<readonly Address[]>("allowedRecipients"),
+      read<readonly Address[]>("allowedRouters"),
+      read<readonly Address[]>("allowedTokens"),
+      read<bigint>("tokenDailyLimit", [WHBAR_TOKEN]),
+      read<bigint>("tokenDailyLimit", [USDC_TOKEN]),
+      publicClient.getBytecode({ address: vault }),
+    ]);
+    return [
+      getAddress(ex) !== executor && `executor ${ex}`,
+      getAddress(gu) !== guardian && `guardian ${gu}`,
+      getAddress(rec) !== recoveryAuthority && `recovery ${rec}`,
+      perTx !== PER_TX_LIMIT && `perTxLimit ${perTx}`,
+      daily !== DAILY_LIMIT && `dailyLimit ${daily}`,
+      !same(recipients, [getAddress(payee)]) && `recipients ${recipients.join(",")}`,
+      !same(routers, [SAUCERSWAP_V1_ROUTER]) && `routers ${routers.join(",")}`,
+      !same(tokens, [WHBAR_TOKEN, USDC_TOKEN]) && `tokens ${tokens.join(",")}`,
+      whbarLimit !== 0n && `WHBAR token limit ${whbarLimit}`,
+      usdcLimit !== USDC_DAILY_LIMIT && `USDC token limit ${usdcLimit}`,
+      (!deployedCode || keccak256(deployedCode) !== keccak256(artifact.deployedBytecode)) && "runtime code differs from the artifact",
+    ].filter((p): p is string => typeof p === "string");
+  };
+  let problems: string[] = [];
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      problems = await wiringProblems();
+    } catch (e) {
+      problems = [`read failed: ${(e as Error).message.slice(0, 120)}`];
+    }
+    if (problems.length === 0) break;
+    if (attempt < 5) await new Promise((r) => setTimeout(r, 4000));
+  }
   if (problems.length > 0) {
     save({ status: "mismatch", problems });
     throw new Error(`vault ${vault} does not match what was intended (${problems.join("; ")}); not funding it`);
   }
-  console.log(`confirmed on chain: executor=${onchainExecutor} guardian=${onchainGuardian} recovery=${onchainRecovery}`);
-  console.log(`confirmed routers=${routers.join(",")} tokens=${tokens.join(",")}, runtime code = artifact`);
+  console.log("confirmed on chain: roles, limits, recipients, routers, tokens, token limits, runtime code = artifact");
 
   console.log(`funding vault with ${fundingHbar} HBAR...`);
   const fundHash = await deployerWallet.sendTransaction({
@@ -398,6 +434,7 @@ async function main() {
     value: fundingHbar * TINY * WEI_PER_TINY, // JSON-RPC value is weibars (18dp)
     gas: 100_000n,
   });
+  save({ status: "funding", fundTx: fundHash });
   const fundReceipt = await publicClient.waitForTransactionReceipt({ hash: fundHash, timeout: 120_000 });
   if (fundReceipt.status !== "success") throw new Error(`funding failed: ${fundHash}`);
   console.log(`fund tx: ${hashscanTxUrl(fundHash)}`);
@@ -412,6 +449,7 @@ async function main() {
     // A transfer to an address with no Hedera account creates one (lazy create), which costs far more gas.
     const exists = (await fetch(`${HEDERA_TESTNET.mirrorNodeUrl}/api/v1/accounts/${executor}`)).ok;
     executorTopUpTx = await deployerWallet.sendTransaction({ to: executor, value: topUp * WEI_PER_TINY, gas: exists ? 100_000n : 1_000_000n });
+    save({ executorTopUpTx });
     const r = await publicClient.waitForTransactionReceipt({ hash: executorTopUpTx, timeout: 120_000 });
     if (r.status !== "success") throw new Error(`executor top-up failed: ${executorTopUpTx}`);
     save({ executorTopUpTx });
@@ -424,6 +462,7 @@ async function main() {
     args: [USDC_TOKEN],
     gas: ASSOCIATE_GAS,
   });
+  save({ status: "associating", associateTx: assocHash });
   const assocReceipt = await publicClient.waitForTransactionReceipt({ hash: assocHash, timeout: 120_000 });
   if (assocReceipt.status !== "success") throw new Error(`associate failed: ${assocHash}`);
   console.log(`associate tx: ${hashscanTxUrl(assocHash)}`);

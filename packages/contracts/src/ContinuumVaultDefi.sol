@@ -28,6 +28,8 @@ interface IHederaTokenService {
 ///    Token->hbar swaps consume a separate per-token daily limit (`tokenDailyLimit`,
 ///    token-denominated, own UTC day window, no per-transaction cap) set by the recovery
 ///    authority; a token without a limit set cannot be swapped back to HBAR (default deny).
+///    Removing a token from the allowlist keeps its daily limit: allowing it again brings the
+///    old limit back, so the recovery authority should re-check it then.
 ///  - The guardian's freeze also halts swaps. The guardian cannot move funds directly,
 ///    but it can install an executor that can (see ContinuumVault's guardian bound).
 ///  - Per-token daily limits are set in the constructor, so a deploy needs no signature
