@@ -41,12 +41,17 @@ One cycle (`runDefiCycle` in `src/agent.ts`):
    most 5%, and amount bounds (0.5-2 HBAR for demo swaps). Any failure means no
    signer is ever touched.
 4. **Execute.** Only a guard-approved swap is signed, with the vault's current
-   executor key (`src/executor.ts`). The vault enforces the same rules again on
-   chain: `ContinuumVaultDefi` only lets the executor call allowlisted routers along
-   allowlisted token paths, always pays the output back to the vault, consumes the
-   same per-tx/daily limits as payments, respects the guardian's freeze, and emits
-   `DefiAction` with the real amounts. The recovery authority is the only key that
-   can change the allowlists.
+   executor key taken from Atlas's keystore (`@continuum/customer-agent`), so a
+   rotated key is picked up automatically (`src/executor.ts`). The vault enforces
+   the same rules again on chain: `ContinuumVaultDefi` only lets the executor call
+   allowlisted routers along allowlisted token paths, always pays the output back
+   to the vault, requires a non-zero min-out, and emits `DefiAction` with the real
+   amounts. HBAR->token swaps consume the same tinybar per-tx/daily limits as
+   payments; token->hbar swaps consume a separate per-token daily limit
+   (`setTokenLimit`, token-denominated, default deny) set by the recovery
+   authority, which is also the only key that can change the allowlists. The
+   guardian's freeze halts swaps. A compromised executor could still accept a bad
+   price by passing a low min-out; the damage is bounded by these limits.
 5. **Record.** The proposal, every guard check, the execution plan and the confirmed
    `TxRef` (status read from the transaction receipt) are stored as a `decision` doc
    with `defi: true` in the shared store. After every successful swap a one-line
@@ -56,23 +61,23 @@ One cycle (`runDefiCycle` in `src/agent.ts`):
 
 ## What it decided live (2026-12-05)
 
-Vault `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439`
-([HashScan](https://hashscan.io/testnet/contract/0xfb5995f10ba5e4307e9a6b381cdd710573b9d439)),
-30 HBAR treasury:
+Final demo vault `0x8eea840badea6049e5161079515c22669c5356a9`
+([HashScan](https://hashscan.io/testnet/contract/0x8eea840badea6049e5161079515c22669c5356a9)),
+30 HBAR treasury, limits 2 HBAR per tx / 10 HBAR per day, USDC daily swap-back limit
+500,000 units:
 
-- Posture "protected": the agent held (confidence 0.82-0.88) and recorded why.
-- Posture "recovering from a credential compromise": it de-risked 2 HBAR into USDC,
-  the stable asset, keeping the HBAR float.
-  [tx 0x85ca3bc7...](https://hashscan.io/testnet/transaction/0x85ca3bc79c3ce501ea6d344baa7d46deaee411f6f17a1a029ddb06196be77c9f)
-  (mirror node: SUCCESS, `DefiAction` amountOut 6354 USDC units)
+- Posture "recovering from a credential compromise": the agent de-risked 2 HBAR into
+  USDC, the stable asset, keeping the HBAR float.
+  [tx 0x6726f3a9...](https://hashscan.io/testnet/transaction/0x6726f3a9c64c1585ec5ea7a389eda3fd2d94eae91b0eb12b0e16bc492922b6fa)
+  (mirror node: SUCCESS), audit line on the Continuum HCS topic, sequence 6
+  ([hcs tx](https://hashscan.io/testnet/transaction/0.0.11743330@1796465873.387247305)).
 - Posture "incident resolved, rebuild an operating float": it swapped 3000 USDC units
-  back to 0.9398 HBAR through the token->hbar path (HTS approve, swap, WHBAR unwrap).
-  [tx 0xec819c7f...](https://hashscan.io/testnet/transaction/0xec819c7f0a850f0dc33867bc9ba380f47ed4fe71d37c8fec30f5b72ecf222882)
-  (mirror node: SUCCESS)
-- A second de-risk cycle (2 HBAR -> 6337 USDC units) also published its audit line to
-  the Continuum HCS topic (sequence 4, mirror-verified).
-  [swap tx](https://hashscan.io/testnet/transaction/0x0f3aeed7713496559aface39ec39a8584359919d6c6855368f1895cf8386e517)
-  [hcs tx](https://hashscan.io/testnet/transaction/0.0.11743330@1796465237.319422323)
+  back to 0.9468 HBAR through the token->hbar path (HTS approve, swap, WHBAR unwrap),
+  consuming the USDC daily limit on chain.
+  [tx 0xaa03d98a...](https://hashscan.io/testnet/transaction/0xaa03d98abab8c763969a7c3a139f866cbef685576772cf3a8d5e9fd9c0b39d10)
+  (mirror node: SUCCESS), HCS sequence 7.
+- Posture "protected" (earlier dev vault): the agent held (confidence 0.82-0.88) and
+  recorded why; decision docs carry the full context hash.
 
 ## Guardrails worth noting
 
@@ -91,7 +96,7 @@ Vault `0xfb5995f10ba5e4307e9a6b381cdd710573b9d439`
 
 ```bash
 pnpm --filter @continuum/defi typecheck
-(cd packages/contracts && forge test --match-contract ContinuumVaultDefiTest)  # 17 tests
+(cd packages/contracts && forge test --match-contract ContinuumVaultDefiTest)  # 23 tests
 
 # one full live cycle (decision + guard + real swap, capped at 2 HBAR)
 pnpm --filter @continuum/defi exec tsx scripts/run-defi-agent.ts --incident
@@ -99,9 +104,17 @@ pnpm --filter @continuum/defi exec tsx scripts/run-defi-agent.ts --incident
 # decision and guard only, no signer touched
 pnpm --filter @continuum/defi exec tsx scripts/run-defi-agent.ts --dry-run
 
-# redeploy the vault (writes packages/defi/deployments/defi-vault.json)
+# redeploy the final vault (writes packages/contracts/deployments/hedera-testnet-defi.json)
 pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts
 ```
 
 The vault address comes from `DEFI_VAULT_ADDRESS`, else
-`packages/defi/deployments/defi-vault.json`.
+`packages/contracts/deployments/hedera-testnet-defi.json`.
+
+## For the recovery flow
+
+`runTreasuryCycle({ agentId, postureStatus, postureSummary, emit? })` is the single
+entry point the security agent calls right after a rotation (postureStatus
+"recovering"). It emits `defi.read-market`, `defi.decide`, `defi.guard` and
+`defi.execute` timeline events through the shared `EmitFn` and resolves to
+`{ decision, txRef?, hcs? }`.
