@@ -63,6 +63,10 @@ const attId = job.result?.attestationId;
 if (!attId) fail("no attestation id on the job result");
 const att = await j<Record<string, unknown>>(`/api/attestations/${attId}`);
 console.log(`attestation ${attId}: result ${att.body.testResult}, hcs ${JSON.stringify(att.body.hcsReference)}`);
+for (const c of (att.body.checks ?? []) as { name: string; passed: boolean; detail?: string }[]) {
+  console.log(`  ${c.passed ? "ok  " : "FAIL"} ${c.name}${c.passed ? "" : ` - ${c.detail ?? ""}`}`);
+}
+if (att.body.testResult !== "passed") fail(`attestation result is ${att.body.testResult}, not passed`);
 const ledger = await j<{ revenue: unknown; expenses: unknown }>("/api/ledger");
 console.log(`ledger: revenue ${JSON.stringify(ledger.body.revenue)} expenses ${JSON.stringify(ledger.body.expenses)}`);
 console.log(`\nPASS in ${Math.round((Date.now() - t0) / 1000)}s`);
