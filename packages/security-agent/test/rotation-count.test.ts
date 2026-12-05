@@ -6,6 +6,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.CONTINUUM_DB = `/tmp/continuum-rotation-count-test-${process.pid}.db`;
+// Continuum's public guardian address, so the test runs in a clean checkout without .env.
+process.env.CONTINUUM_GUARDIAN_ADDRESS = "0x17db64b032fC5371bb09ef5B1b76eE288f9B0CCB";
 
 import { store, nowIso, type EvmAddress, type VaultState } from "@continuum/shared";
 import { ourGuardianAddress, setDepsForTests } from "../src/deps.ts";
