@@ -19,6 +19,7 @@ export const OWNER_SCRIPT_KEYS = [
   "ATLAS_RECOVERY_KEY",
   "CONTINUUM_ENS_CONTROLLER_PK",
   "ATLAS_ENS_CONTROLLER_PK",
+  "ENS_FUNDER_PK",
 ] as const;
 
 export function loadEnv(): void {

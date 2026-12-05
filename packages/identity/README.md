@@ -86,7 +86,7 @@ empty. After the first write the recovery flow owns them. Do not set `ENS_SETUP_
 ## Usage
 
 ```sh
-pnpm exec tsx packages/identity/scripts/fund.ts              # top up ENS keys from ENS_FUNDER_PK (idempotent)
+CONTINUUM_OWNER_ENV=1 pnpm exec tsx packages/identity/scripts/fund.ts   # top up ENS keys from ENS_FUNDER_PK (.env.owner; idempotent)
 pnpm exec tsx packages/identity/scripts/setup.ts             # full setup, idempotent, prints Etherscan links
 pnpm exec tsx packages/identity/scripts/owned-accounts.ts    # ENSIP-28 owned accounts + consent proofs
 pnpm exec tsx packages/identity/scripts/erc8004-register.ts  # ERC-8004 registration + ENSIP-25 link
