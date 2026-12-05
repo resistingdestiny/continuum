@@ -1,23 +1,59 @@
 /**
- * ENS text record keys used by Continuum. Owner: identity workstream (Kimi 3), who must
- * align these with ENSIP-26 (agent records), ENSIP-28 (owned accounts) and ENSIP-31
- * (payment preferences) where those define a key, and keep app-specific keys namespaced.
- * Everything else reads keys from here, never string literals.
+ * ENS record keys used by Continuum. Owner: identity workstream.
+ * Aligned with ENSIP-26 (agent text records), ENSIP-28 (owned accounts, data records)
+ * and ENSIP-31 (payment preferences, data record). App-specific keys stay namespaced
+ * under `continuum.*`. Everything else reads keys from here, never string literals.
+ *
+ * Note: ENSIP-28/31 records are ENSIP-24 data records (bytes via setData), not text.
  */
+
+/** ENSIP-26 Agent Text Records (draft). Keys are parameterized by protocol / registry. */
+export const ENSIP26 = {
+  agentContext: "agent-context",
+  agentEndpoint: (protocol: "web" | "mcp" | "a2a" | "x402" | (string & {})) => `agent-endpoint[${protocol}]`,
+  /** ENSIP-25 registry link: ERC-7930 registry address + agent id */
+  agentRegistration: (registryErc7930: string, agentId: string | number) =>
+    `agent-registration[${registryErc7930}][${agentId}]`,
+} as const;
+
+/** ENSIP-28 Name Owned Accounts (data records, values are ABI-encoded). */
+export const ENSIP28 = {
+  accounts: (chainId: number) => `accounts[${chainId}]`,
+  accountsChains: "accounts-chains",
+  accountConsent: (chainId: number, address: string) => `accounts[${chainId}][${address.toLowerCase()}]`,
+} as const;
+
+/** ENSIP-31 Payment Preferences (single data record, concatenated ERC-7930 addresses). */
+export const ENSIP31 = {
+  paymentPreference: "payment-preference",
+} as const;
+
+/** Continuum application keys. Text records unless noted. */
 export const ENS_KEYS = {
   description: "description",
   url: "url",
-  /** service endpoint / manifest URL for agent discovery */
-  agentEndpoint: "agent.endpoint", // TODO(identity): align with ENSIP-26
-  agentCapabilities: "agent.capabilities", // TODO(identity): align with ENSIP-26
+  /** ENSIP-26: free-form agent description */
+  agentContext: ENSIP26.agentContext,
+  /** ENSIP-26: service manifest URL for agent discovery */
+  agentEndpointWeb: ENSIP26.agentEndpoint("web"),
   /** currently authorised execution account (Hedera testnet EVM address) */
-  executionAccount: "continuum.execution", // TODO(identity): consider ENSIP-28 owned-account form
+  executionAccount: "continuum.execution",
   credentialVersion: "continuum.credential-version",
   treasury: "continuum.treasury",
   securityStatus: "continuum.status",
   attestation: "continuum.attestation",
   guardian: "continuum.guardian",
-  /** payment preferences */
-  payment: "payment", // TODO(identity): align with ENSIP-31
+  /** EIP-191 attestation signer address (Continuum attester) */
+  attestationSigner: "continuum.attestation-signer",
+  /** ENSIP-31 payment preferences. DATA record (bytes), not text. */
+  paymentPreference: ENSIP31.paymentPreference,
 } as const;
 export type EnsKey = (typeof ENS_KEYS)[keyof typeof ENS_KEYS];
+
+/** Keys on a protected agent's name that Continuum's ENS operator may edit (EAC delegation scope). */
+export const OPERATOR_DELEGATED_KEYS = [
+  ENS_KEYS.executionAccount,
+  ENS_KEYS.credentialVersion,
+  ENS_KEYS.securityStatus,
+  ENS_KEYS.attestation,
+] as const;
