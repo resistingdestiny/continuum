@@ -112,7 +112,7 @@ or `require_approval`, and deterministic policy code checks the proposal before 
 The guardian cannot move funds itself, but it can install an executor that can: a compromised guardian
 means capped payments to pre-approved recipients, and swaps within the same caps, until the owner freezes
 the vault (see Limitations). Continuum's API process holds Continuum's service keys plus the demo harness's
-Atlas keys (executor, funder, demo customer); deploy, owner and ENS controller keys are loaded only by scripts, and the owner's recovery key never touches our machines. Live service
+Atlas keys (executor, funder, demo customer, post-quantum identity); deploy, owner and ENS controller keys are loaded only by scripts, and the owner's recovery key never touches our machines. Live service
 keys are held only by the service host; the coding agents that built Continuum get none, and its unit tests
 never sign or pay.
 
@@ -150,7 +150,7 @@ pnpm exec tsx scripts/e2e.ts http://127.0.0.1:8790   # full exercise against you
 ```
 
 Keys are split by who needs them. The API process gets Continuum's service keys, plus the demo
-harness's Atlas keys (executor, funder, demo customer), from `.env`, and no deploy, owner or ENS
+harness's Atlas keys (executor, funder, demo customer, post-quantum identity), from `.env`, and no deploy, owner or ENS
 controller key. Deploy and ENS setup keys live in `.env.owner` and are loaded only when a script
 runs with `CONTINUUM_OWNER_ENV=1`; the API refuses to start if any of them is in its
 environment. The vault's recovery authority belongs to the agent's owner and its key is in

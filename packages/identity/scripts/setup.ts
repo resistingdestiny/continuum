@@ -5,7 +5,7 @@
  * payment-preference data record) and grants Continuum's ENS operator EAC edit rights on
  * Atlas's execution-related records only.
  *
- * Usage: pnpm exec tsx packages/identity/scripts/setup.ts
+ * Usage: CONTINUUM_OWNER_ENV=1 pnpm exec tsx packages/identity/scripts/setup.ts
  */
 import { writeFileSync, readFileSync } from "node:fs";
 import { createPublicClient, getAddress, http, parseAbi, type Address } from "viem";

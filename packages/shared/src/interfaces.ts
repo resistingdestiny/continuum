@@ -102,7 +102,7 @@ export interface AttestationService {
 }
 
 // ---------- packages/customer-agent (Kimi 5): "Atlas", the protected demo agent ----------
-/** Atlas holds its own keys. Continuum never sees Atlas's private keys. */
+/** In production Atlas holds its own keys; in this demo the harness holds them in the API process. */
 export interface CustomerAgent {
   agentId: string;
   ensName: string;
