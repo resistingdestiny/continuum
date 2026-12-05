@@ -11,7 +11,7 @@ import { buildManifest } from "./manifest.ts";
 import { failInterruptedJobs, sanitize, startJob } from "./jobs.ts";
 import { runDemoExercise } from "./demo.ts";
 import { corsFor, tryOldKey } from "./old-key.ts";
-import { exercisePrecheck, exerciseRouteDeadline, releaseExerciseReservation } from "./exercise-precheck.ts";
+import { exercisePrecheck, exerciseRateLimit, exerciseRouteDeadline, releaseExerciseReservation, reserveExerciseSlot } from "./exercise-precheck.ts";
 import { exerciseLockHeld } from "@continuum/security-agent";
 
 // Owner and deploy keys never live in the API process (they stay in .env.owner for scripts).
@@ -127,7 +127,15 @@ app.post("/api/assessments", paymentGate("security_assessment", (req) => {
   res.status(202).json({ jobId: job.jobId, statusUrl: `/api/jobs/${job.jobId}` });
 });
 
-app.post("/api/recovery-exercises", exerciseRouteDeadline(), exercisePrecheck, paymentGate("recovery_exercise"), (req, res) => {
+app.post(
+  "/api/recovery-exercises",
+  exerciseRouteDeadline(),
+  exerciseRateLimit,
+  exercisePrecheck,
+  paymentGate("recovery_exercise", undefined, (req, res) =>
+    reserveExerciseSlot(String(req.body?.agentId ?? ""), res),
+  ),
+  (req, res) => {
   // The route deadline already answered: no job, whatever the gate settled. The
   // payment must not be consumed either; release its fulfilment claim for a retry.
   if (res.headersSent || res.locals.exerciseDeadlineFired) {
@@ -150,6 +158,12 @@ app.post("/api/recovery-exercises", exerciseRouteDeadline(), exercisePrecheck, p
     if (paid?.paymentId) {
       getGate().releaseFulfillment(paid.paymentId, "an exercise was already running when the job would start");
       console.warn(`[api] settled payment ${paid.paymentId} found an exercise already running; fulfilment released`);
+      return res.status(409).json({
+        error: "an exercise is already running for this agent",
+        paymentId: paid.paymentId,
+        settled: true,
+        retry: "send the same PAYMENT-SIGNATURE header",
+      });
     }
     return res.status(409).json({ error: "an exercise is already running for this agent" });
   }

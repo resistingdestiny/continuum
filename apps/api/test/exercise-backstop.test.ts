@@ -140,13 +140,17 @@ test("a job appearing during settle gives 409 and releases the payment's fulfilm
       body: JSON.stringify({ agentId: "backstopper" }),
     });
     assert.equal(res.status, 409);
-    assert.match(await res.text(), /already running/);
-
-    const jobs = store.list<{ jobId: string }>("job", { agentId: "backstopper" });
-    assert.equal(jobs.length, 1, "no second job created");
+    const body = (await res.json()) as { error?: string; paymentId?: string; settled?: boolean; retry?: string };
+    assert.match(body.error ?? "", /already running/);
 
     const payments = store.list<{ paymentId: string; settlementStatus: string; fulfilled?: boolean }>("payment");
     assert.equal(payments.length, 1);
+    assert.equal(body.paymentId, payments[0]!.paymentId, "the 409 names the settled payment");
+    assert.equal(body.settled, true);
+    assert.match(body.retry ?? "", /same PAYMENT-SIGNATURE header/);
+
+    const jobs = store.list<{ jobId: string }>("job", { agentId: "backstopper" });
+    assert.equal(jobs.length, 1, "no second job created");
     assert.equal(payments[0]!.settlementStatus, "settled");
     assert.ok(!payments[0]!.fulfilled, "the payment's fulfilment claim was released for a retry");
   } finally {

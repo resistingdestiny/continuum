@@ -119,6 +119,32 @@ test("a stuck gate is answered 503, an unpaid request takes no hold, no job", as
 
 // ---------- paid case: settle completes after the deadline ----------
 
+test("a settle rejected after the deadline writes nothing more", async (t) => {
+  const { makePaymentHeader, makeScriptedGate } = await import("./helpers.ts");
+  const { setGateForTests } = await import("@continuum/payments");
+  const header = makePaymentHeader("0.0.7777@1700040001.000000051");
+  setGateForTests(makeScriptedGate({ settleDelayMs: 500, settleSuccess: false }));
+  t.after(() => setGateForTests(undefined));
+
+  const errors: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => errors.push(args.map(String).join(" "));
+  t.after(() => {
+    console.error = origError;
+  });
+
+  const { server, port } = await listen();
+  try {
+    const first = await post(port, "slowlane", header);
+    assert.equal(first.status, 503, "the deadline answer stands");
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.ok(!errors.some((e) => /Cannot set headers after they are sent/.test(e)), "no double-send after the 503");
+    assert.equal(exerciseReservationActive("slowlane"), false, "no hold left behind");
+  } finally {
+    server.close();
+  }
+});
+
 test("a payment that settles after the deadline is not consumed; a retry gets the job once", async (t) => {
   const { AccountId, Hbar, TransactionId, TransferTransaction } = await import("@hiero-ledger/sdk");
   const { encodePaymentSignatureHeader } = await import("@x402/core/http");
@@ -203,10 +229,13 @@ test("a payment that settles after the deadline is not consumed; a retry gets th
     const first = await post(port, "paidlane", header);
     assert.equal(first.status, 503);
     assert.match(first.body, /retry with the same PAYMENT-SIGNATURE header/);
+    assert.equal(exerciseReservationActive("paidlane"), true, "the verified payment holds until the gate finishes");
 
     // Let the settle finish against the answered response.
     await new Promise((r) => setTimeout(r, 1200));
-    const payments = store.list<{ paymentId: string; settlementStatus: string; fulfilled?: boolean }>("payment");
+    const payments = store.list<{ paymentId: string; settlementStatus: string; fulfilled?: boolean }>("payment").filter((p) =>
+      p.paymentId.includes("1700009999"),
+    );
     assert.equal(payments.length, 1);
     const paymentId = payments[0]!.paymentId;
     assert.equal(payments[0]!.settlementStatus, "settled");

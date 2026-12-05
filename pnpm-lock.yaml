@@ -71,12 +71,6 @@ importers:
       '@continuum/shared':
         specifier: workspace:*
         version: link:../../packages/shared
-      '@hiero-ledger/sdk':
-        specifier: 2.90.1
-        version: 2.90.1
-      '@x402/core':
-        specifier: ^2.33.0
-        version: 2.33.0
       cors:
         specifier: ^2.8.5
         version: 2.8.6
@@ -84,12 +78,18 @@ importers:
         specifier: ^4.21.2
         version: 4.22.3
     devDependencies:
+      '@hiero-ledger/sdk':
+        specifier: 2.90.1
+        version: 2.90.1
       '@types/cors':
         specifier: ^2.8.17
         version: 2.8.19
       '@types/express':
         specifier: ^4.17.21
         version: 4.17.25
+      '@x402/core':
+        specifier: ^2.33.0
+        version: 2.33.0
 
   apps/web:
     dependencies:

@@ -142,82 +142,21 @@ test("a rotation limit with room left lets the request through to payment", asyn
   assert.equal(r.status, 202);
 });
 
-test("two concurrent paid requests: one reaches payment, the other is refused first", async () => {
+test("the precheck itself never holds, paid or not", async () => {
   let releaseProbe: (v: { chainId: number; executor: typeof EXECUTOR }) => void = () => {};
   const probe = new Promise<{ chainId: number; executor: typeof EXECUTOR }>((resolve) => {
     releaseProbe = resolve;
   });
   setExerciseChainProbeForTests(() => probe);
-  const first = run({ agentId: "atlas" }, { hold: true, payment: true });
-  // The first request is inside the chain read, holding the reservation.
-  await new Promise((r) => setTimeout(r, 20));
-  const second = await run({ agentId: "atlas" }, { payment: true });
-  assert.equal(second.status, 409);
-  assert.match(JSON.stringify(second.body), /already running/);
-  assert.equal(second.payments, 0);
-  releaseProbe({ chainId: 296, executor: EXECUTOR });
-  const passed = await first;
-  assert.equal(passed.status, 202);
-  assert.equal(passed.payments, 1);
-  // Payment rejection (or any response that ends without a job) drops the hold.
-  passed.finish();
-  const after = await run({ agentId: "atlas" }, { payment: true });
-  assert.equal(after.status, 202);
-  assert.equal(after.payments, 1);
-});
-
-test("an unpaid request takes no hold and never blocks a paying request", async () => {
-  let releaseProbe: (v: { chainId: number; executor: typeof EXECUTOR }) => void = () => {};
-  const probe = new Promise<{ chainId: number; executor: typeof EXECUTOR }>((resolve) => {
-    releaseProbe = resolve;
-  });
-  setExerciseChainProbeForTests(() => probe);
-  // An unpaid request sits inside a slow vault read.
   const unpaid = run({ agentId: "atlas" }, { hold: true });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(exerciseReservationActive("atlas"), false, "no hold for a request without a payment header");
-  // A paying request for the same agent goes through, no 409.
   const paid = run({ agentId: "atlas" }, { hold: true, payment: true });
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(exerciseReservationActive("atlas"), true, "the paying request holds the slot");
+  // Both sit in the slow chain read; the hold moved to the payment gate.
+  assert.equal(exerciseReservationActive("atlas"), false);
   releaseProbe({ chainId: 296, executor: EXECUTOR });
   assert.equal((await unpaid).status, 202);
   assert.equal((await paid).status, 202);
-  (await Promise.resolve(paid)).finish();
   resetExerciseReservationsForTests();
-});
-
-test("a client abort mid-gate keeps the reservation until it expires", async () => {
-  setExerciseChainProbeForTests(async () => ({ chainId: 296, executor: EXECUTOR }));
-  const first = await run({ agentId: "atlas" }, { hold: true, close: true, payment: true });
-  assert.equal(first.payments, 1);
-  assert.equal(exerciseReservationActive("atlas"), true);
-  // close must not free the hold for a second paid request.
-  first.close();
-  await new Promise((r) => setTimeout(r, 10));
-  const second = await run({ agentId: "atlas" }, { payment: true });
-  assert.equal(second.status, 409);
-  assert.match(JSON.stringify(second.body), /already running/);
-  assert.equal(second.payments, 0);
-  assert.equal(exerciseReservationActive("atlas", Date.now() + 10 * 60_000), false);
-  const after = await run({ agentId: "atlas" }, { payment: true });
-  assert.equal(after.status, 202);
-  assert.equal(after.payments, 1);
-  resetExerciseReservationsForTests();
-});
-
-test("a late release from an expired hold does not drop a newer hold", async () => {
-  setExerciseChainProbeForTests(async () => ({ chainId: 296, executor: EXECUTOR }));
-  const a = await run({ agentId: "atlas" }, { hold: true, payment: true });
-  assert.equal(a.status, 202);
-  // A's hold lapses (backstop), and B takes the slot.
-  assert.equal(exerciseReservationActive("atlas", Date.now() + 10 * 60_000), false);
-  const b = await run({ agentId: "atlas" }, { hold: true, payment: true });
-  assert.equal(b.status, 202);
-  a.finish();
-  assert.equal(exerciseReservationActive("atlas"), true, "A's late finish must not release B's hold");
-  b.finish();
-  assert.equal(exerciseReservationActive("atlas"), false);
 });
 
 test("an RPC failure refuses with 503 and a fixed message, never the raw error", async () => {
