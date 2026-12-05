@@ -1046,13 +1046,13 @@ export function isOldKeyPath(path: string): boolean {
 }
 
 /** Origins allowed to call the old-key route from a browser. */
-export function oldKeyOrigins(envName = process.env.NODE_ENV): string[] {
+export function oldKeyOrigins(devOrigins = process.env.CONTINUUM_DEV_ORIGINS): string[] {
   const origins = new Set<string>();
   const pub = env.opt("PUBLIC_WEB_ORIGIN");
   if (pub) origins.add(pub.replace(/\/$/, ""));
   const api = env.publicApiBase();
   if (api) origins.add(api.replace(/\/$/, ""));
-  if (envName !== "production" || env.opt("OLD_KEY_ALLOW_LOCAL") === "1") {
+  if (devOrigins === "1") {
     origins.add("http://127.0.0.1:3790");
     origins.add("http://localhost:3790");
   }
@@ -1065,8 +1065,8 @@ export function oldKeyOrigins(envName = process.env.NODE_ENV): string[] {
  * normalised first, so a trailing slash or different case still takes the
  * tight list.
  */
-export function corsFor(path: string, origin: string | undefined, envName = process.env.NODE_ENV): boolean {
+export function corsFor(path: string, origin: string | undefined, devOrigins = process.env.CONTINUUM_DEV_ORIGINS): boolean {
   if (!isOldKeyPath(path)) return true;
   if (!origin) return true;
-  return oldKeyOrigins(envName).includes(origin.replace(/\/$/, ""));
+  return oldKeyOrigins(devOrigins).includes(origin.replace(/\/$/, ""));
 }

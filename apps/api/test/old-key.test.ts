@@ -505,13 +505,35 @@ test("the handler answers 503 when Atlas cannot be loaded", async () => {
   });
 });
 
-test("the route origin list is the site, not every origin", () => {
-  const origins = oldKeyOrigins("test");
-  assert.equal(origins.includes("*"), false);
-  assert.equal(origins.includes("http://127.0.0.1:3790"), true);
-  const prod = oldKeyOrigins("production");
-  assert.equal(prod.includes("http://localhost:3790"), false);
-  assert.equal(prod.includes("http://127.0.0.1:3790"), false);
+test("local origins are allowed only when CONTINUUM_DEV_ORIGINS is 1", () => {
+  const saved = process.env.CONTINUUM_DEV_ORIGINS;
+  const nodeEnv = process.env.NODE_ENV;
+  delete process.env.CONTINUUM_DEV_ORIGINS;
+  delete process.env.NODE_ENV;
+  try {
+    const off = oldKeyOrigins();
+    assert.equal(off.includes("*"), false);
+    assert.equal(off.includes("http://localhost:3790"), false);
+    assert.equal(off.includes("http://127.0.0.1:3790"), false);
+    process.env.NODE_ENV = "development";
+    const unsetFlag = oldKeyOrigins();
+    assert.equal(unsetFlag.includes("http://localhost:3790"), false);
+    assert.equal(unsetFlag.includes("http://127.0.0.1:3790"), false);
+    process.env.CONTINUUM_DEV_ORIGINS = "1";
+    const on = oldKeyOrigins();
+    assert.equal(on.includes("http://localhost:3790"), true);
+    assert.equal(on.includes("http://127.0.0.1:3790"), true);
+    assert.equal(corsFor("/api/demo/try-old-key", "http://localhost:3790"), true);
+    process.env.CONTINUUM_DEV_ORIGINS = "0";
+    assert.equal(oldKeyOrigins().includes("http://localhost:3790"), false);
+    assert.equal(corsFor("/api/demo/try-old-key", "http://127.0.0.1:3790", "1"), true);
+    assert.equal(corsFor("/api/demo/try-old-key", "http://localhost:3790", undefined), false);
+  } finally {
+    if (saved === undefined) delete process.env.CONTINUUM_DEV_ORIGINS;
+    else process.env.CONTINUUM_DEV_ORIGINS = saved;
+    if (nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = nodeEnv;
+  }
 });
 
 test("path variants of the old-key route take the tight origin list", () => {
@@ -519,10 +541,10 @@ test("path variants of the old-key route take the tight origin list", () => {
   assert.equal(isOldKeyPath("/api/demo/try-old-key/"), true);
   assert.equal(isOldKeyPath("/API/demo/try-old-key"), true);
   assert.equal(isOldKeyPath("/api/demo/try-old-key/?x=1"), true);
-  assert.equal(corsFor("/api/demo/try-old-key/", "https://stranger.example", "production"), false);
-  assert.equal(corsFor("/API/demo/try-old-key", "http://localhost:3790", "production"), false);
-  assert.equal(corsFor("/api/health", "https://stranger.example", "production"), true);
-  assert.equal(corsFor("/api/demo/try-old-key", "http://localhost:3790", "development"), true);
+  assert.equal(corsFor("/api/demo/try-old-key/", "https://stranger.example"), false);
+  assert.equal(corsFor("/API/demo/try-old-key", "http://localhost:3790"), false);
+  assert.equal(corsFor("/api/health", "https://stranger.example"), true);
+  assert.equal(corsFor("/api/demo/try-old-key", "http://localhost:3790", "1"), true);
 });
 
 test("a fee count that throws does not leave the route busy", async () => {
