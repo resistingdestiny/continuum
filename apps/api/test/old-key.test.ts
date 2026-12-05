@@ -28,6 +28,13 @@ import {
   resetOldKeyLock,
   runOldKeyTry,
   TRY_AMOUNT_TINYBARS,
+  noteChainRead,
+  oldKeyOrigins,
+  resetReadThrottle,
+  setAtlasLoader,
+  runwayCap,
+  tryOldKey,
+  visitorBucket,
   visitorKey,
   type OldKeyDeps,
   type PublicKeyEntry,
@@ -128,7 +135,7 @@ function deps(script: Script = {}): OldKeyDeps & { sent: number } {
       return HASH;
     },
     confirmRevert: async () => script.mirror ?? { result: "CONTRACT_REVERT_EXECUTED", errorMessage: NOT_EXECUTOR, timestamp: "1.0" },
-    now: () => Date.now() + Math.floor(Math.random() * 1000),
+    now: () => Date.now() + Math.floor(Math.random() * 1_000_000),
     salt: SALT,
   };
 }
@@ -137,6 +144,7 @@ const calls = { vaultReads: 0 };
 
 function freshDeps(script: Script = {}): OldKeyDeps & { sent: number } {
   clearOldKeyState();
+  resetReadThrottle();
   let reads = 0;
   const d = deps(script);
   d.vaultBalanceTinybars = async () => {
@@ -414,6 +422,83 @@ test("the response address is checksummed, not the raw input", async () => {
   assert.equal(body.to.toLowerCase(), raw);
   assert.equal(body.to, checksumAddress(raw));
   assert.match(body.to, /[A-F]/);
+});
+
+test("IPv6 addresses in one /64 share a bucket, IPv4 does not", () => {
+  const a = "2001:db8:1:2:aaaa::1";
+  const b = "2001:db8:1:2:bbbb::9";
+  const other = "2001:db8:1:3::1";
+  assert.equal(visitorBucket(a), visitorBucket(b));
+  assert.notEqual(visitorBucket(a), visitorBucket(other));
+  assert.equal(visitorKey(a, SALT), visitorKey(b, SALT));
+  assert.notEqual(visitorKey(a, SALT), visitorKey(other, SALT));
+  assert.notEqual(visitorBucket("203.0.113.1"), visitorBucket("203.0.113.2"));
+  assert.equal(visitorBucket("::ffff:203.0.113.8"), "203.0.113.8");
+});
+
+test("the daily cap follows the key balance and never exceeds 30", () => {
+  const hbar = 100_000_000n;
+  assert.equal(runwayCap(176_000_000n), Math.floor((176_000_000 - 50_000_000) / 7_000_000));
+  assert.equal(runwayCap(50_000_000n), 0);
+  assert.equal(runwayCap(30n * 7n * hbar / 100n + hbar), 30);
+  assert.equal(runwayCap(1_000n * hbar), 30);
+});
+
+test("chain reads are throttled per bucket and globally", () => {
+  resetReadThrottle();
+  const t0 = Date.parse("2026-12-05T12:00:00.000Z");
+  assert.equal(noteChainRead("203.0.113.1", SALT, t0).ok, true);
+  const again = noteChainRead("203.0.113.1", SALT, t0 + 1000);
+  assert.equal(again.ok, false);
+  assert.equal(again.status, 429);
+  assert.equal(noteChainRead("2001:db8:9:9::1", SALT, t0 + 1000).ok, true);
+  assert.equal(noteChainRead("2001:db8:9:9::2", SALT, t0 + 2000).ok, false);
+  resetReadThrottle();
+  for (let i = 0; i < 10; i++) assert.equal(noteChainRead(`203.0.113.${i}`, SALT, t0 + i).ok, true);
+  assert.equal(noteChainRead("198.51.100.1", SALT, t0 + 20).ok, false);
+  resetReadThrottle();
+});
+
+test("a refusal is cached and the next request does not read the chain again", async () => {
+  const t0 = Date.parse("2026-12-05T15:00:00.000Z");
+  const d = freshDeps({ revoked: false });
+  d.now = () => t0;
+  let reads = 0;
+  const orig = d.readRevoked;
+  d.readRevoked = async (key) => {
+    reads += 1;
+    return orig(key);
+  };
+  const first = fakeRes();
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), first as never, d);
+  assert.equal(first.statusCode, 503);
+  assert.equal(reads, 1);
+  const second = fakeRes();
+  d.now = () => t0 + 20_000;
+  await runOldKeyTry(fakeReq({ to: RECIPIENT }), second as never, d);
+  assert.equal(second.statusCode, 503);
+  assert.equal(reads, 1);
+  assert.equal(d.sent, 0);
+});
+
+test("the handler answers 503 when Atlas cannot be loaded", async () => {
+  setAtlasLoader(async () => {
+    throw new Error("Missing required env var ATLAS_VAULT_ADDRESS");
+  });
+  const res = fakeRes();
+  await tryOldKey(fakeReq({ to: RECIPIENT }), res as never);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.headersSent, true);
+  assert.match((res.body as { error: string }).error, /not available/);
+  setAtlasLoader(async () => {
+    throw new Error("test loader left in place");
+  });
+});
+
+test("the route origin list is the site, not every origin", () => {
+  const origins = oldKeyOrigins();
+  assert.equal(origins.includes("*"), false);
+  assert.ok(origins.every((o) => o.startsWith("http://127.0.0.1") || o.startsWith("http://localhost") || o.startsWith("https://")));
 });
 
 test("a bad recipient is 400 and sends nothing", async () => {
