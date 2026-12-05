@@ -139,13 +139,60 @@ test("pagination follows links.next and keeps order", async () => {
   }) as typeof fetch;
   try {
     const all = await accountTransactionsAll(BUSINESS, { fromTimestamp: "0.0" });
-    assert.equal(all.length, 2);
-    assert.equal(all[0]?.transaction_id, "0.0.1@1.000000000");
-    assert.equal(all[1]?.transaction_id, "0.0.1@2.000000000");
+    assert.equal(all.truncated, false);
+    assert.equal(all.transactions.length, 2);
+    assert.equal(all.transactions[0]?.transaction_id, "0.0.1@1.000000000");
+    assert.equal(all.transactions[1]?.transaction_id, "0.0.1@2.000000000");
     assert.equal(seen.length, 2);
     assert.equal(seen[0]?.includes("order=asc"), true);
     assert.equal(seen[0]?.includes("timestamp=gte%3A0.0") || seen[0]?.includes("timestamp=gte:0.0"), true);
     assert.equal(seen[1]?.includes("links.next=1"), true);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a failed call paid by the account counts its fee once and nothing else", () => {
+  const failed = tx({
+    transaction_id: "0.0.5001@1700000099.000000000",
+    result: "CONTRACT_REVERT_EXECUTED",
+    name: "CONTRACTCALL",
+    charged_tx_fee: 150_000,
+    transfers: [
+      { account: BUSINESS, amount: -150_000 },
+      { account: SELLER, amount: 0 },
+      { account: "0.0.98", amount: 120_000 },
+      { account: "0.0.3", amount: 30_000 },
+    ],
+  });
+  // A duplicate failed parent must still be one record, and its fee once.
+  const parents = parentRecords([failed, { ...failed }]);
+  assert.equal(parents.length, 1);
+  const items = parents.flatMap((t) => classifyDebit(t, BUSINESS, new Set([SELLER])));
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.kind, "networkFee");
+  assert.equal(items[0]?.amount, "150000");
+  const summary = summarizeExpenses(BUSINESS, items);
+  assert.equal(summary.networkFeesTotal, "150000");
+  assert.equal(summary.paidInputsTotal, "0");
+  assert.equal(summary.otherOutflowsTotal, "0");
+  assert.equal(summary.window, "full history");
+});
+
+test("stopping at the page cap with a next link is marked truncated", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        transactions: [tx({ transaction_id: "0.0.1@1.000000000" })],
+        links: { next: "/api/v1/transactions?account.id=0.0.5001&page=2" },
+      }),
+      { status: 200 },
+    )) as typeof fetch;
+  try {
+    const all = await accountTransactionsAll(BUSINESS, { maxPages: 1 });
+    assert.equal(all.truncated, true);
+    assert.equal(all.transactions.length, 1);
   } finally {
     globalThis.fetch = original;
   }

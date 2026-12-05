@@ -34,7 +34,9 @@ for (const item of chain.paidInputs) {
 
 console.log(`business account ${accountId}`);
 console.log(`mirror ${env.mirrorNodeUrl()}`);
-console.log(`window: full history (no local ledger entries on this box to bound it)`);
+console.log(`window: ${chain.window}${chain.truncated ? " (truncated; expenses may be incomplete)" : ""}`);
+const failedFees = chain.networkFees.filter((i) => i.result && i.result !== "SUCCESS");
+console.log(`failed-transaction fees: ${failedFees.length}  total ${hbar(failedFees.reduce((a, i) => a + BigInt(i.amount), 0n).toString())}`);
 console.log("");
 console.log(`paid inputs: ${chain.paidInputs.length}  total ${hbar(chain.paidInputsTotal)}`);
 if (bySeller.size === 0) console.log("  (none; no seller list on this box, and no recorded paid-input entries)");

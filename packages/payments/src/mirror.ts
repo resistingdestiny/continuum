@@ -118,16 +118,23 @@ export async function accountTransactionsPage(
   return getJson<TransactionListPage>(`${base}/api/v1/transactions?${params}`);
 }
 
+export interface AccountHistory {
+  transactions: MirrorTransaction[];
+  /** True when a next page remained after the page cap. The list is then incomplete. */
+  truncated: boolean;
+}
+
 /**
  * Every transaction touching an account, oldest first, following `links.next`.
  * `fromTimestamp` is an inclusive lower bound (`seconds.nanos`). Pages are
  * capped so a busy account cannot turn one read into an unbounded crawl.
+ * `truncated` is set when the cap is hit while `links.next` is still present.
  */
 export async function accountTransactionsAll(
   accountId: string,
   opts: { fromTimestamp?: string; pageSize?: number; maxPages?: number } = {},
-): Promise<MirrorTransaction[]> {
-  const out: MirrorTransaction[] = [];
+): Promise<AccountHistory> {
+  const transactions: MirrorTransaction[] = [];
   let next: string | undefined;
   const maxPages = opts.maxPages ?? 50;
   for (let page = 0; page < maxPages; page++) {
@@ -137,12 +144,12 @@ export async function accountTransactionsAll(
       timestamp: next ? undefined : opts.fromTimestamp,
       next,
     });
-    out.push(...(body.transactions ?? []));
+    transactions.push(...(body.transactions ?? []));
     const link = body.links?.next;
-    if (!link) break;
+    if (!link) return { transactions, truncated: false };
     next = link;
   }
-  return out;
+  return { transactions, truncated: true };
 }
 
 /** Transactions at an exact consensus timestamp (used to find an account's creation record). */

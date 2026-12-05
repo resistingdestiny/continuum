@@ -18,9 +18,8 @@ import { HBAR_ASSET, HBAR_DECIMALS } from "./config.ts";
 import { classifyCounterparty } from "./classify.ts";
 import { getTransaction, networkFeesPaidBy, txPayerAccount, type MirrorTransaction } from "./mirror.ts";
 import {
-  earliestEntryTimestamp,
   inputSellersFrom,
-  readChainExpenses,
+  loadChainExpenses,
   type ChainExpense,
   type ChainExpenses,
 } from "./expenses.ts";
@@ -91,11 +90,15 @@ async function recheckExternalRevenue(entries: PaymentRecord[]): Promise<Payment
   return out;
 }
 
-/** Consensus-time lower bound: the earliest recorded entry, unless overridden. */
-function expenseStart(entries: PaymentRecord[], override?: string): string | undefined {
+/**
+ * Window for the chain read. Default is the account's whole history: expenses
+ * made before this database existed are still the business account's expenses.
+ * `LEDGER_EXPENSE_FROM` (or an explicit override) narrows it.
+ */
+function expenseStart(override?: string): string | undefined {
   if (override) return override;
-  if (process.env.LEDGER_EXPENSE_FROM) return process.env.LEDGER_EXPENSE_FROM;
-  return earliestEntryTimestamp(entries.map((p) => p.timestamp));
+  const from = process.env.LEDGER_EXPENSE_FROM?.trim();
+  return from ? from : undefined;
 }
 
 /**
@@ -116,7 +119,7 @@ export async function chainExpenseView(
       .filter((p) => p.direction === "expense" && p.serviceType === "external_input")
       .map((p) => p.serviceProviderAccount),
   );
-  return readChainExpenses(accountId, { fromTimestamp: expenseStart(entries, opts.fromTimestamp), sellers });
+  return loadChainExpenses(accountId, { fromTimestamp: expenseStart(opts.fromTimestamp), sellers });
 }
 
 export async function ledgerSummary(): Promise<LedgerSummary> {
@@ -127,6 +130,10 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
     chain = await chainExpenseView(entries);
   } catch {
     feesNote = "mirror node unreachable; expenses taken from recorded entries only";
+  }
+  if (chain?.truncated) {
+    const trunc = "expenses may be incomplete";
+    feesNote = feesNote ? `${feesNote}; ${trunc}` : trunc;
   }
   let networkFees = chain?.networkFeesTotal;
   if (networkFees === undefined) {
@@ -162,6 +169,7 @@ export async function ledgerSummary(): Promise<LedgerSummary> {
             paidInputCount: chain.paidInputs.length,
             otherOutflows: chain.otherOutflowsTotal,
             otherOutflowCount: chain.otherOutflows.length,
+            window: chain.window,
             chain: {
               paidInputs: chain.paidInputs,
               networkFees: chain.networkFees,

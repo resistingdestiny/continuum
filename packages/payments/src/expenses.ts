@@ -22,13 +22,20 @@ export interface ChainExpense {
   transactionId: string;
   txUrl: string;
   consensusTimestamp?: string;
+  /** Consensus result of the parent record (`SUCCESS`, or the failure name). */
+  result?: string;
   /** Seller, for a paid input; the other party, for any other outflow. */
   counterparty?: string;
 }
 
 export interface ChainExpenses {
   accountId: string;
+  /** Inclusive lower bound, when one was requested. Absent means the whole history. */
   fromTimestamp?: string;
+  /** `fromTimestamp`, or `"full history"` when no bound was set. */
+  window: string;
+  /** True when the mirror page cap was hit and more pages remain. */
+  truncated: boolean;
   paidInputs: ChainExpense[];
   networkFees: ChainExpense[];
   otherOutflows: ChainExpense[];
@@ -37,23 +44,7 @@ export interface ChainExpenses {
   otherOutflowsTotal: string;
 }
 
-/**
- * Mirror consensus time just before the earliest recorded entry. The row is
- * written after the transaction reaches consensus, so the bound sits two
- * minutes earlier and the query is inclusive.
- */
-export function earliestEntryTimestamp(timestamps: (string | undefined)[]): string | undefined {
-  const nums = timestamps
-    .map((t) => (t ? Date.parse(t) : NaN))
-    .filter((n) => Number.isFinite(n));
-  if (nums.length === 0) return undefined;
-  const earliest = Math.min(...nums) - 120_000;
-  const seconds = Math.floor(earliest / 1000);
-  const nanos = (earliest % 1000) * 1_000_000;
-  return `${seconds}.${String(nanos).padStart(9, "0")}`;
-}
-
-/** Parent records only, one per transaction id, SUCCESS preferred. */
+/** Parent records only, one per transaction id. A failed parent is kept: its fee was still paid. */
 export function parentRecords(txs: MirrorTransaction[]): MirrorTransaction[] {
   const byId = new Map<string, MirrorTransaction[]>();
   for (const tx of txs) {
@@ -67,7 +58,7 @@ export function parentRecords(txs: MirrorTransaction[]): MirrorTransaction[] {
   const out: MirrorTransaction[] = [];
   for (const group of byId.values()) {
     const picked = pickConsensusTransaction(group);
-    if (picked && picked.result === "SUCCESS") out.push(picked);
+    if (picked) out.push(picked);
   }
   return out;
 }
@@ -93,6 +84,7 @@ function item(
     transactionId: tx.transaction_id,
     txUrl: hashscanTxUrl(tx.transaction_id),
     consensusTimestamp: tx.consensus_timestamp,
+    result: tx.result,
     ...(counterparty ? { counterparty } : {}),
   };
 }
@@ -108,12 +100,14 @@ export function classifyDebit(
   sellers: ReadonlySet<string>,
 ): ChainExpense[] {
   if ((tx.nonce ?? 0) !== 0) return [];
-  if (tx.result !== "SUCCESS") return [];
+  const fee = feePaidBy(tx, accountId);
+  // A failed transaction still charges a fee. It moved no value, so the fee is
+  // the only thing that left the account.
+  if (tx.result !== "SUCCESS") return fee > 0n ? [item("networkFee", fee, tx)] : [];
   const net = netByAccount(tx);
   const accountNet = net.get(accountId) ?? 0n;
   if (accountNet >= 0n) return [];
 
-  const fee = feePaidBy(tx, accountId);
   const out: ChainExpense[] = [];
   if (fee > 0n) out.push(item("networkFee", fee, tx));
 
@@ -153,13 +147,20 @@ function total(items: ChainExpense[]): string {
   return items.reduce((acc, i) => acc + BigInt(i.amount), 0n).toString();
 }
 
-export function summarizeExpenses(accountId: string, items: ChainExpense[], fromTimestamp?: string): ChainExpenses {
+export function summarizeExpenses(
+  accountId: string,
+  items: ChainExpense[],
+  fromTimestamp?: string,
+  truncated = false,
+): ChainExpenses {
   const paidInputs = items.filter((i) => i.kind === "paidInput");
   const networkFees = items.filter((i) => i.kind === "networkFee");
   const otherOutflows = items.filter((i) => i.kind === "otherOutflow");
   return {
     accountId,
     fromTimestamp,
+    window: fromTimestamp ?? "full history",
+    truncated,
     paidInputs,
     networkFees,
     otherOutflows,
@@ -180,18 +181,64 @@ export function inputSellersFrom(payees: string[]): Set<string> {
 
 /**
  * Read the business account's transactions and classify every HBAR debit.
- * `fromTimestamp` overrides the default (the caller passes the earliest
- * ledger entry's consensus time, or omits it to read the whole history).
+ * No `fromTimestamp` means the account's whole history.
  */
 export async function readChainExpenses(
   accountId: string,
   opts: { fromTimestamp?: string; sellers?: ReadonlySet<string>; maxPages?: number } = {},
 ): Promise<ChainExpenses> {
   const sellers = opts.sellers ?? configuredInputSellers();
-  const txs = await accountTransactionsAll(accountId, {
+  const history = await accountTransactionsAll(accountId, {
     fromTimestamp: opts.fromTimestamp,
     maxPages: opts.maxPages,
   });
-  const items = parentRecords(txs).flatMap((tx) => classifyDebit(tx, accountId, sellers));
-  return summarizeExpenses(accountId, items, opts.fromTimestamp);
+  const items = parentRecords(history.transactions).flatMap((tx) => classifyDebit(tx, accountId, sellers));
+  return summarizeExpenses(accountId, items, opts.fromTimestamp, history.truncated);
+}
+
+const CHAIN_CACHE_MS = 60_000;
+interface CachedRead {
+  at: number;
+  sellersKey: string;
+  value: ChainExpenses;
+}
+const chainCache = new Map<string, CachedRead>();
+const chainInflight = new Map<string, Promise<ChainExpenses>>();
+
+function sellersKey(sellers: ReadonlySet<string> | undefined): string {
+  return sellers ? [...sellers].sort().join(",") : "";
+}
+
+/** Cache key for one account and one window. An empty bound is the full history. */
+export function chainCacheKey(accountId: string, fromTimestamp?: string): string {
+  return `${accountId}|${fromTimestamp ?? ""}`;
+}
+
+/**
+ * Same read as `readChainExpenses`, reused for 60 seconds per account and
+ * window. A failed read is not stored, so the next call tries again.
+ */
+export async function loadChainExpenses(
+  accountId: string,
+  opts: { fromTimestamp?: string; sellers?: ReadonlySet<string>; maxPages?: number } = {},
+): Promise<ChainExpenses> {
+  const key = chainCacheKey(accountId, opts.fromTimestamp);
+  const wanted = sellersKey(opts.sellers);
+  const hit = chainCache.get(key);
+  if (hit && hit.sellersKey === wanted && Date.now() - hit.at < CHAIN_CACHE_MS) return hit.value;
+  const pending = chainInflight.get(key);
+  if (pending) return pending;
+  const job = readChainExpenses(accountId, opts).then(
+    (value) => {
+      chainCache.set(key, { at: Date.now(), sellersKey: wanted, value });
+      chainInflight.delete(key);
+      return value;
+    },
+    (err: unknown) => {
+      chainInflight.delete(key);
+      throw err;
+    },
+  );
+  chainInflight.set(key, job);
+  return job;
 }

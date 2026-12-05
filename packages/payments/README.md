@@ -35,11 +35,14 @@ external inputs.
   and totals our own network fees. When the mirror node returns several rows
   for one transaction id, the parent SUCCESS row is the one checked.
 - `expenses.ts` — HBAR that left the business account, read from the mirror
-  node (paginated, oldest first, parent records only). A debit to a known
-  input seller is a paid input; the per-transaction fee share is a network
-  fee; anything else is an other outflow. The ledger summary reports those
-  totals. `reconcile()` lists chain debits with no local entry as unrecorded;
-  that list does not fail the check.
+  node (paginated, oldest first, one parent record per transaction). A debit
+  to a known input seller is a paid input; the per-transaction fee share is a
+  network fee, including the fee on a failed transaction; anything else is an
+  other outflow. The default window is the account's whole history
+  (`LEDGER_EXPENSE_FROM` narrows it). The ledger summary names that window.
+  The read is cached for 60 seconds and shared with `reconcile()`. A page cap
+  that still has a next link is marked truncated. `reconcile()` lists chain
+  debits with no local entry as unrecorded; that list does not fail the check.
 - `classify.ts` — the external-revenue boundary (below).
 
 ## How external revenue is decided
