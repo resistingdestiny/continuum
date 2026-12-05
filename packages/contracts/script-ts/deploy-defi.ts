@@ -13,16 +13,29 @@
  * signs nothing at deploy.
  *
  * Usage:
- *   pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts [--out <path>] [--check-only]
- * --check-only runs every owner-address check and stops before any transaction.
- * Default output: packages/contracts/deployments/hedera-testnet-defi.json
- * (never overwrites hedera-testnet.json).
+ *   pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts --out deployments/<name>.json
+ *   pnpm --filter @continuum/contracts exec tsx script-ts/deploy-defi.ts --check-only
+ * --check-only runs every check (owner address, executor, artifact, balance) and stops before
+ * any transaction. A deploy needs --out: a new file inside deployments/, never an existing one.
+ * The script runs `forge build` and refuses an artifact whose sources differ from src/, and
+ * funds the vault only after its on-chain code and roles match what was intended.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createPublicClient, createWalletClient, getAddress, http, keccak256, parseAbi, type Address, type Hex } from "viem";
+import {
+  createPublicClient,
+  createWalletClient,
+  formatUnits,
+  getAddress,
+  http,
+  keccak256,
+  parseAbi,
+  toHex,
+  type Address,
+  type Hex,
+} from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { hederaTestnet } from "viem/chains";
 import { env, hashscanContractUrl, hashscanTxUrl, HEDERA_TESTNET } from "@continuum/shared";
@@ -71,30 +84,36 @@ function hexKey(v: string): Hex {
   return (v.startsWith("0x") ? v : `0x${v}`) as Hex;
 }
 
+/** Hedera DER prefix of an ECDSA secp256k1 private key; the raw key is the 32 bytes after it. */
+const DER_ECDSA_PREFIX = "3030020100300706052b8104000a04220420";
+const KEYSTORE = resolve(PACKAGE_DIR, "../../data/keystore/atlas.json");
+const fmt = (wei: bigint) => `${formatUnits(wei, 18)} HBAR`;
+
 /** Every address this machine can sign for: env keys and the Atlas keystore. */
 function addressesWeHold(): Set<string> {
   const held = new Set<string>();
   for (const [name, value] of Object.entries(process.env)) {
     if (!value || !/(_KEY|_PK)$/.test(name)) continue;
+    let raw = value.trim().replace(/^0x/i, "").toLowerCase();
+    if (raw.startsWith(DER_ECDSA_PREFIX)) raw = raw.slice(DER_ECDSA_PREFIX.length);
+    if (!/^[0-9a-f]{64}$/.test(raw)) continue; // not a secp256k1 key (API keys, ED25519 DER keys)
     try {
-      held.add(privateKeyToAccount(hexKey(value.trim())).address.toLowerCase());
+      held.add(privateKeyToAccount(`0x${raw}`).address.toLowerCase());
     } catch {
-      // not an EVM private key (API keys, Hedera DER keys)
+      // out-of-range scalar: cannot be an EVM key
     }
   }
-  const ks = resolve(PACKAGE_DIR, "../../data/keystore/atlas.json");
-  if (existsSync(ks)) {
-    const data = JSON.parse(readFileSync(ks, "utf8")) as { keys: Record<string, unknown> };
-    for (const a of Object.keys(data.keys ?? {})) held.add(a.toLowerCase());
-  }
+  // Atlas's keystore holds every executor key ever issued; without it this check is blind.
+  if (!existsSync(KEYSTORE)) throw new Error(`Atlas keystore ${KEYSTORE} not found; cannot check the owner against held keys. Not deploying`);
+  const data = JSON.parse(readFileSync(KEYSTORE, "utf8")) as { keys: Record<string, unknown> };
+  for (const a of Object.keys(data.keys ?? {})) held.add(a.toLowerCase());
   return held;
 }
 
 /** The executor's key: from the Atlas keystore for a carried-over executor, else ATLAS_EXECUTOR_KEY. */
 function executorKey(executor: Address, carriedOver: boolean): Hex {
   if (!carriedOver) return hexKey(env.req("ATLAS_EXECUTOR_KEY"));
-  const ks = resolve(PACKAGE_DIR, "../../data/keystore/atlas.json");
-  const data = JSON.parse(readFileSync(ks, "utf8")) as { keys: Record<string, { key: string }> };
+  const data = JSON.parse(readFileSync(KEYSTORE, "utf8")) as { keys: Record<string, { key: string }> };
   const entry = Object.entries(data.keys).find(([a]) => a.toLowerCase() === executor.toLowerCase());
   if (!entry) throw new Error(`executor ${executor} is not in the Atlas keystore`);
   return hexKey(entry[1].key);
@@ -108,14 +127,16 @@ function sourceCommit(): { commit: string; dirty: boolean } {
 /** Vault addresses named in deployments/*.json, plus ATLAS_VAULT_ADDRESS and the known list. */
 function vaultsToCheck(): Address[] {
   const found = new Set<string>(KNOWN_VAULTS.map((a) => a.toLowerCase()));
-  const dir = resolve(PACKAGE_DIR, "deployments");
-  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
-    if (!f.endsWith(".json")) continue;
-    const text = readFileSync(resolve(dir, f), "utf8");
-    const d = JSON.parse(text) as Record<string, unknown>;
-    for (const k of ["vault", "address", "ContinuumVault"]) {
-      const v = d[k];
-      if (typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v)) found.add(v.toLowerCase());
+  const packagesDir = resolve(PACKAGE_DIR, "..");
+  for (const pkg of readdirSync(packagesDir)) {
+    const dir = resolve(packagesDir, pkg, "deployments");
+    for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+      if (!f.endsWith(".json")) continue;
+      const d = JSON.parse(readFileSync(resolve(dir, f), "utf8")) as Record<string, unknown>;
+      for (const k of ["vault", "address", "ContinuumVault"]) {
+        const v = d[k];
+        if (typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v)) found.add(v.toLowerCase());
+      }
     }
   }
   const live = env.opt("ATLAS_VAULT_ADDRESS");
@@ -141,6 +162,7 @@ async function checkOwnerAddress(publicClient: ReturnType<typeof createPublicCli
     "function recoveryAuthority() view returns (address)",
     "function guardian() view returns (address)",
     "function executor() view returns (address)",
+    "function isRevoked(address) view returns (bool)",
   ]);
   for (const vault of vaultsToCheck()) {
     for (const fn of ["recoveryAuthority", "guardian", "executor"] as const) {
@@ -152,12 +174,21 @@ async function checkOwnerAddress(publicClient: ReturnType<typeof createPublicCli
       }
       if (holder.toLowerCase() === lower) throw new Error(`${owner} is ${fn} of ${vault}; use a fresh owner key. Not deploying`);
     }
+    // A former executor of any vault was an agent's hot key: never an owner.
+    let revoked: boolean;
+    try {
+      revoked = await publicClient.readContract({ address: vault, abi: roleAbi, functionName: "isRevoked", args: [owner] });
+    } catch (e) {
+      throw new Error(`cannot read isRevoked() on ${vault} (${(e as Error).message.slice(0, 120)}); not deploying`);
+    }
+    if (revoked) throw new Error(`${owner} is a revoked executor of ${vault}; use a fresh owner key. Not deploying`);
   }
   const res = await fetch(`${HEDERA_TESTNET.mirrorNodeUrl}/api/v1/accounts/${owner}`);
   if (res.status === 404) {
     console.log(`owner ${owner} has no Hedera account yet: it needs ~2 HBAR before it can recover tokens`);
   } else if (res.ok) {
-    const acct = (await res.json()) as { account?: string; evm_address?: string };
+    const acct = (await res.json()) as { account?: string; evm_address?: string; deleted?: boolean };
+    if (acct.deleted) throw new Error(`mirror account ${acct.account} for ${owner} is deleted; not deploying`);
     if (acct.evm_address && acct.evm_address.toLowerCase() !== lower) {
       throw new Error(`mirror account ${acct.account} for ${owner} has EVM address ${acct.evm_address}; not deploying`);
     }
@@ -172,24 +203,68 @@ function addressFromKey(name: string): Address {
   return privateKeyToAccount((hex.startsWith("0x") ? hex : `0x${hex}`) as Hex).address;
 }
 
-function outPath(): string {
-  const i = process.argv.indexOf("--out");
-  if (i >= 0 && process.argv[i + 1]) return resolve(process.cwd(), process.argv[i + 1]);
-  return resolve(PACKAGE_DIR, "deployments/hedera-testnet-defi.json");
+/** Parse argv strictly: a mistyped flag must never fall through to a real deploy. */
+function parseArgs(): { checkOnly: boolean; out?: string } {
+  const args = process.argv.slice(2);
+  let checkOnly = false;
+  let out: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--check-only") checkOnly = true;
+    else if (args[i] === "--out" && args[i + 1] && !args[i + 1].startsWith("--")) out = args[++i];
+    else throw new Error(`unknown argument ${args[i]}; usage: --out deployments/<name>.json | --check-only`);
+  }
+  if (checkOnly) return { checkOnly };
+  if (!out) throw new Error("--out deployments/<name>.json is required for a deploy");
+  const path = resolve(process.cwd(), out);
+  if (dirname(path) !== resolve(PACKAGE_DIR, "deployments") || !path.endsWith(".json")) {
+    throw new Error(`--out must be a .json file directly inside ${resolve(PACKAGE_DIR, "deployments")}, so later runs check this vault too`);
+  }
+  if (existsSync(path)) throw new Error(`${path} already exists; move the old record first (never overwrite a deployment). Not deploying`);
+  return { checkOnly, out: path };
+}
+
+/** The owner address exactly as given, in its EIP-55 checksummed form, so a typo cannot pass. */
+function checksummedOwner(raw: string): Address {
+  const given = raw.trim();
+  const sum = getAddress(given);
+  if (given !== sum) {
+    throw new Error(`DEFI_VAULT_RECOVERY_ADDRESS must be given in its checksummed form (${sum}), confirmed with the owner. Not deploying`);
+  }
+  return sum;
+}
+
+/**
+ * Build with forge, then make sure the artifact was compiled from exactly the sources on disk,
+ * so the vault deployed (and the commit recorded) is the code reviewed.
+ */
+function freshArtifact(): { bytecode: Hex; deployedBytecode: Hex } {
+  const forge = existsSync(`${process.env.HOME}/.foundry/bin/forge`) ? `${process.env.HOME}/.foundry/bin/forge` : "forge";
+  execFileSync(forge, ["build"], { cwd: PACKAGE_DIR, stdio: ["ignore", "ignore", "inherit"] });
+  const artifact = JSON.parse(readFileSync(resolve(PACKAGE_DIR, "out/ContinuumVaultDefi.sol/ContinuumVaultDefi.json"), "utf8")) as {
+    bytecode: { object: Hex };
+    deployedBytecode: { object: Hex };
+    metadata: { sources: Record<string, { keccak256: Hex }> };
+  };
+  const sources = Object.entries(artifact.metadata?.sources ?? {});
+  if (sources.length === 0) throw new Error("artifact has no source metadata; not deploying");
+  for (const [file, meta] of sources) {
+    const onDisk = keccak256(toHex(readFileSync(resolve(PACKAGE_DIR, file))));
+    if (onDisk !== meta.keccak256) throw new Error(`artifact was not built from ${file} as it is on disk; not deploying`);
+  }
+  return { bytecode: artifact.bytecode.object, deployedBytecode: artifact.deployedBytecode.object };
 }
 
 async function main() {
-  const artifact = JSON.parse(
-    readFileSync(resolve(PACKAGE_DIR, "out/ContinuumVaultDefi.sol/ContinuumVaultDefi.json"), "utf8"),
-  ) as { bytecode: { object: Hex } };
+  const { checkOnly, out } = parseArgs();
+  const artifact = freshArtifact();
+  const source = sourceCommit();
+  if (source.dirty && !checkOnly) throw new Error("src/ has uncommitted changes; deploy from a clean commit so the record names the code deployed");
 
   const deployer = privateKeyToAccount(
     (env.req("DEPLOYER_KEY").startsWith("0x") ? env.req("DEPLOYER_KEY") : `0x${env.req("DEPLOYER_KEY")}`) as Hex,
   );
   // The owner's recovery authority: an address only, never a key we hold.
-  const recoveryAuthority = getAddress(env.req("DEFI_VAULT_RECOVERY_ADDRESS"));
-  const out = outPath();
-  if (existsSync(out)) throw new Error(`${out} already exists; move the old record first (never overwrite a deployment). Not deploying`);
+  const recoveryAuthority = checksummedOwner(env.req("DEFI_VAULT_RECOVERY_ADDRESS"));
   const guardian = addressFromKey("CONTINUUM_GUARDIAN_KEY");
   // DEFI_VAULT_EXECUTOR_ADDRESS starts a replacement vault on the executor Atlas already runs,
   // so the agent's live key carries over; otherwise the original executor key from env.
@@ -216,10 +291,6 @@ async function main() {
     }
     console.log(`executor carried over from ${previousVault} (active, not revoked)`);
   }
-  if (process.argv.includes("--check-only")) {
-    console.log(`owner ${recoveryAuthority}: all checks passed; --check-only, not deploying`);
-    return;
-  }
   const executorAccount = privateKeyToAccount(executorKey(executor, !!executorOverride));
   if (executorAccount.address !== executor) throw new Error("executor key does not match the executor address");
   const executorWallet = createWalletClient({ account: executorAccount, chain: hederaTestnet, transport });
@@ -239,16 +310,27 @@ async function main() {
   const needed = fundingHbar * TINY * WEI_PER_TINY + EXECUTOR_TARGET_TINYBARS * WEI_PER_TINY + (4_000_000n + 100_000n + 1_000_000n) * gasPrice * 2n;
   const deployerBalance = await publicClient.getBalance({ address: deployer.address });
   if (deployerBalance < needed) {
-    throw new Error(`deployer balance ${Number(deployerBalance) / 1e18} HBAR is below the ${Number(needed) / 1e18} HBAR this run may need`);
+    throw new Error(`deployer balance ${fmt(deployerBalance)} is below the ${fmt(needed)} this run may need`);
+  }
+  if (checkOnly || !out) {
+    console.log(`owner ${recoveryAuthority}, executor key, artifact and deployer balance: all checks passed; --check-only, not deploying`);
+    return;
   }
 
   console.log("deploying ContinuumVaultDefi...");
+  const nonce = await publicClient.getTransactionCount({ address: deployer.address, blockTag: "pending" });
   const hash = await deployerWallet.deployContract({
     abi: ABI,
-    bytecode: artifact.bytecode.object,
+    bytecode: artifact.bytecode,
     args: [recoveryAuthority, guardian, executor, PER_TX_LIMIT, DAILY_LIMIT, [payee], [SAUCERSWAP_V1_ROUTER], [WHBAR_TOKEN, USDC_TOKEN], [0n, USDC_DAILY_LIMIT]],
     gas: 4_000_000n,
+    nonce,
   });
+  // Record the sent transaction at once: if the wait below is interrupted, the record shows a
+  // deploy is in flight and a re-run refuses instead of deploying a second vault.
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify({ network: "hedera-testnet", status: "sent", deployTx: hash, deployer: deployer.address, nonce, sentAt: new Date().toISOString() }, null, 2) + "\n");
+  console.log(`wrote ${out} (status sent, tx ${hash})`);
   const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
   const vault = receipt.contractAddress;
   if (!vault || receipt.status !== "success") throw new Error(`deployment failed: ${hash}`);
@@ -292,8 +374,23 @@ async function main() {
     publicClient.readContract({ address: vault, abi: ABI, functionName: "allowedRouters" }),
     publicClient.readContract({ address: vault, abi: ABI, functionName: "allowedTokens" }),
   ]);
-  console.log(`confirmed executor=${onchainExecutor} guardian=${onchainGuardian} recovery=${onchainRecovery}`);
-  console.log(`confirmed routers=${routers.join(",")} tokens=${tokens.join(",")}`);
+  const same = (a: readonly Address[], b: readonly Address[]) =>
+    a.length === b.length && a.every((x, i) => getAddress(x) === getAddress(b[i]));
+  const deployedCode = await publicClient.getBytecode({ address: vault });
+  const problems = [
+    getAddress(onchainExecutor) !== executor && `executor ${onchainExecutor}`,
+    getAddress(onchainGuardian) !== guardian && `guardian ${onchainGuardian}`,
+    getAddress(onchainRecovery) !== recoveryAuthority && `recovery ${onchainRecovery}`,
+    !same(routers, [SAUCERSWAP_V1_ROUTER]) && `routers ${routers.join(",")}`,
+    !same(tokens, [WHBAR_TOKEN, USDC_TOKEN]) && `tokens ${tokens.join(",")}`,
+    (!deployedCode || keccak256(deployedCode) !== keccak256(artifact.deployedBytecode)) && "runtime code differs from the artifact",
+  ].filter(Boolean);
+  if (problems.length > 0) {
+    save({ status: "mismatch", problems });
+    throw new Error(`vault ${vault} does not match what was intended (${problems.join("; ")}); not funding it`);
+  }
+  console.log(`confirmed on chain: executor=${onchainExecutor} guardian=${onchainGuardian} recovery=${onchainRecovery}`);
+  console.log(`confirmed routers=${routers.join(",")} tokens=${tokens.join(",")}, runtime code = artifact`);
 
   console.log(`funding vault with ${fundingHbar} HBAR...`);
   const fundHash = await deployerWallet.sendTransaction({
@@ -311,7 +408,7 @@ async function main() {
   const executorBalance = (await publicClient.getBalance({ address: executor })) / WEI_PER_TINY;
   if (executorBalance < EXECUTOR_TARGET_TINYBARS) {
     const topUp = EXECUTOR_TARGET_TINYBARS - executorBalance;
-    console.log(`topping up executor by ${Number(topUp) / 1e8} HBAR for the association...`);
+    console.log(`topping up executor by ${formatUnits(topUp, 8)} HBAR for the association...`);
     // A transfer to an address with no Hedera account creates one (lazy create), which costs far more gas.
     const exists = (await fetch(`${HEDERA_TESTNET.mirrorNodeUrl}/api/v1/accounts/${executor}`)).ok;
     executorTopUpTx = await deployerWallet.sendTransaction({ to: executor, value: topUp * WEI_PER_TINY, gas: exists ? 100_000n : 1_000_000n });
@@ -338,7 +435,6 @@ async function main() {
   const balance = await publicClient.getBalance({ address: vault });
   const code = await publicClient.getBytecode({ address: vault });
   if (!code) throw new Error("no runtime bytecode at the vault address");
-  const source = sourceCommit();
   save({
     status: "ready",
     sourceCommit: source.commit,
@@ -347,7 +443,7 @@ async function main() {
     tokenDailyLimits: { [USDC_TOKEN]: USDC_DAILY_LIMIT.toString() },
     fundedTinybars: (balance / WEI_PER_TINY).toString(),
   });
-  console.log(`vault balance: ${Number(balance) / 1e18} HBAR`);
+  console.log(`vault balance: ${fmt(balance)}`);
   console.log(`wrote ${out}`);
   console.log(`\nATLAS_VAULT_ADDRESS=${vault}`);
 }
