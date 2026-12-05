@@ -23,21 +23,22 @@ interface IHederaTokenService {
 /// @title ContinuumVaultDefi
 /// @notice Extends ContinuumVault with guard-railed DeFi swaps through allowlisted routers.
 ///  - The recovery authority allowlists routers and swappable tokens.
-///  - The executor can only swap along allowlisted paths, with output always back to the
-///    vault. HBAR->token swaps consume the same tinybar per-tx / daily limits as payments.
+///  - The executor can only swap through allowlisted routers, along paths made of
+///    allowlisted tokens (in any order), with output always back to the vault. HBAR->token swaps consume the same tinybar per-tx / daily limits as payments.
 ///    Token->hbar swaps consume a separate per-token daily limit (`tokenDailyLimit`,
 ///    token-denominated, own UTC day window, no per-transaction cap) set by the recovery
 ///    authority; a token without a limit set cannot be swapped back to HBAR (default deny).
 ///  - The guardian's freeze also halts swaps. The guardian cannot move funds directly,
 ///    but it can install an executor that can (see ContinuumVault's guardian bound).
 ///  - Per-token daily limits are set in the constructor, so a deploy needs no signature
-///    from the recovery authority. The recovery authority can recover any token held by
-///    the vault with sweepToken.
+///    from the recovery authority. The recovery authority can recover the vault's fungible
+///    token balances with sweepToken (on Hedera the recipient must be associated with the
+///    token; NFTs are not covered).
 /// @dev minOut must be non-zero and is computed off-chain from a fresh quote with max
-/// slippage. That floor protects an honest executor only: an attacker-held executor key
-/// (stolen, or installed by a compromised guardian) can pass whatever minOut the pool
-/// currently gives, including after a third party has moved the price, so value can
-/// leave to that third party through the swap. The loss is bounded by the per-tx/daily
+/// slippage. That floor protects an executor acting for the owner only: an executor key
+/// outside the owner's control (taken from the agent, or installed through the guardian
+/// role) can pass whatever minOut the pool currently gives, including after a third party
+/// has moved the price, so value can pass to that third party through the swap. The loss is bounded by the per-tx/daily
 /// HBAR limits on the way in and by the per-token daily limit on the way out, until the
 /// recovery authority freezes the vault. A router-quote floor checked on chain would not
 /// change this, since it reads the same pool.

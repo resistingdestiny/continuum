@@ -8,23 +8,26 @@ import {IContinuumVault} from "./IContinuumVault.sol";
 /// @notice See IContinuumVault. Three separated authorities (recovery, guardian, executor).
 /// Amounts are tinybars. No upgradeability, no proxies.
 ///
-/// @dev Guardian-compromise bound: the guardian cannot move funds itself, but it can
-/// rotate the executor to an attacker-controlled key. That executor can still only pay
-/// allowlisted recipients, at most perTxLimit per payment and dailyLimit per UTC day
-/// window. In ContinuumVaultDefi it can also swap: HBAR->token swaps share those HBAR
-/// limits, token->HBAR swaps are capped only by each token's own daily limit (no
-/// per-transaction cap), and a bad-price swap leaks value to whoever moved the pool.
-/// The recovery authority (an offline owner key) can at any time freeze, rotate to a
-/// fresh executor and sweep the treasury, and can nominate a new guardian, which takes
-/// effect when the nominee accepts; the guardian cannot lift a freeze the recovery
-/// authority set. Until the owner acts, the exposure per UTC day is up to dailyLimit of
-/// HBAR (payments plus HBAR->token swaps) plus up to tokenDailyLimit of each allowlisted
-/// token sold at a bad price.
+/// @dev Bound on the guardian role: the guardian cannot move funds itself, but it chooses
+/// the executor, and the executor can spend. An executor key outside the owner's control
+/// can still only pay allowlisted recipients, at most perTxLimit per payment and
+/// dailyLimit per UTC day window. In ContinuumVaultDefi it can also swap: HBAR->token
+/// swaps share those HBAR limits, token->HBAR swaps are capped only by each token's own
+/// daily limit (no per-transaction cap), and a swap at a poor price passes the difference
+/// to whoever set the pool price. The recovery authority (an offline owner key) can at
+/// any time freeze, rotate to a fresh executor (which also lifts any freeze) and sweep
+/// the treasury, and can nominate a new guardian, which takes effect when the nominee
+/// accepts. Until then the current guardian can still rotate the executor, even while the
+/// recovery authority's freeze holds (the freeze stays in place), so the owner should keep
+/// the vault frozen until the new guardian has accepted. The guardian cannot lift a freeze
+/// the recovery authority set. Until the owner acts, the exposure per UTC day is up to
+/// dailyLimit of HBAR (payments plus HBAR->token swaps) plus up to tokenDailyLimit of each
+/// allowlisted token sold at a poor price.
 ///
-/// @dev Known limitation: the daily window is a fixed UTC day (block.timestamp / 1 days),
-/// not a rolling 24h window. Up to 2x dailyLimit can leave the vault across a midnight
-/// boundary (dailyLimit just before, dailyLimit just after). This is deliberate: the
-/// fixed window is simple, cheap, and easy to audit.
+/// @dev Known limitation: daily windows are fixed UTC days (block.timestamp / 1 days), not
+/// rolling 24h windows. Up to twice a daily limit can leave the vault across a midnight
+/// boundary (the limit just before, the limit just after). This applies to dailyLimit and
+/// to each tokenDailyLimit. Deliberate: the fixed window is simple, cheap and easy to audit.
 contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     address public executor;
     address public guardian;

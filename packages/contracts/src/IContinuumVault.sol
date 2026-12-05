@@ -3,7 +3,8 @@ pragma solidity ^0.8.24;
 
 /// @title IContinuumVault
 /// @notice Treasury for one autonomous agent on Hedera (EVM). Separates three authorities:
-///  - recoveryAuthority: cold owner key. Sets policy, guardian, allowlist; can rotate; can sweep.
+///  - recoveryAuthority: cold owner key. Sets policy and allowlist; nominates the guardian
+///    (effective when the nominee accepts); can rotate (which lifts any freeze); can sweep.
 ///  - guardian: Continuum's security key. Can ONLY freeze, revoke, or rotate the executor under
 ///    the existing limits. It can never move funds, raise limits, or edit the allowlist.
 ///  - executor: the agent's hot operational key. Can only pay allowlisted recipients within
@@ -70,7 +71,8 @@ interface IContinuumVault {
     function revokeExecutor(string calldata reason) external;
     /// @notice revoke the current executor and authorise `replacement` atomically. Limits unchanged.
     /// Reverts if replacement is zero, the current executor, the guardian, the recovery authority,
-    /// or any previously revoked account. Unfreezes the vault if it was frozen by the guardian.
+    /// or any previously revoked account. A rotation by the recovery authority lifts any freeze;
+    /// a rotation by the guardian lifts only a guardian freeze.
     function rotateExecutor(address replacement, string calldata reason) external;
 
     // ---- recovery authority only ----
