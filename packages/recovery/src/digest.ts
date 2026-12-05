@@ -34,6 +34,30 @@ export async function sha256Hex(data: string): Promise<string> {
 }
 
 /**
+ * Keys a canonical JSON rendering would silently drop. Sorting writes output with plain
+ * object assignment, so a "__proto__" key sets the output's prototype instead of becoming
+ * an own property: it would ride inside a document whose digest still verifies.
+ * "constructor" and "prototype" get the same treatment. Refuse to digest a document that
+ * carries any of them as an own key at any depth. Documents without them are unchanged.
+ */
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function assertDigestableKeys(value: unknown, path = ""): void {
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => assertDigestableKeys(v, `${path}[${i}]`));
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const k of Object.keys(value as object)) {
+      if (FORBIDDEN_KEYS.has(k)) {
+        throw new Error(`document carries the key "${k}" at ${path || "the root"}; refusing to digest`);
+      }
+      assertDigestableKeys((value as Record<string, unknown>)[k], path ? `${path}.${k}` : k);
+    }
+  }
+}
+
+/**
  * Payload that is hashed and signed: everything except the hash itself, the signature,
  * the HCS reference, and post-hoc ERC-8004 feedback metadata.
  */
@@ -43,6 +67,7 @@ export function hashablePayload(att: Partial<RecoveryAttestation>): string {
   delete clone.signature;
   delete clone.hcsReference;
   delete clone.erc8004FeedbackTx;
+  assertDigestableKeys(clone);
   return canonicalJson(clone);
 }
 
