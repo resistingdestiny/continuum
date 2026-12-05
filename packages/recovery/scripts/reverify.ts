@@ -13,6 +13,7 @@
  *
  * Exit codes: 0 = a current document passed; 3 = a consistent legacy document
  * (issued before the refused-call field; a legacy document is never a pass);
+ * 4 = a current document whose only non-pass checks are skips (incomplete);
  * 1 = any failure.
  */
 import { createPublicClient, http, encodeFunctionData, decodeFunctionResult, namehash, recoverMessageAddress, toHex, parseAbi, type Hex } from "viem";
@@ -184,13 +185,19 @@ const result = await recoveryVerifier.verify({
 const checks = result.checks as { name: string; passed: boolean; status?: "pass" | "fail" | "skip"; detail: string }[];
 for (const c of checks) console.log(`${checkLabel(c)} ${c.name}: ${c.detail}`);
 const skipped = checks.filter((c) => c.status === "skip").map((c) => c.name);
+const failed = checks.filter((c) => c.status === "fail" || (c.status === undefined && !c.passed)).map((c) => c.name);
 if (predatesRefusedCallField(att)) {
   const anchorNote = digestMatch && signerMatch ? "" : "; anchor or signer check FAILED";
   console.log(`\noverall: ${legacyOutcome(checks)}${anchorNote} (a legacy document is never reported as passed)`);
   if (!legacyConsistent(checks) || !digestMatch || !signerMatch) process.exit(1);
   process.exit(3); // legacy: consistent, never a pass
+} else if (failed.length > 0 || !digestMatch || !signerMatch) {
+  console.log(`\noverall: FAILED${!digestMatch || !signerMatch ? " (anchor or signer check failed)" : ""}${skipped.length ? ` (skipped: ${skipped.join(", ")})` : ""}`);
+  process.exit(1);
+} else if (skipped.length > 0) {
+  // A skip is not a pass, but it is not a failure either: something did not run.
+  console.log(`\noverall: INCOMPLETE (skipped: ${skipped.join(", ")})`);
+  process.exit(4);
 } else {
-  const ok = result.passed && digestMatch && signerMatch;
-  console.log(`\noverall: ${ok ? "PASSED" : "FAILED"}${!digestMatch || !signerMatch ? " (anchor or signer check failed)" : ""}${skipped.length ? ` (skipped: ${skipped.join(", ")})` : ""}`);
-  if (!result.passed || !digestMatch || !signerMatch) process.exit(1);
+  console.log(`\noverall: PASSED`);
 }
