@@ -9,6 +9,7 @@ out/
 *.db
 *.db-*
 *.tsbuildinfo
+apps/web/recordings/
 packages/contracts/out/
 packages/contracts/cache/
 packages/contracts/broadcast/*/31337/

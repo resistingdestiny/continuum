@@ -1,8 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { api, runExercise } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
+import { erc8004IdOf } from "@/lib/ens";
+import { EnsCompact } from "@/components/ens-panel";
 import { HashValue, StatusBadge, TxLink } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
 import { formatHbar, formatTime } from "@/lib/format";
@@ -103,6 +106,20 @@ function AgentCard({ agent }: { agent: AgentIdentity }) {
       {posture.state === "error" && (
         <p className="mt-4 text-sm text-ink-3">Posture findings not available yet. Run an assessment from the API to populate this panel.</p>
       )}
+
+      <div className="mt-4 border-t border-line pt-4">
+        <div className="flex items-center justify-between text-sm">
+          <span className="font-medium text-ink-2">Identity</span>
+          <Link href={`/agents/${encodeURIComponent(agent.ensName)}`} className="text-accent hover:underline">
+            full ENS records →
+          </Link>
+        </div>
+        <EnsCompact
+          ensName={agent.ensName}
+          agentIds={erc8004IdOf(agent) ? [erc8004IdOf(agent)!] : []}
+          expectedExecutor={agent.executionAccount}
+        />
+      </div>
     </div>
   );
 }
@@ -121,11 +138,14 @@ function JobStepper({ job }: { job: Job }) {
         <p className="mt-4 text-sm text-ink-3">Waiting for the first step.</p>
       ) : (
         <ol className="mt-4 space-y-0">
-          {job.timeline.map((ev, i) => (
-            <li key={i} className="relative flex gap-3 pb-4">
+          {job.timeline.map((ev, i) => {
+            const prev = i > 0 ? job.timeline[i - 1] : undefined;
+            const durMs = prev ? new Date(ev.at).getTime() - new Date(prev.at).getTime() : null;
+            return (
+            <li key={i} className="relative flex gap-3 pb-5">
               <div className="flex flex-col items-center">
                 <span
-                  className={`mt-1 h-2.5 w-2.5 rounded-full ${
+                  className={`mt-1.5 h-3 w-3 rounded-full ${
                     ev.status === "success"
                       ? "bg-green"
                       : ev.status === "error"
@@ -141,17 +161,23 @@ function JobStepper({ job }: { job: Job }) {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="text-sm font-medium text-ink-2">{ev.title}</span>
+                  <span className="text-base font-semibold text-ink">{ev.title}</span>
                   <StatusBadge value={ev.status} />
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-3 text-xs text-ink-3">
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-3">
                   <span>{formatTime(ev.at)}</span>
-                  <span className="mono">{ev.step}</span>
-                  {ev.txRef && <TxLink tx={ev.txRef} />}
+                  {durMs !== null && durMs >= 0 && <span>+{(durMs / 1000).toFixed(1)} s</span>}
+                  <span className="mono text-xs">{ev.step}</span>
+                  {ev.txRef && (
+                    <span className="rounded-md bg-accent-soft px-2 py-0.5">
+                      <TxLink tx={ev.txRef} />
+                    </span>
+                  )}
                 </div>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ol>
       )}
       {job.result?.attestationId && (
