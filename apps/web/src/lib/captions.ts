@@ -1,10 +1,12 @@
 /**
- * One plain sentence under a timeline step title. Keys are the step ids the
+ * One plain sentence under a completed step. Keys are the step ids the
  * exercise, DeFi cycle and demo payment actually emit. A step with no entry
  * shows nothing.
  *
- * The sentence describes what a completed step did. Warning, error and running
- * rows do not use it: those rows say skipped or failed from their own title.
+ * The sentence is for a success or info row, and for two warnings that are
+ * part of every exercise: exercise.attack and monitor.incident. Any other
+ * warning uses the row's own title. A title that says the step was skipped
+ * uses "skipped". Every caption keeps only the first line.
  *
  * Wording is checked against the code that emits the step. Where a draft said
  * something the code does not do, the sentence here follows the code.
@@ -67,26 +69,24 @@ export function captionFor(step: string): string | undefined {
 }
 
 function reasonFromTitle(title: string, prefix: string): string {
-  const text = title.trim();
+  const text = firstLine(title);
   if (!text) return prefix;
   return `${prefix}: ${text}`;
 }
 
 function rowWasSkipped(title: string): boolean {
-  return /\bskipped\b/i.test(title);
+  return /\bskipped\b/i.test(firstLine(title));
 }
 
-/** A warning is a skip only when the step actually stopped, not when the step is a warning by design. */
-function warningWasSkipped(step: string, title: string): boolean {
-  return rowWasSkipped(title) || step === "exercise.stop";
-}
+/** Warnings that are the step itself, not a rejection or a miss. */
+const WARNING_SENTENCE = new Set(["exercise.attack", "monitor.incident"]);
 
 /**
- * Caption under a row. A completed success or info row uses the fixed sentence.
- * "skipped" is used only when the title says so, or the step is exercise.stop.
- * A warning that is part of the exercise, such as the refused withdrawal, keeps
- * the normal sentence. An error row uses the first line of its title. A running
- * row shows nothing. A step the job stopped mid-run uses "stopped".
+ * Caption under a row. Success and info use the fixed sentence. A warning uses
+ * that sentence only for exercise.attack and monitor.incident. Any other warning
+ * uses its title, or "skipped" when the title says so. An error uses "failed".
+ * A running row shows nothing. A step the job cut off uses "stopped".
+ * Every caption is the first line only.
  */
 export function captionForStatus(
   step: string,
@@ -95,12 +95,12 @@ export function captionForStatus(
   opts?: { stopped?: boolean },
 ): string | undefined {
   if (status === "running") return undefined;
-  if (opts?.stopped) return reasonFromTitle(firstLine(title), "stopped");
-  if (status === "error") return reasonFromTitle(firstLine(title), "failed");
-  if (rowWasSkipped(title) || (status === "warning" && warningWasSkipped(step, title))) {
-    return reasonFromTitle(title, "skipped");
-  }
-  if (status === "success" || status === "info" || status === "warning") return captionFor(step);
+  if (opts?.stopped) return reasonFromTitle(title, "stopped");
+  if (status === "error") return reasonFromTitle(title, "failed");
+  if (rowWasSkipped(title)) return reasonFromTitle(title, "skipped");
+  if (status === "warning" && WARNING_SENTENCE.has(step)) return captionFor(step);
+  if (status === "warning") return reasonFromTitle(title, "warning");
+  if (status === "success" || status === "info") return captionFor(step);
   return undefined;
 }
 
