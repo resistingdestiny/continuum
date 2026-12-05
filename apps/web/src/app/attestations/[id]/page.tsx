@@ -28,6 +28,16 @@ function PqNote({ pq, stored }: { pq: PqFields; stored: "unknown" | "stored" | "
   if (stored === "missing") {
     return <p className="mt-1 text-xs text-ink-3">legacy: statement not stored</p>;
   }
+  // Documents issued before the chain read have no selfSignatureValid. Their match
+  // flag was recorded when the statement was built, not read back from the vault.
+  if (pq.selfSignatureValid === undefined) {
+    return (
+      <p className="mt-1 text-xs text-ink-3">
+        recorded at issue time, not read from chain
+        {pq.matchesRotation === false ? "; fields were recorded as not matching" : ""}.
+      </p>
+    );
+  }
   const sig = pqSelfSignatureValid(pq);
   return (
     <p className="mt-1 text-xs text-ink-3">
