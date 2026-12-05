@@ -2,7 +2,7 @@
 
 Researched 2026-12-05. "VERIFIED" means checked live today (curl against facilitators, mirror node, or `cast call` against hashio). Anything else is marked.
 
-Sources cloned to `/tmp/claude-1000/s/463358439360/scratchpad/research/src/`:
+Sources were cloned locally for reading (not committed).
 - `x402-inference-pay-per-request-poc` (hedera-dev, HEAD a56ad60, 2026-07-15)
 - `hedera-agent-kit-js` (HEAD 81bd43a, 2026-11-04)
 - `hedera-skills` (2026-09-03)
