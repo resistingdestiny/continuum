@@ -57,7 +57,14 @@ export default function EconomicsPage() {
               <p className="text-sm text-ink-2">
                 The chain shows{" "}
                 {formatBaseUnits(
-                  (BigInt(ledger.data.revenue.chain.external) + BigInt(ledger.data.revenue.chain.demo)).toString(),
+                  (
+                    ledger.data.revenue.chain.total ??
+                    (
+                      BigInt(ledger.data.revenue.chain.external) +
+                      BigInt(ledger.data.revenue.chain.demo) +
+                      BigInt(ledger.data.revenue.chain.unrecordedAmount)
+                    ).toString()
+                  ),
                   ledger.data.assetDecimals,
                   ledger.data.asset,
                 )}{" "}
