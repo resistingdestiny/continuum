@@ -50,7 +50,11 @@ export const ELIGIBILITY_TTL_MS = 60_000;
  * Vaults this endpoint may call. The live Atlas vault is used only when it is
  * in this list. Edit the list in a reviewed commit when the vault is replaced.
  */
-export const TRY_OLD_KEY_VAULTS = ["0xaa371836a5af0f049e32be72ddeb81a865610b4a"] as const;
+export const TRY_OLD_KEY_VAULTS = [
+  "0xaa371836a5af0f049e32be72ddeb81a865610b4a",
+  // Vault v2, live since 2026-12-05 19:29Z (owner-held recovery key).
+  "0xb0506ef4a755e37dbe77951530b8e633fb9de5f7",
+] as const;
 
 /**
  * Extra vaults whose executor() must be checked before a key is used.
@@ -63,6 +67,7 @@ export const KNOWN_VAULTS = [
   "0x077128e0f8ac3c09e3a54352f9c86ab0446870c8",
   "0xd2ae0c51bd7643e1f362aacda1bbb90e07cfbefb",
   "0x9da0326f5c0daa304145a1ade110941b1365d64b",
+  "0xb0506ef4a755e37dbe77951530b8e633fb9de5f7",
 ] as const;
 
 /**
