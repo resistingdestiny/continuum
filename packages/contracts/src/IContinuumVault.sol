@@ -8,7 +8,7 @@ pragma solidity ^0.8.24;
 ///  - guardian: Continuum's security key. Can ONLY freeze, revoke, or rotate the executor under
 ///    the existing limits. It can never move funds, raise limits, or edit the allowlist.
 ///  - executor: the agent's hot operational key. Can only pay allowlisted recipients within
-///    per-tx and daily limits, and run the restricted DeFi actions, while not frozen.
+///    per-tx and rolling 24 hour limits, and run the restricted DeFi actions, while not frozen.
 /// Amounts are tinybars (Hedera EVM uses 8-decimal tinybars for msg.value and balances).
 interface IContinuumVault {
     // ---- events (security-relevant state changes) ----
@@ -56,7 +56,8 @@ interface IContinuumVault {
     function frozen() external view returns (bool);
     function perTxLimit() external view returns (uint256);
     function dailyLimit() external view returns (uint256);
-    /// @notice amount spent in the current UTC day window
+    /// @notice amount counted against dailyLimit in the rolling window: spend made in the
+    /// current clock hour and the previous 24 (the last 24 to 25 hours, see ContinuumVault)
     function spentToday() external view returns (uint256);
     function isAllowedRecipient(address recipient) external view returns (bool);
     function allowedRecipients() external view returns (address[] memory);

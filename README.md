@@ -227,8 +227,9 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
 - Failed paid jobs are not refunded automatically yet.
 - The HCS attestation topic's admin key is Continuum's business account key. Attestations stay verifiable
   by their signature even if the topic changes.
-- The vault's daily limit resets at midnight UTC, so up to twice the limit can leave across the boundary.
-  A rolling window is the fix.
+- Vaults built from the current contracts apply the daily limit to any 24 hour interval (clock-hour buckets:
+  a payment stays counted for more than 24 and at most 25 hours). Vaults deployed before that change reset the limit at midnight
+  UTC, so up to twice the limit can leave across the boundary until they are replaced.
 - For token-to-HBAR swaps the on-chain limit counts token units; the agent-side guard enforces HBAR value.
 - "External revenue" only counts payers whose funding history on the mirror node has no link to our own
   accounts; anything unverifiable is counted as demo. Payments between our own accounts are always demo.
