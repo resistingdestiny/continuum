@@ -14,6 +14,7 @@ Deadline: submit by 2026-12-06 14:00 UTC (hard close 17:00 UTC).
 | Frontend + deploy | Kimi 6 | running since 09:43Z | | ws/web |
 | DeFi execution | Kimi 7 | running since 09:43Z | | ws/defi |
 | Independent security review | Kimi 8 | running since 09:43Z | | ws/review |
+| PQ identity statements (optional) | Kimi 9 | done 10:00Z: ML-DSA-65 statements + verify + tests; hashes published to HCS topic 0.0.11743343 seq 2 | | ws/pq |
 
 ## Integration checklist (definition of done)
 
