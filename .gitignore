@@ -20,3 +20,9 @@ coverage/
 keystore/
 packages/defi/data/
 .local/
+
+# local stores and keystores
+data/
+*.db
+*.db-wal
+*.db-shm
