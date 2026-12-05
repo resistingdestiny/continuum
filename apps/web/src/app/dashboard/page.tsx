@@ -10,7 +10,7 @@ import { HashValue, StatusBadge } from "@/components/primitives";
 import { Panel, StateBox } from "@/components/panel";
 import { JobStepper } from "@/components/timeline";
 import { formatClock, formatHbar, formatTime } from "@/lib/format";
-import { isBudgetUsedUp, latestPassingRun } from "@/lib/replay";
+import { latestPassingRun } from "@/lib/replay";
 import { posturesFromJob } from "@/lib/timeline";
 import type { AgentIdentity, Job, SecurityPosture } from "@continuum/shared";
 
@@ -245,7 +245,6 @@ export default function DashboardPage() {
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [starting, setStarting] = useState(false);
-  const [budgetUsedUp, setBudgetUsedUp] = useState(false);
 
   const latestExercise = useMemo<Job | undefined>(() => {
     if (jobs.state !== "ready") return undefined;
@@ -263,10 +262,7 @@ export default function DashboardPage() {
     return jobs.data.filter((j) => j.kind === "recovery_exercise");
   }, [jobs]);
 
-  const replayInstead = useMemo(() => {
-    if (jobs.state !== "ready") return undefined;
-    return latestPassingRun(jobs.data);
-  }, [jobs]);
+
 
   const cooldownLeft = cooldownUntil ? Math.max(0, Math.ceil((cooldownUntil - now) / 1000)) : 0;
 
@@ -280,7 +276,6 @@ export default function DashboardPage() {
     setStarting(true);
     setExerciseError(null);
     setRetryAfter(null);
-    setBudgetUsedUp(false);
     try {
       const firstAgent = agents.state === "ready" ? agents.data[0]?.agentId : undefined;
       const r = await runExercise(firstAgent);
@@ -293,7 +288,6 @@ export default function DashboardPage() {
         setRetryAfter(wait || null);
         if (wait > 0) setCooldownUntil(Date.now() + wait * 1000);
         if (typeof e.remainingRuns === "number") setRemaining(e.remainingRuns);
-        if (isBudgetUsedUp(e.status, e.message) || e.remainingRuns === 0) setBudgetUsedUp(true);
       }
     } finally {
       setStarting(false);
@@ -338,16 +332,6 @@ export default function DashboardPage() {
               : "The demo endpoint may not be available yet on the API, or it declined the request."}
           </p>
           <p className="mono mt-2 text-xs text-ink-3">{exerciseError}</p>
-          {budgetUsedUp && replayInstead && (
-            <p className="mt-3">
-              <Link href={`/replay/${replayInstead.jobId}`} className="font-medium text-accent hover:underline">
-                Watch a replay of the latest passing run instead
-              </Link>
-            </p>
-          )}
-          {budgetUsedUp && !replayInstead && jobs.state === "ready" && (
-            <p className="mt-3 text-ink-3">No passing run is stored yet, so there is nothing to replay.</p>
-          )}
         </div>
       )}
 
