@@ -204,8 +204,13 @@ contract PermissionBoundariesTest is Test {
         vm.prank(executor);
         vm.expectRevert(abi.encodeWithSelector(IContinuumVault.PerTxLimitExceeded.selector, 2e8, 1e8));
         vault.pay(payable(payee), 2e8, "x");
-        // next UTC day: the lowered limits apply
+        // the next UTC day does not reset the window any more
         vm.warp((block.timestamp / 1 days + 1) * 1 days);
+        vm.prank(executor);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, 6e8 + 1, 5e8));
+        vault.pay(payable(payee), 1, "x");
+        // once the window has passed the lowered limits apply
+        vm.warp(block.timestamp + 25 hours);
         _pay(executor, payee, 1e8);
         assertEq(vault.spentToday(), 1e8);
     }
@@ -458,6 +463,10 @@ contract PermissionBoundaryHandler is Test {
 
     mapping(uint256 => uint256) public outflowByDay;
     uint256 public maxDayOutflow;
+    uint256[] internal _payTimes;
+    uint256[] internal _payAmounts;
+    /// @dev largest sum of payments inside any 24 hour interval (closed, ending at a payment)
+    uint256 public maxRollingOutflow;
     bool public guardianMovedFunds;
     bool public strangerMovedFunds;
 
@@ -493,6 +502,13 @@ contract PermissionBoundaryHandler is Test {
         try vault.pay(payable(to), amount, "h") {
             outflowByDay[day] += amount;
             if (outflowByDay[day] > maxDayOutflow) maxDayOutflow = outflowByDay[day];
+            _payTimes.push(block.timestamp);
+            _payAmounts.push(amount);
+            uint256 sum;
+            for (uint256 i = _payTimes.length; i > 0 && _payTimes[i - 1] + 24 hours >= block.timestamp; i--) {
+                sum += _payAmounts[i - 1];
+            }
+            if (sum > maxRollingOutflow) maxRollingOutflow = sum;
         } catch {}
     }
 
@@ -618,5 +634,11 @@ contract PermissionBoundaryInvariantTest is Test {
     /// forge-config: default.invariant.depth = 32
     function invariant_DailyOutflowWithinLimit() public view {
         assertLe(handler.maxDayOutflow(), 10e8);
+    }
+
+    /// forge-config: default.invariant.runs = 32
+    /// forge-config: default.invariant.depth = 32
+    function invariant_RollingOutflowWithinLimit() public view {
+        assertLe(handler.maxRollingOutflow(), 10e8);
     }
 }

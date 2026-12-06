@@ -409,19 +409,23 @@ contract ContinuumVaultTest is Test {
 
     // ---------- daily window ----------
 
-    function test_DailyWindowResetsNextDay() public {
+    function test_DailyWindowReleasesAfter25Hours() public {
         for (uint256 i = 0; i < 5; i++) _payAs(executor, payee, PER_TX);
         assertEq(vault.spentToday(), DAILY);
-        vm.warp(block.timestamp + 1 days + 1);
+        // rolling window: spend is released at the start of the 25th clock hour after it
+        vm.warp(block.timestamp + 25 hours);
         _payAs(executor, payee, PER_TX);
         assertEq(vault.spentToday(), PER_TX);
     }
 
-    function test_SpentTodayViewIsDayAware() public {
+    function test_SpentTodayViewIsWindowAware() public {
         _payAs(executor, payee, PER_TX);
         assertEq(vault.spentToday(), PER_TX);
-        // day rolls over with no further writes: the view must report 0, not stale spend
-        vm.warp(block.timestamp + 1 days + 1);
+        // a day later the spend still counts (rolling 24 hours, not the UTC day)
+        vm.warp(block.timestamp + 1 days);
+        assertEq(vault.spentToday(), PER_TX);
+        // the window passes with no further writes: the view must report 0, not stale spend
+        vm.warp(block.timestamp + 1 hours);
         assertEq(vault.spentToday(), 0);
     }
 

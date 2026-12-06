@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IContinuumVault} from "./IContinuumVault.sol";
+import {RollingWindow} from "./RollingWindow.sol";
 
 /// @title ContinuumVault
 /// @notice See IContinuumVault. Three separated authorities (recovery, guardian, executor).
@@ -11,9 +12,9 @@ import {IContinuumVault} from "./IContinuumVault.sol";
 /// @dev Bound on the guardian role: the guardian cannot move funds itself, but it chooses
 /// the executor, and the executor can spend. An executor key outside the owner's control
 /// can still only pay allowlisted recipients, at most perTxLimit per payment and
-/// dailyLimit per UTC day window. In ContinuumVaultDefi it can also swap: HBAR->token
+/// dailyLimit in any 24 hour interval. In ContinuumVaultDefi it can also swap: HBAR->token
 /// swaps share those HBAR limits, token->HBAR swaps are capped only by each token's own
-/// daily limit (no per-transaction cap), and a swap at a poor price passes the difference
+/// rolling daily limit (no per-transaction cap), and a swap at a poor price passes the difference
 /// to whoever set the pool price. The recovery authority (an offline owner key) can at
 /// any time freeze, rotate to a fresh executor (which also lifts any freeze) and sweep
 /// the treasury, and can nominate a new guardian, which takes effect when the nominee
@@ -21,14 +22,18 @@ import {IContinuumVault} from "./IContinuumVault.sol";
 /// recovery authority's freeze holds (the freeze stays in place), so the owner should keep
 /// the vault frozen, and not rotate the executor itself (a rotation by the owner lifts the
 /// freeze), until the new guardian has accepted. The guardian cannot lift a freeze
-/// the recovery authority set. Until the owner acts, the exposure per UTC day is up to
-/// dailyLimit of HBAR (payments plus HBAR->token swaps) plus up to tokenDailyLimit of each
+/// the recovery authority set. Until the owner acts, the exposure in any 24 hour interval is up
+/// to dailyLimit of HBAR (payments plus HBAR->token swaps) plus up to tokenDailyLimit of each
 /// allowlisted token sold at a poor price.
 ///
-/// @dev Known limitation: daily windows are fixed UTC days (block.timestamp / 1 days), not
-/// rolling 24h windows. Up to twice a daily limit can leave the vault across a midnight
-/// boundary (the limit just before, the limit just after). This applies to dailyLimit and
-/// to each tokenDailyLimit. Deliberate: the fixed window is simple, cheap and easy to audit.
+/// @dev Rolling window: dailyLimit (and each tokenDailyLimit in ContinuumVaultDefi) caps the
+/// outflow in ANY interval of 24 hours, not per UTC day, so the limit cannot be spent twice
+/// across midnight. Accounting is in clock-hour buckets (see RollingWindow): spend made
+/// during hour h is released at the first second of hour h + 25, i.e. it stays counted for
+/// more than 24 hours and at most 25 hours (24 hours and 1 second when made in the last
+/// second of an hour, exactly 25 hours when made in the first second). The rounding only
+/// ever holds spend longer, never releases it early. Gas per payment is bounded: at most
+/// 24 bucket reads and one bucket write.
 contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     address public executor;
     address public guardian;
@@ -46,12 +51,18 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
     uint256 public perTxLimit;
     uint256 public dailyLimit;
 
-    uint256 private _spentToday;
-    uint256 private _spentDay; // UTC day index (block.timestamp / 1 days) _spentToday refers to
+    /// @dev Spend counted in the rolling window as of hour `_windowHour` (same slot as the
+    /// former UTC-day total). Read it through spentToday(), which drops expired hours.
+    uint256 private _windowSpent;
+    /// @dev Hour index (block.timestamp / 1 hours) `_windowSpent` was last updated at (same
+    /// slot as the former UTC-day index).
+    uint256 private _windowHour;
 
     mapping(address => bool) public isAllowedRecipient;
     address[] private _allowedRecipients;
     mapping(address => bool) private _revoked;
+    /// @dev Hourly buckets of the rolling window for dailyLimit. Appended after the existing slots.
+    RollingWindow.Bucket[25] private _windowBuckets;
 
     modifier onlyRecovery() {
         if (msg.sender != recoveryAuthority) revert NotRecoveryAuthority();
@@ -85,7 +96,7 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         executor = _executor;
         perTxLimit = _perTxLimit;
         dailyLimit = _dailyLimit;
-        _spentDay = block.timestamp / 1 days;
+        _windowHour = RollingWindow.currentHour();
         for (uint256 i = 0; i < _allowed.length; i++) {
             _setRecipientAllowed(_allowed[i], true);
         }
@@ -97,10 +108,12 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         return _revoked[account];
     }
 
-    /// @notice amount spent in the current UTC day window. Day-aware: returns 0 once the
-    /// UTC day has rolled over, even before the next payment touches the accounting.
+    /// @notice Amount counted against dailyLimit in the rolling window now: spend made in the
+    /// current clock hour and the previous 24 (the last 24 to 25 hours). A payment of `amount`
+    /// passes the daily check now iff spentToday() + amount <= dailyLimit. Time-aware: expired
+    /// hours drop out even before the next payment touches the accounting.
     function spentToday() public view returns (uint256) {
-        return block.timestamp / 1 days == _spentDay ? _spentToday : 0;
+        return RollingWindow.totalAt(_windowBuckets, _windowSpent, _windowHour, RollingWindow.currentHour());
     }
 
     function allowedRecipients() external view returns (address[] memory) {
@@ -258,14 +271,15 @@ contract ContinuumVault is IContinuumVault, ReentrancyGuard {
         if (frozen) revert VaultFrozen();
     }
 
-    /// @dev Enforce per-tx limit and daily (UTC day window) accounting for `amount`.
+    /// @dev Enforce the per-tx limit and the rolling 24 hour window for `amount`.
     function _consumeLimits(uint256 amount) internal virtual {
         if (amount > perTxLimit) revert PerTxLimitExceeded(amount, perTxLimit);
-        uint256 day = block.timestamp / 1 days;
-        uint256 spent = day == _spentDay ? _spentToday : 0;
+        uint256 hour = RollingWindow.currentHour();
+        uint256 spent = RollingWindow.totalAt(_windowBuckets, _windowSpent, _windowHour, hour);
         if (spent + amount > dailyLimit) revert DailyLimitExceeded(spent + amount, dailyLimit);
-        _spentDay = day;
-        _spentToday = spent + amount;
+        RollingWindow.record(_windowBuckets, hour, amount);
+        _windowSpent = spent + amount;
+        _windowHour = hour;
     }
 
     function _sendValue(address payable to, uint256 amount) internal virtual {

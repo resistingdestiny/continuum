@@ -194,7 +194,7 @@ contract ContinuumVaultDefiTest is Test {
         vault.swapExactTokensForHbar(address(router), 60e8, 1, sauceToHbar(), block.timestamp + 300);
     }
 
-    function testTokenLimitDayRollover() public {
+    function testTokenLimitWindowRollover() public {
         vm.prank(executor);
         vault.swapExactHbarForTokens(address(router), 1e8, 1, hbarToSauce(), block.timestamp + 300);
         vm.prank(recovery);
@@ -203,6 +203,8 @@ contract ContinuumVaultDefiTest is Test {
         vault.swapExactTokensForHbar(address(router), 60e8, 1, sauceToHbar(), block.timestamp + 300);
         assertEq(vault.currentTokenSpent(address(sauce)), 60e8);
         vm.warp(block.timestamp + 1 days);
+        assertEq(vault.currentTokenSpent(address(sauce)), 60e8);
+        vm.warp(block.timestamp + 1 hours);
         assertEq(vault.currentTokenSpent(address(sauce)), 0);
         vm.prank(executor);
         vault.swapExactTokensForHbar(address(router), 35e8, 1, sauceToHbar(), block.timestamp + 300);
