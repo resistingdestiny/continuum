@@ -245,4 +245,6 @@ with AI coding agents: Claude Code as integration lead and reviewer, and Kimi K3
 workstreams (contracts, security agent, identity, payments, recovery, web, DeFi, post-quantum statements,
 independent QA). When Kimi's usage quota ran out, xAI Grok agents (grok-4.7) continued the same
 workstreams from the same briefs, and the lead reviewed their commits before merging. The briefs each agent worked from are in [docs/agents](docs/agents) and
-research notes in [docs/research](docs/research).
+research notes in [docs/research](docs/research). One piece was not new: the payments workstream adapted reference code
+from one of the team's earlier projects (a Hedera x402 server gate, an in-process facilitator and a payer client), as its
+brief ([docs/agents/04-payments.md](docs/agents/04-payments.md)) records.
