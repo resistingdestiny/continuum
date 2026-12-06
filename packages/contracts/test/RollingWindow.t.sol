@@ -204,9 +204,13 @@ contract RollingWindowTest is Test {
     function test_RevertWhen_RotatedExecutorInheritsWindow() public {
         _fill();
         address next = makeAddr("next");
+        uint256 rotatedAt = block.timestamp;
         vm.prank(guardian);
         vault.rotateExecutor(next, "r");
-        vm.warp(block.timestamp + 23 hours);
+        vm.warp(vault.activationTime());
+        vault.activatePendingExecutor();
+        assertEq(vault.executor(), next);
+        vm.warp(rotatedAt + 23 hours);
         vm.prank(next);
         vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, DAILY + 1, DAILY));
         vault.pay(payable(payee), 1, "m");

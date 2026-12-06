@@ -722,6 +722,80 @@ contract RotationGuardTest is Test {
         vault.rotateExecutor(other, "after withdrawal");
         assertEq(vault.pendingExecutor(), other);
     }
+
+    // ---- rolling 24 hour window together with a delayed rotation ----
+
+    /// @dev 23:59:00 UTC on a day in Dec 2026.
+    uint256 constant LATE_EVENING = 1_796_428_740;
+
+    function _payAs(address who, uint256 total) internal {
+        for (uint256 sent = 0; sent < total; sent += PER_TX) {
+            vm.prank(who);
+            vault.pay(payable(payee), PER_TX, "m");
+        }
+    }
+
+    /// @dev The window belongs to the vault: a pending key spends nothing, activation after
+    /// midnight neither spends nor resets the window, and the activated key gets room back only
+    /// when the old key's spend leaves the window (hour h + 25).
+    function test_DelayedRotationAcrossMidnightKeepsRollingWindow() public {
+        vm.warp(LATE_EVENING);
+        _payAs(executor, DAILY);
+        assertEq(vault.spentToday(), DAILY);
+
+        uint64 at = _schedule(replacement, "rotate at 23:59");
+        assertGt(at / 1 days, LATE_EVENING / 1 days, "activation falls on the next UTC day");
+        vm.prank(replacement);
+        vm.expectRevert(IContinuumVault.NotExecutor.selector);
+        vault.pay(payable(payee), 1, "x");
+        assertEq(vault.spentToday(), DAILY, "a pending key spends nothing");
+
+        _activatePending();
+        assertEq(vault.executor(), replacement);
+        assertEq(vault.spentToday(), DAILY, "activation does not reset the window");
+        vm.prank(replacement);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, DAILY + 1, DAILY));
+        vault.pay(payable(payee), 1, "x");
+
+        uint256 release = (LATE_EVENING / 1 hours + 25) * 1 hours;
+        vm.warp(release - 1);
+        vm.prank(replacement);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, DAILY + 1, DAILY));
+        vault.pay(payable(payee), 1, "x");
+
+        vm.warp(release);
+        assertEq(vault.spentToday(), 0);
+        _payAs(replacement, DAILY);
+        assertEq(payee.balance, 2 * DAILY);
+    }
+
+    /// @dev A cancelled pending key and a recovery rotation leave the window untouched: the
+    /// owner's new key gets only what is left of the limit, and the sum of payments within any
+    /// 24 hours stays at most the limit.
+    function test_CancelledRotationThenRecoveryRotationShareRollingWindow() public {
+        address attacker = makeAddr("attacker");
+        address fresh = makeAddr("fresh");
+        vm.warp(LATE_EVENING);
+        _payAs(executor, 6 ether);
+
+        _schedule(attacker, "compromised guardian");
+        vm.warp(block.timestamp + DEFAULT_DELAY - 1);
+        vm.prank(recovery);
+        vault.cancelPendingExecutor("not mine");
+        assertEq(vault.spentToday(), 6 ether);
+
+        vm.prank(recovery);
+        vault.rotateExecutor(fresh, "owner rotation");
+        assertEq(vault.executor(), fresh);
+        assertEq(vault.spentToday(), 6 ether, "rotations neither spend nor reset");
+
+        _payAs(fresh, DAILY - 6 ether);
+        vm.prank(fresh);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, DAILY + 1, DAILY));
+        vault.pay(payable(payee), 1, "x");
+        assertEq(payee.balance, DAILY, "at most the limit within 24 hours across three keys");
+        assertEq(attacker.balance, 0);
+    }
 }
 
 contract RgToken {
@@ -898,6 +972,48 @@ contract DefiRotationGuardTest is Test {
         vm.prank(replacement);
         vault.pay(payable(payee), 1 ether, "m");
         assertEq(payee.balance, 1 ether);
+    }
+
+    /// @dev Token and HBAR windows carry over a delayed rotation that activates after midnight.
+    function test_TokenAndHbarWindowsCarryOverDelayedRotation() public {
+        vm.warp(1_796_428_740); // 23:59:00 UTC
+        vm.prank(recovery);
+        vault.setTokenLimit(address(sauce), 5 ether);
+        vm.prank(recovery);
+        vault.associateToken(address(sauce));
+        sauce.mint(address(vault), 20 ether);
+
+        vm.prank(executor);
+        vault.swapExactTokensForHbar(address(router), 5 ether, 1, _sellPath(), _dl());
+        vm.prank(executor);
+        vault.swapExactHbarForTokens(address(router), PER_TX, 1, _buyPath(), _dl());
+        assertEq(vault.currentTokenSpent(address(sauce)), 5 ether);
+        assertEq(vault.spentToday(), PER_TX);
+
+        vm.prank(guardian);
+        vault.rotateExecutor(replacement, "r");
+        _activatePending();
+        assertEq(vault.executor(), replacement);
+        assertEq(vault.currentTokenSpent(address(sauce)), 5 ether);
+        assertEq(vault.spentToday(), PER_TX);
+
+        vm.prank(replacement);
+        vm.expectRevert(
+            abi.encodeWithSelector(ContinuumVaultDefi.TokenDailyLimitExceeded.selector, 5 ether + 1, 5 ether)
+        );
+        vault.swapExactTokensForHbar(address(router), 1, 1, _sellPath(), _dl());
+        for (uint256 i = 0; i < 4; i++) {
+            vm.prank(replacement);
+            vault.pay(payable(payee), PER_TX, "m");
+        }
+        vm.prank(replacement);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, DAILY + 1, DAILY));
+        vault.pay(payable(payee), 1, "x");
+
+        vm.warp((uint256(1_796_428_740) / 1 hours + 25) * 1 hours);
+        assertEq(vault.currentTokenSpent(address(sauce)), 0);
+        vm.prank(replacement);
+        vault.swapExactTokensForHbar(address(router), 5 ether, 1, _sellPath(), _dl());
     }
 
     function test_CompromisedGuardianKeyNeverSwapsWhenOwnerCancels() public {
