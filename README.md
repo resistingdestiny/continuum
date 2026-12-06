@@ -205,8 +205,9 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
 - A compromised guardian key can rotate the executor to an attacker key. That key is still bound by the
   allowlist and the per-transaction and daily limits, but it can also swap within those limits at a bad
   price, so value can leave to whoever moved the pool. Until the owner freezes the vault the exposure is up
-  to one day's limit per day. The off-chain quote floor only protects an honest executor; an owner-cancellable
-  rotation delay or an oracle-based floor is the next step.
+  to one day's limit per day. The off-chain quote floor only protects an honest executor. Vaults built from the
+  current contracts hold a guardian rotation for an owner-cancellable delay (10 minutes by default; vaults
+  deployed before that change rotate at once); an oracle-based floor is the next step.
 - The recovery authority is a single owner key held offline. A multisig or threshold key is the obvious next
   step. Recovering tokens with it costs about 1.6 HBAR of gas, so the owner account needs a little HBAR.
 - In this demo a harness plays Atlas inside Continuum's API process: Atlas's executor keystore, post-quantum
@@ -227,8 +228,9 @@ See [docs/EVIDENCE.md](docs/EVIDENCE.md) for every contract address, topic, ENS 
 - Failed paid jobs are not refunded automatically yet.
 - The HCS attestation topic's admin key is Continuum's business account key. Attestations stay verifiable
   by their signature even if the topic changes.
-- The vault's daily limit resets at midnight UTC, so up to twice the limit can leave across the boundary.
-  A rolling window is the fix.
+- Vaults built from the current contracts apply the daily limit to any 24 hour interval (clock-hour buckets:
+  a payment stays counted for more than 24 and at most 25 hours). Vaults deployed before that change reset the limit at midnight
+  UTC, so up to twice the limit can leave across the boundary until they are replaced.
 - For token-to-HBAR swaps the on-chain limit counts token units; the agent-side guard enforces HBAR value.
 - "External revenue" only counts payers whose funding history on the mirror node has no link to our own
   accounts; anything unverifiable is counted as demo. Payments between our own accounts are always demo.

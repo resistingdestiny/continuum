@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {ContinuumVault} from "./ContinuumVault.sol";
+import {RollingWindow} from "./RollingWindow.sol";
 
 /// @notice Uniswap-V2 style router surface used by SaucerSwap V1 on Hedera.
 interface ISaucerV1Router {
@@ -26,10 +27,11 @@ interface IHederaTokenService {
 ///  - The executor can only swap through allowlisted routers, along paths made of
 ///    allowlisted tokens (in any order), with output always back to the vault. HBAR->token swaps consume the same tinybar per-tx / daily limits as payments.
 ///    Token->hbar swaps consume a separate per-token daily limit (`tokenDailyLimit`,
-///    token-denominated, own UTC day window, no per-transaction cap) set by the recovery
+///    token-denominated, own rolling 24 hour window with the same hourly buckets as the HBAR
+///    limit, no per-transaction cap) set by the recovery
 ///    authority; a token without a limit set cannot be swapped back to HBAR (default deny).
-///    Removing a token from the allowlist keeps its daily limit: allowing it again brings the
-///    old limit back, so the recovery authority should re-check it then.
+///    Removing a token from the allowlist keeps its daily limit and its window spend: allowing
+///    it again brings both back, so the recovery authority should re-check the limit then.
 ///  - The guardian's freeze also halts swaps. The guardian cannot move funds directly,
 ///    but it can install an executor that can (see ContinuumVault's guardian bound).
 ///  - Per-token daily limits are set in the constructor, so a deploy needs no signature
@@ -41,7 +43,7 @@ interface IHederaTokenService {
 /// outside the owner's control (taken from the agent, or installed through the guardian
 /// role) can pass whatever minOut the pool currently gives, including after a third party
 /// has moved the price, so value can pass to that third party through the swap. The loss is bounded by the per-tx/daily
-/// HBAR limits on the way in and by the per-token daily limit on the way out, until the
+/// HBAR limits on the way in and by the per-token rolling limit on the way out, until the
 /// recovery authority freezes the vault. A router-quote floor checked on chain would not
 /// change this, since it reads the same pool.
 contract ContinuumVaultDefi is ContinuumVault {
@@ -57,10 +59,14 @@ contract ContinuumVaultDefi is ContinuumVault {
     address[] private _allowedRouters;
     address[] private _allowedTokens;
 
-    /// @notice per-token daily swap-out budget, in the token's smallest units
+    /// @notice per-token swap-out budget for any 24 hour interval, in the token's smallest units
     mapping(address => uint256) public tokenDailyLimit;
+    /// @dev per-token rolling-window total and the hour it was last updated at (same slots as
+    /// the former UTC-day total and day index); buckets appended below
     mapping(address => uint256) private _tokenSpent;
-    mapping(address => uint256) private _tokenSpentDay;
+    mapping(address => uint256) private _tokenWindowHour;
+    /// @dev per-token hourly buckets of the rolling window
+    mapping(address => RollingWindow.Bucket[25]) private _tokenBuckets;
 
     event RouterAllowed(address indexed router, bool allowed);
     event TokenAllowed(address indexed token, bool allowed);
@@ -125,17 +131,21 @@ contract ContinuumVaultDefi is ContinuumVault {
         _setTokenAllowed(token, allowed);
     }
 
-    /// @notice Set the per-day budget (token smallest units) for swapping `token` back
-    /// to HBAR. Zero (the default) denies token->hbar swaps of that token.
+    /// @notice Set the budget (token smallest units) for swapping `token` back to HBAR in any
+    /// 24 hour interval. Zero (the default) denies token->hbar swaps of that token. Lowering
+    /// it below the current window spend blocks further sales until that spend expires.
     function setTokenLimit(address token, uint256 perDay) external onlyRecovery {
         if (!isAllowedToken[token]) revert TokenNotAllowed(token);
         tokenDailyLimit[token] = perDay;
         emit TokenLimitChanged(token, perDay);
     }
 
-    /// @notice Token units consumed against `tokenDailyLimit` in the current UTC day window.
+    /// @notice Token units counted against `tokenDailyLimit` in the rolling window now: spend
+    /// made in the current clock hour and the previous 24 (the last 24 to 25 hours).
     function currentTokenSpent(address token) external view returns (uint256) {
-        return block.timestamp / 1 days == _tokenSpentDay[token] ? _tokenSpent[token] : 0;
+        return RollingWindow.totalAt(
+            _tokenBuckets[token], _tokenSpent[token], _tokenWindowHour[token], RollingWindow.currentHour()
+        );
     }
 
     /// @notice Recovery authority moves `amount` of any token the vault holds to `to`.
@@ -208,13 +218,16 @@ contract ContinuumVaultDefi is ContinuumVault {
         }
     }
 
+    /// @dev Enforce the token's rolling 24 hour window for `amount` (same rules as the HBAR window).
     function _consumeTokenLimit(address token, uint256 amount) internal {
         uint256 limit = tokenDailyLimit[token];
-        uint256 day = block.timestamp / 1 days;
-        uint256 spent = day == _tokenSpentDay[token] ? _tokenSpent[token] : 0;
+        uint256 hour = RollingWindow.currentHour();
+        RollingWindow.Bucket[25] storage buckets = _tokenBuckets[token];
+        uint256 spent = RollingWindow.totalAt(buckets, _tokenSpent[token], _tokenWindowHour[token], hour);
         if (spent + amount > limit) revert TokenDailyLimitExceeded(spent + amount, limit);
-        _tokenSpentDay[token] = day;
+        RollingWindow.record(buckets, hour, amount);
         _tokenSpent[token] = spent + amount;
+        _tokenWindowHour[token] = hour;
     }
 
     function _setRouterAllowed(address router, bool allowed) internal {

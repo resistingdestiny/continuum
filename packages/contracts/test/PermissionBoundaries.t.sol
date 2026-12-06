@@ -75,6 +75,12 @@ contract PermissionBoundariesTest is Test {
         vault.pay(payable(to), amount, "m");
     }
 
+    /// @dev Guardian rotation is delayed; warp to activationTime and activate.
+    function _activatePending() internal {
+        vm.warp(vault.activationTime());
+        vault.activatePendingExecutor();
+    }
+
     /// @dev Spends the rest of today's budget in per-tx sized payments.
     function _spendRestOfDay(address who, address to) internal returns (uint256 sent) {
         uint256 room = DAILY - vault.spentToday();
@@ -204,8 +210,13 @@ contract PermissionBoundariesTest is Test {
         vm.prank(executor);
         vm.expectRevert(abi.encodeWithSelector(IContinuumVault.PerTxLimitExceeded.selector, 2e8, 1e8));
         vault.pay(payable(payee), 2e8, "x");
-        // next UTC day: the lowered limits apply
+        // the next UTC day does not reset the window any more
         vm.warp((block.timestamp / 1 days + 1) * 1 days);
+        vm.prank(executor);
+        vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, 6e8 + 1, 5e8));
+        vault.pay(payable(payee), 1, "x");
+        // once the window has passed the lowered limits apply
+        vm.warp(block.timestamp + 25 hours);
         _pay(executor, payee, 1e8);
         assertEq(vault.spentToday(), 1e8);
     }
@@ -223,6 +234,7 @@ contract PermissionBoundariesTest is Test {
         _spendRestOfDay(executor, payee);
         vm.prank(guardian);
         vault.rotateExecutor(keyB, "r");
+        _activatePending();
         vm.prank(keyB);
         vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, DAILY + 1, DAILY));
         vault.pay(payable(payee), 1, "x");
@@ -231,6 +243,7 @@ contract PermissionBoundariesTest is Test {
         vault.revokeExecutor("r");
         vm.prank(guardian);
         vault.rotateExecutor(keyC, "r");
+        _activatePending();
         vm.prank(keyC);
         vm.expectRevert(abi.encodeWithSelector(IContinuumVault.DailyLimitExceeded.selector, DAILY + 1, DAILY));
         vault.pay(payable(payee), 1, "x");
@@ -263,6 +276,7 @@ contract PermissionBoundariesTest is Test {
     function test_RevertWhen_RetiredExecutorsPayOrAreReinstalled() public {
         vm.prank(guardian);
         vault.rotateExecutor(keyB, "A->B");
+        _activatePending();
         vm.prank(recovery);
         vault.rotateExecutor(keyC, "B->C");
         address[2] memory retired = [executor, keyB];
@@ -295,6 +309,7 @@ contract PermissionBoundariesTest is Test {
     function test_RevertWhen_SupersededExecutorIsReused() public {
         vm.prank(guardian);
         vault.rotateExecutor(keyB, "pending");
+        _activatePending();
         vm.prank(guardian);
         vault.rotateExecutor(keyC, "superseded");
         vm.prank(keyB);
@@ -343,9 +358,13 @@ contract PermissionBoundariesTest is Test {
         vm.startPrank(guardian);
         vault.revokeExecutor("r");
         vault.rotateExecutor(otherKey, "r");
+        vm.stopPrank();
+        _activatePending();
+        vm.startPrank(guardian);
         vault.freeze("g"); // a guardian freeze does not replace the recovery freeze
         vault.rotateExecutor(keyB, "r2");
         vm.stopPrank();
+        _activatePending();
         assertTrue(vault.frozen());
         vm.prank(keyB);
         vm.expectRevert(IContinuumVault.VaultFrozen.selector);
@@ -364,6 +383,7 @@ contract PermissionBoundariesTest is Test {
         vault.setRecipientAllowed(address(r), true);
         vm.prank(guardian);
         vault.rotateExecutor(address(r), "r");
+        _activatePending();
         r.doPay(payable(address(r)), PER_TX);
         assertFalse(r.innerSucceeded());
         assertEq(r.lastInnerRevert(), abi.encodeWithSelector(ReentrancyGuard.ReentrancyGuardReentrantCall.selector));
@@ -458,8 +478,14 @@ contract PermissionBoundaryHandler is Test {
 
     mapping(uint256 => uint256) public outflowByDay;
     uint256 public maxDayOutflow;
+    uint256[] internal _payTimes;
+    uint256[] internal _payAmounts;
+    /// @dev largest sum of payments inside any 24 hour interval (closed, ending at a payment)
+    uint256 public maxRollingOutflow;
     bool public guardianMovedFunds;
     bool public strangerMovedFunds;
+    bool public activatedEarly;
+    bool public pendingPaid;
 
     constructor(ContinuumVault v, address g, address r, address[] memory a, address[] memory s) {
         vault = v;
@@ -493,6 +519,13 @@ contract PermissionBoundaryHandler is Test {
         try vault.pay(payable(to), amount, "h") {
             outflowByDay[day] += amount;
             if (outflowByDay[day] > maxDayOutflow) maxDayOutflow = outflowByDay[day];
+            _payTimes.push(block.timestamp);
+            _payAmounts.push(amount);
+            uint256 sum;
+            for (uint256 i = _payTimes.length; i > 0 && _payTimes[i - 1] + 24 hours >= block.timestamp; i--) {
+                sum += _payAmounts[i - 1];
+            }
+            if (sum > maxRollingOutflow) maxRollingOutflow = sum;
         } catch {}
     }
 
@@ -517,9 +550,11 @@ contract PermissionBoundaryHandler is Test {
     function guardianRevoke() external {
         uint256 b = address(vault).balance;
         address prev = vault.executor();
+        address pending = vault.pendingExecutor();
         vm.prank(guardian);
         vault.revokeExecutor("h");
         _recordRevoke(prev);
+        _recordRevoke(pending);
         if (address(vault).balance != b) guardianMovedFunds = true;
     }
 
@@ -543,6 +578,36 @@ contract PermissionBoundaryHandler is Test {
         try vault.setRecipientAllowed(guardian, true) {} catch {}
         vm.stopPrank();
         if (address(vault).balance != b) guardianMovedFunds = true;
+    }
+
+    /// @dev Anyone may activate a pending executor; record an activation before its time.
+    function activate(uint256 seed) external {
+        address pending = vault.pendingExecutor();
+        uint64 at = vault.activationTime();
+        vm.prank(strangers[seed % strangers.length]);
+        try vault.activatePendingExecutor() {
+            if (pending == address(0) || block.timestamp < at) activatedEarly = true;
+        } catch {}
+    }
+
+    /// @dev The pending key tries to pay before anyone activated it.
+    function pendingTriesPay(uint256 seed) external {
+        address pending = vault.pendingExecutor();
+        if (pending == address(0)) return;
+        uint256 b = address(vault).balance;
+        vm.prank(pending);
+        try vault.pay(payable(allowed[seed % allowed.length]), 1, "p") {
+            pendingPaid = true;
+        } catch {}
+        if (address(vault).balance != b) pendingPaid = true;
+    }
+
+    function recoveryCancel() external {
+        address pending = vault.pendingExecutor();
+        vm.prank(recovery);
+        try vault.cancelPendingExecutor("h") {
+            _recordRevoke(pending);
+        } catch {}
     }
 
     function recoveryUnfreeze() external {
@@ -616,7 +681,28 @@ contract PermissionBoundaryInvariantTest is Test {
 
     /// forge-config: default.invariant.runs = 32
     /// forge-config: default.invariant.depth = 32
+    function invariant_PendingExecutorNeverSpendsEarly() public view {
+        address pending = vault.pendingExecutor();
+        if (pending != address(0)) {
+            assertEq(vault.executor(), address(0), "nobody can spend while a rotation is pending");
+            assertFalse(vault.isRevoked(pending));
+            assertGt(vault.activationTime(), 0);
+        } else {
+            assertEq(vault.activationTime(), 0);
+        }
+        assertFalse(handler.activatedEarly());
+        assertFalse(handler.pendingPaid());
+    }
+
+    /// forge-config: default.invariant.runs = 32
+    /// forge-config: default.invariant.depth = 32
     function invariant_DailyOutflowWithinLimit() public view {
         assertLe(handler.maxDayOutflow(), 10e8);
+    }
+
+    /// forge-config: default.invariant.runs = 32
+    /// forge-config: default.invariant.depth = 32
+    function invariant_RollingOutflowWithinLimit() public view {
+        assertLe(handler.maxRollingOutflow(), 10e8);
     }
 }

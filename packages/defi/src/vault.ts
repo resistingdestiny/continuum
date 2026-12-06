@@ -60,7 +60,7 @@ export async function readDefiVault(client: PublicClient, vault: EvmAddress): Pr
   };
 }
 
-/** Per-token swap-out budget state (token smallest units, current UTC day). */
+/** Per-token swap-out budget state (token smallest units, rolling 24 hour window). */
 export async function readTokenLimit(
   client: PublicClient,
   vault: EvmAddress,

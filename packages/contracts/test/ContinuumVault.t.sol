@@ -39,6 +39,12 @@ contract ContinuumVaultTest is Test {
         vault.pay(payable(to), amount, "memo");
     }
 
+    /// @dev Guardian rotation is delayed; warp to activationTime and activate.
+    function _activatePending() internal {
+        vm.warp(vault.activationTime());
+        vault.activatePendingExecutor();
+    }
+
     // ---------- permitted paths ----------
 
     function test_PermittedPayWorks() public {
@@ -154,7 +160,6 @@ contract ContinuumVaultTest is Test {
         emit ExecutorRotated(executor, replacement, 1, guardian, "rotate");
         vm.prank(guardian);
         vault.rotateExecutor(replacement, "rotate");
-        assertEq(vault.executor(), replacement);
         assertEq(vault.credentialVersion(), 1);
         assertFalse(vault.frozen(), "rotation unfreezes");
         assertTrue(vault.isRevoked(executor));
@@ -163,6 +168,9 @@ contract ContinuumVaultTest is Test {
         vm.prank(executor);
         vm.expectRevert(IContinuumVault.NotExecutor.selector);
         vault.pay(payable(payee), 1, "x");
+
+        _activatePending();
+        assertEq(vault.executor(), replacement);
 
         // replacement can pay
         _payAs(replacement, payee, 1 ether);
@@ -327,16 +335,18 @@ contract ContinuumVaultTest is Test {
         assertEq(vault.recoveryAuthority(), recovery);
     }
 
-    function test_RevertWhen_NomineeBecameExecutorBeforeAccepting() public {
+    function test_RevertWhen_RotatingOntoANominee() public {
         address nominee = makeAddr("nominee");
         vm.prank(recovery);
         vault.setGuardian(nominee);
         vm.prank(guardian);
+        vm.expectRevert(IContinuumVault.InvalidExecutor.selector);
         vault.rotateExecutor(nominee, "rotated onto the nominee");
+        assertEq(vault.executor(), executor);
+        assertEq(vault.pendingExecutor(), address(0));
         vm.prank(nominee);
-        vm.expectRevert(IContinuumVault.InvalidRole.selector);
         vault.acceptGuardian();
-        assertEq(vault.guardian(), guardian);
+        assertEq(vault.guardian(), nominee);
     }
 
     function test_RevertWhen_RetiredExecutorAcceptsRole() public {
@@ -409,19 +419,23 @@ contract ContinuumVaultTest is Test {
 
     // ---------- daily window ----------
 
-    function test_DailyWindowResetsNextDay() public {
+    function test_DailyWindowReleasesAfter25Hours() public {
         for (uint256 i = 0; i < 5; i++) _payAs(executor, payee, PER_TX);
         assertEq(vault.spentToday(), DAILY);
-        vm.warp(block.timestamp + 1 days + 1);
+        // rolling window: spend is released at the start of the 25th clock hour after it
+        vm.warp(block.timestamp + 25 hours);
         _payAs(executor, payee, PER_TX);
         assertEq(vault.spentToday(), PER_TX);
     }
 
-    function test_SpentTodayViewIsDayAware() public {
+    function test_SpentTodayViewIsWindowAware() public {
         _payAs(executor, payee, PER_TX);
         assertEq(vault.spentToday(), PER_TX);
-        // day rolls over with no further writes: the view must report 0, not stale spend
-        vm.warp(block.timestamp + 1 days + 1);
+        // a day later the spend still counts (rolling 24 hours, not the UTC day)
+        vm.warp(block.timestamp + 1 days);
+        assertEq(vault.spentToday(), PER_TX);
+        // the window passes with no further writes: the view must report 0, not stale spend
+        vm.warp(block.timestamp + 1 hours);
         assertEq(vault.spentToday(), 0);
     }
 
@@ -436,7 +450,9 @@ contract ContinuumVaultTest is Test {
         vault.rotateExecutor(replacement, "rotate during recovery freeze");
         assertTrue(vault.frozen(), "guardian rotation must not lift a recovery freeze");
         assertTrue(vault.frozenByRecovery());
+        _activatePending();
         assertEq(vault.executor(), replacement, "rotation itself still happens");
+        assertTrue(vault.frozen(), "activation must not lift a recovery freeze");
 
         // replacement cannot pay while still frozen
         vm.prank(replacement);
