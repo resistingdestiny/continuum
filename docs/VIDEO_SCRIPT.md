@@ -20,12 +20,13 @@ section is narrated over the live timeline as it fills in.
 
 > It separates three things. Identity lives on ENS and never moves. Capital sits in a vault contract on
 > Hedera. Continuum holds a guardian key that can freeze it or replace its execution key. It can't move
-> funds itself, and any key it puts in is still bound by the vault's allowlists and limits. And the execution key, the
+> funds itself, and any key it puts in is still bound by the vault's allowlists and limits. The owner's recovery
+> key, held here by a reviewer outside our team, can always freeze, replace and sweep. And the execution key, the
 > one that does daily work, is replaceable. If it leaks, Continuum swaps in a new one and proves it.
 
 ## 0:40 Discovery and payment (dashboard, press "Run live recovery exercise")
 
-> This is Atlas, a customer agent. It has never been told where Continuum lives. It looks up
+> This is Atlas, a customer agent; for the demo, our own harness plays Atlas. It has never been told where Continuum lives. It looks up
 > continuum-security.eth on ENS, reads the service endpoint from the record, and asks for a recovery
 > exercise. The server answers HTTP 402: payment required. Atlas pays five HBAR over x402 on Hedera and
 > gets a job back.
@@ -64,11 +65,14 @@ section is narrated over the live timeline as it fills in.
 > was allowed to update exactly the execution records on Atlas's name and nothing else. It cannot
 > redirect the treasury record; only Atlas's owner can.
 
-## 2:30 Proof (open the attestation, press Verify)
+## 2:30 Proof (open the attestation, click "Check it in your browser", type atlas.continuum-security.eth into "Agent's ENS name", press "Fetch and check")
 
 > Finally the attestation: every transaction and the checks our verifier ran against the chain, signed
-> and anchored on Hedera Consensus Service. Anyone can re-verify it. As an experiment, Atlas also gets a
-> post-quantum signed statement of its new credential, which is not part of the result yet.
+> and anchored on Hedera Consensus Service. Anyone can re-check it. This page re-runs the checks in your
+> browser, straight against Hedera, Sepolia and ENS: thirteen of thirteen.
+
+(The page starts a check as soon as it opens; with no name typed it reads INCOMPLETE, because it won't
+count the ENS step it didn't run. Type the name, press the button, and wait for PASS: 13 of 13.)
 
 ## 2:45 Economics (economics page)
 
@@ -78,13 +82,21 @@ section is narrated over the live timeline as it fills in.
 
 ## 2:55 Close (landing page)
 
+> It all runs on testnets, and the contracts haven't been audited yet.
+>
 > Identity that stays put, capital that stays protected, keys you can lose and recover. Continuum.
 
 ---
 
 ## Recording checklist
 
-- Run one exercise first so the dashboard has a completed timeline to fall back on.
+- Run one exercise first so the dashboard has a completed timeline to fall back on. The button allows a
+  fixed number of runs per UTC day, so don't spend them on rehearsals.
 - Wait for the cooldown to clear before recording the live run (the button shows it).
+- Press Run at about 0:40. A run takes 80 to 90 seconds, so the timeline is complete by about 2:10. If it
+  is slower, keep talking over the steps that are done or switch to the completed run; never speed it up.
+- Open HashScan tabs beforehand for the vault (0xb0506ef4a755e37dbe77951530b8e633fb9de5f7) and the HCS
+  topic (0.0.11743343).
 - Browser zoom 100%, 1920x1080, hide bookmarks bar.
-- Final cut between 2:00 and 4:00 (ETHGlobal rule), 720p or higher.
+- Final cut between 2:00 and 4:00 (ETHGlobal rule), 720p or higher, a human voice (no text-to-speech),
+  no speed-up, recorded from the screen (not a phone).
