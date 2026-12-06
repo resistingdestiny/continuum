@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Continuum: a key recovery, start to finish</title>
+<link rel="icon" href="data:,">
+<meta name="color-scheme" content="dark">
+<script>if (/[?&]embed(?:[=&]|$)/.test(location.search)) document.documentElement.classList.add("embed");</script>
+<style>
+  :root {
+    --bg: #0b0e13; --panel: #121720; --panel2: #0e131b; --chip: #161d29;
+    --line: #232b38; --line2: #2f3a4b;
+    --ink: #e7ecf3; --ink2: #93a0b4; --accent: #5b9dff; --ok: #3ccf8e; --no: #ff5c6c; --warn: #f2b84b;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--sans); }
+  .page-head { max-width: 1600px; margin: 0 auto; padding: 18px 20px 14px; display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; }
+  .page-head h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .page-head p { margin: 0; color: var(--ink2); font-size: 14px; }
+  .help { max-width: 1600px; margin: 0 auto; padding: 10px 20px 28px; color: var(--ink2); font-size: 13px; }
+
+  /* Stage: 16:9, diagram on top (16:7), captions and controls below (16:2) */
+  .shell { max-width: 1600px; margin: 0 auto; padding: 0 20px; }
+  .stage {
+    position: relative; aspect-ratio: 16 / 9; container-type: inline-size;
+    display: grid; grid-template-rows: minmax(0, 7fr) minmax(0, 2fr);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+  }
+  .scene { display: block; width: 100%; height: 100%; }
+  .hud { display: flex; flex-direction: column; justify-content: flex-end; gap: .9cqw; padding: 0 2.2cqw 1.5cqw; min-height: 0; }
+  .caption { margin: 0; font-size: 1.6cqw; line-height: 1.35; min-height: 2.7em; max-width: 72em; display: flex; align-items: flex-end; }
+  .bar-row { display: flex; gap: 1cqw; align-items: stretch; }
+  .steps { list-style: none; margin: 0; padding: 0; flex: 1; display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: .45cqw; }
+  .steps li { min-width: 0; }
+  .steps button {
+    position: relative; width: 100%; height: 100%; text-align: left; font: inherit; font-size: .95cqw; line-height: 1.4;
+    color: var(--ink2); background: var(--panel); border: 1px solid var(--line); border-radius: .6cqw;
+    padding: .55cqw .65cqw .7cqw; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  .steps button b { font-weight: 650; margin-right: .4em; }
+  .steps button.done { color: #c3ccd9; }
+  .steps button.now { color: var(--ink); border-color: var(--accent); background: #142036; }
+  .steps button.now b { color: var(--accent); }
+  .steps .fill { position: absolute; left: 0; bottom: 0; height: .22cqw; min-height: 2px; width: 0; background: var(--accent); }
+  .controls { display: flex; gap: .45cqw; }
+  .controls button {
+    width: 3.3cqw; min-width: 30px; aspect-ratio: 1; display: grid; place-items: center; padding: 0;
+    background: var(--panel); border: 1px solid var(--line); border-radius: .6cqw; color: var(--ink); cursor: pointer;
+  }
+  .controls svg { width: 48%; height: 48%; display: block; }
+  .steps button:hover, .controls button:hover { border-color: #3a4658; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .progress { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .progress i { display: block; height: 100%; width: 0; background: var(--ok); }
+
+  .shell:fullscreen { max-width: none; padding: 0; display: flex; align-items: center; justify-content: center; background: var(--bg); }
+  .shell:fullscreen .stage { width: min(100vw, calc(100vh * 16 / 9)); border: 0; border-radius: 0; }
+
+  /* Embedded on the site: only the stage, on the host panel colour. */
+  .embed, .embed body { background: #0b1017; overflow: hidden; }
+  .embed .page-head, .embed .help { display: none; }
+  .embed .shell { max-width: none; padding: 0; }
+
+  @media (max-width: 760px) {
+    .stage { aspect-ratio: auto; display: block; }
+    .scene { height: auto; aspect-ratio: 16 / 7; }
+    .hud { padding: 10px 12px 14px; gap: 10px; }
+    .caption { font-size: 15px; min-height: 4.1em; }
+    .bar-row { flex-direction: column; gap: 8px; }
+    .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .steps button { font-size: 12px; padding: 6px 8px 8px; border-radius: 8px; }
+    .controls { justify-content: flex-end; gap: 8px; }
+    .controls button { width: 40px; border-radius: 8px; }
+  }
+
+  /* Scene (SVG). Sizes are in viewBox units: 1600 x 700. */
+  .scene text { fill: var(--ink); font-family: var(--sans); font-size: 14px; }
+  .scene .mono { font-family: var(--mono); }
+  .scene .t-h1 { font-size: 22px; font-weight: 650; }
+  .scene .t-h2 { font-size: 16px; font-weight: 650; }
+  .scene .t-sub { font-size: 13px; fill: var(--ink2); }
+  .scene .t-small { font-size: 12px; fill: var(--ink2); }
+  .scene .t-strong { font-size: 13px; font-weight: 650; }
+  .scene .t-name { font-size: 13.5px; }
+  .scene .t-val { font-size: 13px; }
+  .scene .t-say { font-size: 13.5px; font-weight: 650; }
+  .scene .t-status { font-size: 14px; font-weight: 650; }
+  .scene .t-red { fill: var(--no); }
+  .scene .t-ok { fill: var(--ok); }
+  .scene use { color: var(--ink2); }
+  .scene .eyebrow { font-size: 13px; letter-spacing: .14em; font-weight: 650; fill: var(--accent); }
+  .scene .stitle { font-size: 38px; font-weight: 700; }
+  .scene .endline { font-size: 18px; font-weight: 650; fill: var(--ok); opacity: 0; transition: opacity .5s; }
+  .scene .endline.on { opacity: 1; }
+  .scene .region { fill: rgba(91, 157, 255, .025); stroke: var(--line2); stroke-width: 1.3; stroke-dasharray: 6 7; }
+  .scene .region-label { font-size: 12px; letter-spacing: .14em; font-weight: 650; fill: var(--ink2); }
+
+  .scene .card { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; transition: stroke .3s, fill .3s; }
+  .scene .inner { fill: var(--panel2); stroke: var(--line); stroke-width: 1.2; transition: stroke .3s, fill .3s; }
+  .scene .halo { fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0; transition: opacity .35s, stroke .2s; }
+  .scene .active > .halo { opacity: .8; }
+  .scene .active > .inner, .scene .active > .card { stroke: var(--accent); }
+  .scene .good > .halo { opacity: .9; stroke: var(--ok); }
+  .scene .good > .card { stroke: var(--ok); }
+  .scene .alarm > .halo { opacity: 1; stroke: var(--no); }
+  .scene .alarm > .card { stroke: var(--no); fill: #1c1419; }
+  .scene .reveal { opacity: 0; transition: opacity .45s; }
+  .scene .reveal.show { opacity: 1; }
+  .scene #attacker .card { stroke: var(--no); stroke-dasharray: 5 5; fill: #151218; }
+  .scene .row-bg { fill: transparent; stroke: transparent; transition: fill .3s, stroke .3s; }
+  .scene .hl > .row-bg { fill: rgba(91, 157, 255, .10); stroke: rgba(91, 157, 255, .55); }
+  .scene .flash > .row-bg { fill: rgba(60, 207, 142, .14); stroke: var(--ok); }
+  .scene .chev { fill: none; stroke: var(--line2); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .scene #model-note { transition: fill .3s; }
+  .scene #model-note.hl { fill: var(--ink); }
+  .scene .note { opacity: 0; transition: opacity .4s; }
+  .scene .note.on { opacity: 1; }
+  .scene #ens-treasury use { transition: color .3s; }
+  .scene #ens-treasury.pulse use { color: var(--accent); }
+
+  /* key chips */
+  .scene .chip, .scene .mark, .scene .pmark, .scene .seal, .scene #vault { transform-box: fill-box; transform-origin: center; }
+  .scene .chip .chip-bg { fill: var(--chip); stroke: var(--line2); stroke-width: 1.3; transition: stroke .3s, fill .3s; }
+  .scene .chip text { font-family: var(--mono); font-size: 13.5px; }
+  .scene .chip .strike { stroke: var(--ink2); stroke-width: 1.6; opacity: 0; }
+  .scene .chip .tag { opacity: 0; transition: opacity .3s; }
+  .scene .chip .tag rect { fill: #2a1218; stroke: var(--no); stroke-width: 1; }
+  .scene .chip .tag text { font-family: var(--sans); font-size: 11px; font-weight: 650; fill: var(--no); }
+  .scene .chip.leaked .chip-bg, .scene .chip.bad .chip-bg { stroke: var(--no); fill: #241419; }
+  .scene .chip.leaked use, .scene .chip.bad use { color: var(--no); }
+  .scene .chip.leaked .tag { opacity: 1; }
+  .scene .chip.retired { opacity: .45; }
+  .scene .chip.retired .strike { opacity: 1; }
+  .scene .chip.new .chip-bg { stroke: var(--ok); fill: #12241d; }
+  .scene .chip.new use { color: var(--ok); }
+  .scene .chip.fresh { animation: keyin .9s ease-out; }
+  .scene .key-old, .scene .key-new { transition: opacity .5s, transform .5s; }
+  .scene .key-new { opacity: 0; transform: translateX(22px); }
+  .scene #vault.swapped .key-old, .scene #ens.updated .key-old { opacity: 0; transform: translateX(-18px); }
+  .scene #vault.swapped .key-new, .scene #ens.updated .key-new { opacity: 1; transform: none; }
+
+  /* limit tags on the vault */
+  .scene .tag2 rect { fill: var(--chip); stroke: var(--line2); stroke-width: 1.2; transition: stroke .3s, fill .3s; }
+  .scene .tag2 text { font-size: 12.5px; fill: var(--ink2); }
+  .scene .tag2 .tk { opacity: 0; color: var(--ok); transition: opacity .3s; }
+  .scene .tag2.ok rect { stroke: var(--ok); fill: #12241d; }
+  .scene .tag2.ok text { fill: var(--ink); }
+  .scene .tag2.ok .tk { opacity: 1; }
+  .scene .tag2.bad rect { stroke: var(--no); fill: #241419; }
+  .scene .tag2.bad text { fill: var(--no); }
+
+  /* marks, seal, verifier checks */
+  .scene .mark, .scene .pmark { opacity: 0; transform: scale(.45); transition: opacity .2s, transform .35s cubic-bezier(.3, 1.6, .5, 1); }
+  .scene .mark.on, .scene .pmark.on { opacity: 1; transform: scale(1); }
+  .scene .m-no circle { fill: #2a1218; stroke: var(--no); stroke-width: 2; }
+  .scene .m-no use { color: var(--no); }
+  .scene .m-ok circle { fill: #10261d; stroke: var(--ok); stroke-width: 2; }
+  .scene .m-ok use { color: var(--ok); }
+  .scene .seal-slot { fill: none; stroke: var(--line2); stroke-width: 1.5; stroke-dasharray: 4 5; }
+  .scene .seal { opacity: 0; transform: scale(1.8); transition: opacity .25s, transform .45s cubic-bezier(.2, 1.4, .4, 1); }
+  .scene .seal.landed { opacity: 1; transform: scale(1); }
+  .scene .seal-outer { fill: #10261d; stroke: var(--ok); stroke-width: 2.5; }
+  .scene .seal-inner { fill: none; stroke: var(--ok); stroke-width: 1.2; stroke-dasharray: 3 4; opacity: .7; }
+  .scene .seal use { color: var(--ok); }
+  .scene .vcheck use { color: var(--ok); opacity: 0; transition: opacity .3s; }
+  .scene .vcheck.on use { opacity: 1; }
+  .scene .vcheck text { transition: fill .3s; }
+  .scene .vcheck.on text { fill: var(--ink); }
+
+  /* state slots (small status texts and pills) */
+  .scene .slot { transition: opacity .25s; }
+  .scene .slot[data-kind=""] { opacity: 0; }
+  .scene .slot rect { fill: var(--chip); stroke: var(--line2); stroke-width: 1.2; }
+  .scene .slot text { font-size: 12.5px; font-weight: 650; }
+  .scene .slot .t-say { font-size: 13.5px; }
+  .scene .slot .t-status { font-size: 14px; }
+  .scene .slot[data-kind=ok] rect { fill: rgba(60, 207, 142, .12); stroke: var(--ok); }
+  .scene .slot[data-kind=ok] text { fill: var(--ok); }
+  .scene .slot[data-kind=no] rect { fill: rgba(255, 92, 108, .12); stroke: var(--no); }
+  .scene .slot[data-kind=no] text { fill: var(--no); }
+  .scene .slot[data-kind=warn] rect { fill: rgba(242, 184, 75, .12); stroke: var(--warn); }
+  .scene .slot[data-kind=warn] text { fill: var(--warn); }
+  .scene .slot[data-kind=info] text { fill: var(--accent); }
+  .scene .slot[data-kind=plain] text { fill: var(--ink2); font-weight: 500; }
+
+  /* packets */
+  .scene .k-info { --pc: var(--accent); }
+  .scene .k-ok { --pc: var(--ok); }
+  .scene .k-no { --pc: var(--no); }
+  .scene .k-read { --pc: #7f8da3; }
+  .scene .pk .trail { fill: none; stroke: var(--pc); stroke-width: 2.5; stroke-linecap: round; }
+  .scene .k-read .trail { stroke-width: 2; }
+  .scene .pk .dot-core { fill: var(--pc); }
+  .scene .pk .dot-halo { fill: var(--pc); opacity: .22; }
+  .scene .pk .lbl rect { fill: #0d121a; stroke: var(--pc); stroke-width: 1.2; }
+  .scene .pk .lbl text { font-size: 14px; fill: var(--ink); }
+  .scene .pk .dot-seal circle { fill: #10261d; stroke: var(--ok); stroke-width: 2; }
+  .scene .pk .dot-seal use { color: var(--ok); }
+
+  @keyframes keyin { 0% { transform: scale(.55); opacity: 0; } 60% { transform: scale(1.08); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+  @keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-7px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(2px); } }
+  .scene .shake { animation: shake .5s ease-in-out; }
+
+  .stage.snap *, .stage.snap *::before { transition: none !important; animation: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    .scene *, .hud * { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<header class="page-head">
+  <h1>Continuum: a key recovery, start to finish</h1>
+  <p>Animated preview of the live recovery exercise, which takes about 90 seconds. Click a step to jump to it.</p>
+</header>
+<main>
+<div class="shell" id="shell">
+<div class="stage" id="stage">
+<svg class="scene" id="scene" viewBox="0 0 1600 700" preserveAspectRatio="xMidYMid meet" role="img" aria-labelledby="scene-title scene-desc">
+  <title id="scene-title">Continuum key recovery, animated diagram</title>
+  <desc id="scene-desc">Atlas, a customer agent, finds Continuum through ENS and pays it over x402. Atlas's key is treated as leaked, the vault on Hedera refuses the attacker, Continuum's guardian swaps in Atlas's new key, ENS records move to the new key, and a signed attestation is anchored on Hedera Consensus Service.</desc>
+  <defs>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="12" r="4.3" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M11.8 12H21.5M18 12v3.4M21 12v2.6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5" fill="none" stroke="currentColor" stroke-width="2.2"/></symbol>
+    <symbol id="i-tick" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.6L19 7.6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-cross" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L15.8 5a1.8 1.8 0 0 1 2.6 0l.6.6a1.8 1.8 0 0 1 0 2.6L8.7 18.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <marker id="ah-info" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 .8L9 5L0 9.2z" fill="#5b9dff"/></marker>
+    <marker id="ah-ok" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 .8L9 5L0 9.2z" fill="#3ccf8e"/></marker>
+    <marker id="ah-no" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 .8L9 5L0 9.2z" fill="#ff5c6c"/></marker>
+    <marker id="ah-read" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 .8L9 5L0 9.2z" fill="#7f8da3"/></marker>
+  </defs>
+
+  <g id="world">
+    <!-- step title -->
+    <text id="eyebrow" class="eyebrow" x="36" y="50">STEP 1 OF 9</text>
+    <text id="stitle" class="stitle" x="36" y="96" data-max="500">Discovery</text>
+    <text id="endline" class="endline" x="36" y="138" data-max="505">Same ENS name. New key. Funds safe. Proof on chain.</text>
+
+    <!-- Hedera region -->
+    <rect class="region" x="1090" y="12" width="478" height="668" rx="18"/>
+    <text class="region-label" x="1112" y="40">HEDERA TESTNET</text>
+
+    <!-- ENS -->
+    <g id="ens" class="node">
+      <rect class="halo" x="554" y="14" width="392" height="208" rx="18"/>
+      <rect class="card" x="560" y="20" width="380" height="196" rx="14"/>
+      <text id="ens-h" class="t-h1" x="582" y="52">ENS</text>
+      <text class="t-sub" x="640" y="52" data-after="ens-h" data-right="926">Ethereum Sepolia, ENSv2</text>
+      <g id="ens-a">
+        <rect class="row-bg" x="572" y="64" width="356" height="50" rx="8"/>
+        <text class="mono t-name" x="584" y="84" data-max="330">continuum-security.eth</text>
+        <text class="t-small" x="600" y="104">endpoint record</text>
+        <text class="t-val" x="726" y="104">service URL</text>
+      </g>
+      <g id="ens-b">
+        <rect class="row-bg" x="572" y="120" width="356" height="88" rx="8"/>
+        <text class="mono t-name" x="584" y="140" data-max="330">atlas.continuum-security.eth</text>
+        <text class="t-small" x="600" y="167">execution key</text>
+        <g class="chip key-old">
+          <rect class="chip-bg" x="720" y="153" width="100" height="26" rx="7"/>
+          <use href="#i-key" x="727" y="157" width="18" height="18"/>
+          <text x="750" y="166" dominant-baseline="central">old key</text>
+        </g>
+        <g class="chip new key-new">
+          <rect class="chip-bg" x="720" y="153" width="100" height="26" rx="7"/>
+          <use href="#i-key" x="727" y="157" width="18" height="18"/>
+          <text x="750" y="166" dominant-baseline="central">new key</text>
+        </g>
+        <g id="ens-treasury">
+          <text class="t-small" x="600" y="196">treasury</text>
+          <use href="#i-lock" x="722" y="185" width="15" height="15"/>
+          <text class="t-val" x="742" y="196">owner only</text>
+          <text id="ens-treasury-note" class="note t-small" x="820" y="196" data-max="104">(not Continuum)</text>
+        </g>
+      </g>
+    </g>
+
+    <!-- Atlas -->
+    <g id="atlas" class="node">
+      <rect class="halo" x="30" y="222" width="312" height="188" rx="18"/>
+      <rect class="card" x="36" y="228" width="300" height="176" rx="14"/>
+      <text class="t-h1" x="58" y="262">Atlas</text>
+      <text class="t-sub" x="58" y="284">customer agent</text>
+      <g id="atlas-status" class="slot" data-x="320" data-anchor="end"><rect y="244" height="24" rx="12"/><text y="256" dominant-baseline="central" text-anchor="end"></text></g>
+      <text class="mono t-name" x="58" y="316" data-max="268">atlas.continuum-security.eth</text>
+      <text class="t-small" x="58" y="346">execution key</text>
+      <g id="atlas-old" class="chip">
+        <g class="tag"><rect x="148" y="335" width="56" height="18" rx="9"/><text x="176" y="344" text-anchor="middle" dominant-baseline="central">leaked</text></g>
+        <rect class="chip-bg" x="58" y="356" width="112" height="32" rx="8"/>
+        <use href="#i-key" x="67" y="363" width="18" height="18"/>
+        <text x="92" y="372" dominant-baseline="central">old key</text>
+        <line class="strike" x1="64" y1="372" x2="164" y2="372"/>
+      </g>
+      <g id="atlas-new" class="chip new reveal">
+        <rect class="chip-bg" x="182" y="356" width="112" height="32" rx="8"/>
+        <use href="#i-key" x="191" y="363" width="18" height="18"/>
+        <text x="216" y="372" dominant-baseline="central">new key</text>
+      </g>
+    </g>
+
+    <!-- Attacker -->
+    <g id="attacker" class="node reveal">
+      <rect class="card" x="36" y="480" width="300" height="104" rx="14"/>
+      <text class="t-h1 t-red" x="58" y="512">Attacker</text>
+      <text class="t-sub" x="58" y="534" data-max="268">uses the leaked old key</text>
+      <g class="chip bad">
+        <rect class="chip-bg" x="58" y="546" width="112" height="28" rx="8"/>
+        <use href="#i-key" x="67" y="551" width="18" height="18"/>
+        <text x="92" y="560" dominant-baseline="central">old key</text>
+      </g>
+    </g>
+
+    <!-- Continuum -->
+    <g id="cont" class="node">
+      <rect class="halo" x="554" y="262" width="392" height="274" rx="18"/>
+      <rect class="card" x="560" y="268" width="380" height="262" rx="14"/>
+      <text class="t-h1" x="582" y="300">Continuum</text>
+      <text class="t-sub" x="582" y="322">security agent</text>
+      <g id="cont-badge" class="slot" data-x="920" data-anchor="end"><rect y="285" height="26" rx="13"/><text y="298" dominant-baseline="central" text-anchor="end"></text></g>
+      <g id="model">
+        <rect class="halo" x="576" y="336" width="163" height="114" rx="12"/>
+        <rect class="inner" x="580" y="340" width="155" height="106" rx="10"/>
+        <text class="t-h2" x="594" y="364">model</text>
+        <text class="t-small" x="594" y="383" data-max="128">LLM, proposes only</text>
+        <g id="model-say" class="slot"><text class="t-say" x="594" y="410" data-max="128"></text></g>
+        <text id="model-note" class="t-small" x="594" y="433" data-max="128">no keys, can't sign</text>
+      </g>
+      <path class="chev" d="M745 384l8 8-8 8"/>
+      <g id="policy">
+        <rect class="halo" x="761" y="336" width="163" height="114" rx="12"/>
+        <rect class="inner" x="765" y="340" width="155" height="106" rx="10"/>
+        <text class="t-h2" x="779" y="364">policy</text>
+        <text class="t-small" x="779" y="383" data-max="128">fixed rules decide</text>
+        <g id="policy-say" class="slot"><text class="t-say" x="779" y="410" data-max="128"></text></g>
+        <text class="t-small" x="779" y="433" data-max="128">deterministic</text>
+      </g>
+      <g id="guardian-row">
+        <rect class="halo" x="576" y="452" width="348" height="38" rx="10"/>
+        <rect class="inner" x="580" y="456" width="340" height="30" rx="8"/>
+        <use href="#i-key" x="588" y="462" width="18" height="18"/>
+        <text class="t-strong" x="613" y="471" dominant-baseline="central" data-max="86">guardian key</text>
+        <text class="t-small" x="706" y="471" dominant-baseline="central" data-max="208">freeze or rotate, can't move funds</text>
+      </g>
+      <g id="operator-row">
+        <rect class="halo" x="576" y="490" width="348" height="38" rx="10"/>
+        <rect class="inner" x="580" y="494" width="340" height="30" rx="8"/>
+        <use href="#i-pen" x="588" y="500" width="18" height="18"/>
+        <text class="t-strong" x="613" y="509" dominant-baseline="central" data-max="86">ENS operator</text>
+        <text class="t-small" x="706" y="509" dominant-baseline="central" data-max="208">edits execution records only</text>
+      </g>
+    </g>
+
+    <!-- Independent verifier -->
+    <g id="verifier" class="node reveal">
+      <rect class="halo" x="554" y="578" width="392" height="104" rx="18"/>
+      <rect class="card" x="560" y="584" width="380" height="92" rx="14"/>
+      <text class="t-h2" x="582" y="612" data-max="230">Independent verifier</text>
+      <text class="t-small" x="582" y="633" data-max="230">re-reads Hedera and Sepolia</text>
+      <text id="ver-browser" class="note t-say t-ok" x="582" y="660" data-max="236">anyone can re-check it in a browser</text>
+      <g id="ver-h" class="vcheck"><text class="t-small" x="828" y="612">Hedera</text><use href="#i-tick" x="896" y="599" width="18" height="18"/></g>
+      <g id="ver-s" class="vcheck"><text class="t-small" x="828" y="636">Sepolia</text><use href="#i-tick" x="896" y="623" width="18" height="18"/></g>
+    </g>
+
+    <!-- HCS -->
+    <g id="hcs" class="node">
+      <rect class="halo" x="1104" y="50" width="452" height="132" rx="18"/>
+      <rect class="card" x="1110" y="56" width="440" height="120" rx="14"/>
+      <text id="hcs-h" class="t-h1" x="1132" y="90">HCS</text>
+      <text class="t-sub" x="1192" y="90" data-after="hcs-h" data-right="1456">Hedera Consensus Service</text>
+      <text class="mono t-name" x="1132" y="122">topic 0.0.11743343</text>
+      <g id="hcs-status" class="slot"><text class="t-status" x="1132" y="154" data-max="320"></text></g>
+      <circle class="seal-slot" cx="1498" cy="116" r="33"/>
+      <g id="seal" class="seal">
+        <circle class="seal-outer" cx="1498" cy="116" r="30"/>
+        <circle class="seal-inner" cx="1498" cy="116" r="23"/>
+        <use href="#i-tick" x="1486" y="104" width="24" height="24"/>
+      </g>
+    </g>
+
+    <!-- Vault -->
+    <g id="vault" class="node">
+      <rect class="halo" x="1104" y="218" width="452" height="274" rx="18"/>
+      <rect class="card" x="1110" y="224" width="440" height="262" rx="14"/>
+      <text id="vault-h" class="t-h1" x="1132" y="258">Vault</text>
+      <text class="t-sub" x="1204" y="258" data-after="vault-h" data-right="1420">smart contract</text>
+      <g id="funds" class="slot" data-x="1532" data-anchor="end"><rect y="242" height="24" rx="12"/><text y="254" dominant-baseline="central" text-anchor="end"></text></g>
+      <text class="t-small" x="1132" y="292">execution key</text>
+      <g class="chip key-old">
+        <rect class="chip-bg" x="1132" y="302" width="120" height="32" rx="8"/>
+        <use href="#i-key" x="1141" y="309" width="18" height="18"/>
+        <text x="1166" y="318" dominant-baseline="central">old key</text>
+      </g>
+      <g class="chip new key-new">
+        <rect class="chip-bg" x="1132" y="302" width="120" height="32" rx="8"/>
+        <use href="#i-key" x="1141" y="309" width="18" height="18"/>
+        <text x="1166" y="318" dominant-baseline="central">new key</text>
+      </g>
+      <g id="vault-mark-no" class="mark m-no"><circle cx="1510" cy="318" r="20"/><use href="#i-cross" x="1498" y="306" width="24" height="24"/></g>
+      <g id="vault-mark-ok" class="mark m-ok"><circle cx="1510" cy="318" r="20"/><use href="#i-tick" x="1498" y="306" width="24" height="24"/></g>
+      <g id="tag-tx" class="tag2"><rect x="1132" y="350" width="122" height="28" rx="14"/><text x="1148" y="364" dominant-baseline="central">per-tx limit</text><use class="tk" href="#i-tick" x="1232" y="356" width="15" height="15"/></g>
+      <g id="tag-day" class="tag2"><rect x="1262" y="350" width="112" height="28" rx="14"/><text x="1278" y="364" dominant-baseline="central">daily limit</text><use class="tk" href="#i-tick" x="1352" y="356" width="15" height="15"/></g>
+      <g id="tag-allow" class="tag2"><rect x="1382" y="350" width="100" height="28" rx="14"/><text x="1398" y="364" dominant-baseline="central">allowlist</text></g>
+      <text class="t-small" x="1132" y="406" data-max="400">guardian (Continuum): freeze, or rotate the key</text>
+      <text class="t-small" x="1132" y="428" data-max="400">recovery key (owner): freeze, replace, sweep</text>
+      <g id="vault-status" class="slot"><text class="t-status" x="1132" y="462" data-max="400"></text></g>
+    </g>
+
+    <!-- SaucerSwap pool and approved recipient -->
+    <g id="pool" class="node">
+      <rect class="halo" x="1104" y="538" width="222" height="112" rx="18"/>
+      <rect class="card" x="1110" y="544" width="210" height="100" rx="14"/>
+      <text class="t-h2" x="1130" y="578" data-max="172">SaucerSwap pool</text>
+      <text class="t-small" x="1130" y="600" data-max="172">pool and HBAR price</text>
+    </g>
+    <g id="recip" class="node">
+      <rect class="halo" x="1334" y="538" width="222" height="112" rx="18"/>
+      <rect class="card" x="1340" y="544" width="210" height="100" rx="14"/>
+      <text class="t-h2" x="1360" y="578" data-max="172">approved recipient</text>
+      <text class="t-small" x="1360" y="600" data-max="172">on the allowlist</text>
+      <g id="recip-got" class="note"><use href="#i-tick" x="1358" y="614" width="18" height="18" style="color: var(--ok)"/><text class="t-say t-ok" x="1382" y="628" data-max="150">payment received</text></g>
+    </g>
+
+    <g id="packets"></g>
+  </g>
+</svg>
+
+<div class="hud">
+  <p class="caption" id="caption"></p>
+  <div class="bar-row">
+    <ol class="steps" id="steps" aria-label="Steps"></ol>
+    <div class="controls">
+      <button type="button" id="btn-play" aria-label="Pause"></button>
+      <button type="button" id="btn-replay" aria-label="Replay from the start"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 12a7.4 7.4 0 1 0 2.2-5.2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M4.4 3.8v4.6H9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button type="button" id="btn-full" aria-label="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
+  </div>
+  <div class="progress"><i id="progress"></i></div>
+</div>
+</div>
+</div>
+<p class="help">Space pauses and plays. The left and right arrow keys move between steps. F toggles full screen.</p>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  /*
+   * The whole scene is a pure function of one clock value t (seconds):
+   *   STEPS    step titles, captions and durations
+   *   PACKETS  messages and transactions that travel between nodes
+   *   CLASSES  CSS classes switched on for a time range
+   *   SLOTS    small texts that change at given times
+   * render() reads t and sets the SVG to match, so jumping, pausing and looping
+   * are just changes to t. This keeps a later React port simple: the data moves
+   * as is, render() becomes an effect.
+   */
+
+  const STEPS = [
+    { title: "Discovery", dur: 4.5,
+      caption: "Atlas looks up continuum-security.eth on ENS and reads the service endpoint from its records, so nothing is hard-coded." },
+    { title: "Payment", dur: 5.0,
+      caption: "Atlas calls the service, gets HTTP 402 Payment Required, pays 5 HBAR over x402 on Hedera, and the retry is accepted." },
+    { title: "Compromise", dur: 5.5,
+      caption: "With Atlas's key treated as leaked, an attacker tries to send vault funds to an address off the allowlist; the vault refuses on chain and Continuum opens an incident." },
+    { title: "Decision", dur: 4.5,
+      caption: "Continuum's model proposes rotating the key, a fixed policy decides whether that is allowed, and the model never sees a key or signs anything." },
+    { title: "Rotation", dur: 5.0,
+      caption: "Atlas makes its own new key and shares only the public address, then Continuum's guardian swaps it into the vault in one transaction." },
+    { title: "Proof of swap", dur: 5.0,
+      caption: "The old key tries again and the vault refuses it, while the new key pays an approved recipient as normal." },
+    { title: "Treasury", dur: 6.0,
+      caption: "Continuum reads the SaucerSwap pool and HBAR price, its model proposes a small swap, a guard checks it against the vault's limits, and the output stays in the vault." },
+    { title: "Identity", dur: 4.5,
+      caption: "Continuum's ENS operator points Atlas's execution records at the new key, while the treasury record stays with Atlas's owner." },
+    { title: "Verification", dur: 7.5,
+      caption: "An independent verifier re-reads every step from Hedera and Sepolia, trusting nothing the exercise reported, and Continuum anchors a signed attestation on HCS." }
+  ];
+  let acc = 0;
+  STEPS.forEach(function (s) { s.start = acc; acc += s.dur; });
+  const TOTAL = acc;
+  const T = function (n, sec) { return STEPS[n - 1].start + sec; };
+  const E = TOTAL + 1;
+
+  // from/to are viewBox points; bend curves the line sideways; ctrl sets the curve point directly.
+  // Text in backticks inside a label is shown in monospace.
+  const PACKETS = [
+    { step: 1, at: 0.3, dur: 1.1, from: [250, 228], to: [560, 128], bend: -50, label: "resolve `continuum-security.eth`" },
+    { step: 1, at: 1.8, dur: 1.1, from: [560, 176], to: [300, 228], bend: -50, label: "endpoint record" },
+
+    { step: 2, at: 0.2, dur: 0.9, from: [336, 290], to: [560, 300], bend: -14, label: "call service" },
+    { step: 2, at: 1.3, dur: 0.9, from: [560, 340], to: [336, 340], bend: -14, label: "402 Payment Required" },
+    { step: 2, at: 2.4, dur: 1.0, from: [336, 386], to: [560, 396], bend: 14, label: "x402: 5 HBAR, retry", mark: "ok" },
+
+    { step: 3, at: 0.5, dur: 0.8, from: [114, 404], to: [114, 480], kind: "no", label: "leaked key", lx: 200, ly: 442 },
+    { step: 3, at: 1.5, dur: 1.6, from: [336, 540], to: [1110, 452], ctrl: [710, 700], kind: "no", label: "send funds to an unlisted address", mark: "no" },
+
+    { step: 4, at: 1.4, dur: 0.6, from: [735, 392], to: [765, 392] },
+
+    { step: 5, at: 0.9, dur: 1.0, from: [336, 372], to: [560, 382], bend: 10, label: "new public address only" },
+    { step: 5, at: 2.2, dur: 1.1, from: [940, 471], to: [1110, 324], bend: -10, label: "swap in new key" },
+
+    { step: 6, at: 0.2, dur: 1.3, from: [336, 540], to: [1110, 452], ctrl: [710, 700], kind: "no", label: "old key tries again", mark: "no" },
+    { step: 6, at: 2.3, dur: 1.2, from: [336, 252], to: [1110, 262], ctrl: [725, 226], kind: "ok", label: "new key pays an approved recipient" },
+    { step: 6, at: 3.5, dur: 0.5, from: [1445, 486], to: [1445, 544], kind: "ok" },
+
+    { step: 7, at: 0.3, dur: 1.0, from: [1110, 604], to: [940, 444], kind: "read", label: "pool and HBAR price" },
+    { step: 7, at: 2.3, dur: 0.9, from: [940, 404], to: [1110, 404], label: "proposed swap" },
+    { step: 7, at: 3.9, dur: 0.5, from: [1190, 486], to: [1190, 544], bend: 10 },
+    { step: 7, at: 4.6, dur: 0.5, from: [1262, 544], to: [1262, 486], bend: 10, kind: "ok" },
+
+    { step: 8, at: 0.4, dur: 0.9, from: [860, 268], to: [860, 216], label: "update execution records", lx: 720, ly: 242 },
+
+    { step: 9, at: 0.5, dur: 1.1, from: [1100, 515], to: [940, 630], kind: "read", label: "re-read Hedera" },
+    { step: 9, at: 0.6, dur: 1.3, from: [560, 150], to: [560, 640], ctrl: [420, 395], kind: "read", label: "re-read Sepolia" },
+    { step: 9, at: 2.5, dur: 1.1, from: [940, 292], to: [1110, 120], kind: "ok", label: "signed attestation", dot: "seal" }
+  ];
+
+  const CLASSES = [
+    ["#ens-a", "hl", T(1, 0.2), T(2, 0)],
+    ["#ens", "active", T(1, 1.2), T(1, 2.4)],
+
+    ["#atlas-old", "leaked", T(3, 0.1), T(5, 3.3)],
+    ["#attacker", "show", T(3, 0.3), T(7, 0)],
+    ["#vault", "alarm", T(3, 3.1), T(3, 4.6)],
+    ["#vault", "shake", T(3, 3.1), T(3, 3.7)],
+    ["#tag-allow", "bad", T(3, 3.1), T(4, 0)],
+    ["#vault-mark-no", "on", T(3, 3.1), T(4, 0)],
+
+    ["#model", "active", T(4, 0.2), T(4, 2.3)],
+    ["#model-note", "hl", T(4, 0.2), T(5, 0)],
+    ["#policy", "active", T(4, 2.1), T(5, 0)],
+
+    ["#atlas-new", "show", T(5, 0.2), E],
+    ["#atlas-new", "fresh", T(5, 0.2), T(5, 1.2)],
+    ["#guardian-row", "active", T(5, 2.0), T(5, 3.8)],
+    ["#atlas-old", "retired", T(5, 3.3), E],
+    ["#vault", "swapped", T(5, 3.3), E],
+    ["#vault", "good", T(5, 3.3), T(5, 4.4)],
+
+    ["#vault", "alarm", T(6, 1.5), T(6, 2.6)],
+    ["#vault", "shake", T(6, 1.5), T(6, 2.1)],
+    ["#vault-mark-no", "on", T(6, 1.5), T(6, 2.7)],
+    ["#vault-mark-ok", "on", T(6, 3.6), T(7, 0)],
+    ["#recip", "good", T(6, 3.9), T(7, 0)],
+    ["#recip-got", "on", T(6, 4.0), T(7, 0)],
+
+    ["#pool", "active", T(7, 0.1), T(8, 0)],
+    ["#model", "active", T(7, 1.4), T(7, 3.0)],
+    ["#tag-tx", "ok", T(7, 3.3), T(8, 0)],
+    ["#tag-day", "ok", T(7, 3.5), T(8, 0)],
+    ["#vault", "good", T(7, 5.1), T(8, 0)],
+
+    ["#operator-row", "active", T(8, 0.2), T(8, 2.5)],
+    ["#ens-b", "hl", T(8, 1.2), T(9, 0)],
+    ["#ens", "updated", T(8, 1.4), E],
+    ["#ens-b", "flash", T(8, 1.4), T(8, 2.4)],
+    ["#ens", "active", T(8, 1.2), T(8, 2.6)],
+    ["#ens-treasury", "pulse", T(8, 2.3), T(9, 0)],
+    ["#ens-treasury-note", "on", T(8, 2.3), E],
+
+    ["#verifier", "show", T(9, 0.1), E],
+    ["#verifier", "active", T(9, 0.5), T(9, 2.3)],
+    ["#ver-h", "on", T(9, 1.7), E],
+    ["#ver-s", "on", T(9, 2.0), E],
+    ["#hcs", "good", T(9, 3.6), E],
+    ["#seal", "landed", T(9, 3.6), E],
+    ["#ver-browser", "on", T(9, 4.2), E],
+    ["#endline", "on", T(9, 4.6), E]
+  ];
+
+  // [time, text, kind]; kind "" hides the slot
+  const SLOTS = {
+    "atlas-status": [[0, "", ""], [T(1, 3.0), "endpoint found ✓", "ok"], [T(2, 0.1), "", ""]],
+    "cont-badge": [[0, "", ""], [T(2, 3.5), "paid, accepted ✓", "ok"], [T(3, 0), "", ""],
+                   [T(3, 3.9), "incident open", "warn"], [T(9, 3.6), "attested ✓", "ok"]],
+    "model-say": [[0, "", ""], [T(4, 0.4), "rotate the key", "info"], [T(5, 0), "", ""],
+                  [T(7, 1.5), "a small swap", "info"], [T(8, 0), "", ""]],
+    "policy-say": [[0, "", ""], [T(4, 2.5), "allowed ✓", "ok"], [T(5, 0), "", ""]],
+    "vault-status": [[0, "", ""],
+                     [T(3, 3.1), "✕ refused on chain: recipient not on the allowlist", "no"], [T(4, 0), "", ""],
+                     [T(5, 3.3), "execution key swapped ✓", "ok"], [T(6, 0), "", ""],
+                     [T(6, 1.5), "✕ refused: old key no longer accepted", "no"],
+                     [T(6, 3.6), "paid an approved recipient ✓", "ok"], [T(7, 0), "", ""],
+                     [T(7, 3.3), "guard: within the vault's limits ✓", "ok"],
+                     [T(7, 5.1), "swap done, output stays in the vault ✓", "ok"], [T(8, 0), "", ""]],
+    "funds": [[0, "funds", "plain"], [T(9, 4.6), "funds safe ✓", "ok"]],
+    "hcs-status": [[0, "", ""], [T(9, 3.6), "attestation anchored ✓", "ok"]]
+  };
+
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("scene");
+  const stage = document.getElementById("stage");
+  const world = document.getElementById("world");
+  const q = function (sel) { return svg.querySelector(sel); };
+  function mk(tag, attrs, parent) {
+    const el = document.createElementNS(NS, tag);
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(el);
+    return el;
+  }
+  function textWidth(el, fallbackChars, perChar) {
+    let w = 0;
+    try { w = el.getComputedTextLength(); } catch (e) { w = 0; }
+    return w || fallbackChars * perChar;
+  }
+  function fit(el) {
+    const max = Number(el.getAttribute("data-max"));
+    if (!max) return;
+    el.removeAttribute("textLength");
+    el.removeAttribute("lengthAdjust");
+    if (textWidth(el, 0, 0) > max) {
+      el.setAttribute("textLength", max);
+      el.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    }
+  }
+  function qpath(a, b, bend, c) {
+    let cx, cy;
+    if (c) { cx = c[0]; cy = c[1]; } else {
+      const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+      cx = (a[0] + b[0]) / 2 + (-dy / len) * bend;
+      cy = (a[1] + b[1]) / 2 + (dx / len) * bend;
+    }
+    return "M" + a[0] + " " + a[1] + " Q" + cx + " " + cy + " " + b[0] + " " + b[1];
+  }
+  const ease = function (u) { return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; };
+  const clamp01 = function (v) { return v < 0 ? 0 : v > 1 ? 1 : v; };
+
+  // Place subtitles just after their titles, then fit fixed texts to their boxes
+  // in case the system font runs wide.
+  svg.querySelectorAll("text[data-after]").forEach(function (el) {
+    const ref = document.getElementById(el.getAttribute("data-after"));
+    let x = Number(el.getAttribute("x"));
+    try { const b = ref.getBBox(); if (b.width) x = b.x + b.width + 10; } catch (e) { /* keep markup x */ }
+    el.setAttribute("x", x.toFixed(1));
+    el.setAttribute("data-max", Math.max(40, Number(el.getAttribute("data-right")) - x).toFixed(0));
+  });
+  svg.querySelectorAll("text[data-max]").forEach(fit);
+
+  // Build packets.
+  const layer = document.getElementById("packets");
+  PACKETS.forEach(function (p) {
+    const kind = p.kind || "info";
+    p.si = p.step - 1;
+    p.t0 = T(p.step, p.at);
+    p.end = STEPS[p.si].start + STEPS[p.si].dur;
+    p.g = mk("g", { class: "pk k-" + kind }, layer);
+    p.trail = mk("path", { d: qpath(p.from, p.to, p.bend || 0, p.ctrl), class: "trail" }, p.g);
+    p.len = p.trail.getTotalLength();
+    p.trail.style.strokeDasharray = p.len + " " + p.len;
+    p.arrow = p.mark ? null : "url(#ah-" + kind + ")";
+    p.arrowOn = false;
+    if (p.mark) {
+      p.markEl = mk("g", { class: "pmark m-" + p.mark }, p.g);
+      mk("circle", { cx: p.to[0], cy: p.to[1], r: 12 }, p.markEl);
+      mk("use", { href: p.mark === "no" ? "#i-cross" : "#i-tick", x: p.to[0] - 8, y: p.to[1] - 8, width: 16, height: 16 }, p.markEl);
+    }
+    if (p.label) {
+      const mid = p.trail.getPointAtLength(p.len / 2);
+      const cx = p.lx != null ? p.lx : mid.x, cy = p.ly != null ? p.ly : mid.y;
+      p.lab = mk("g", { class: "lbl" }, p.g);
+      const rect = mk("rect", { rx: 13, height: 26, y: cy - 13 }, p.lab);
+      const tx = mk("text", { x: cx, y: cy, "text-anchor": "middle", "dominant-baseline": "central" }, p.lab);
+      p.label.split("`").forEach(function (part, i) {
+        if (!part) return;
+        const ts = mk("tspan", i % 2 ? { class: "mono" } : {}, tx);
+        ts.textContent = part;
+      });
+      const w = textWidth(tx, p.label.length, 7.6);
+      rect.setAttribute("x", cx - w / 2 - 12);
+      rect.setAttribute("width", w + 24);
+    }
+    p.dot = mk("g", { class: p.dot === "seal" ? "dot-seal" : "dot" }, p.g);
+    if (p.dot.getAttribute("class") === "dot-seal") {
+      mk("circle", { r: 13 }, p.dot);
+      mk("use", { href: "#i-tick", x: -8, y: -8, width: 16, height: 16 }, p.dot);
+    } else {
+      mk("circle", { r: 13, class: "dot-halo" }, p.dot);
+      mk("circle", { r: 6.5, class: "dot-core" }, p.dot);
+    }
+    p.g.style.display = "none";
+    p.vis = false;
+  });
+
+  // Index class events.
+  const classMap = new Map();
+  CLASSES.forEach(function (c) {
+    const key = c[0] + "|" + c[1];
+    if (!classMap.has(key)) {
+      const el = q(c[0]);
+      if (!el) return;
+      classMap.set(key, { el: el, cls: c[1], ranges: [] });
+    }
+    classMap.get(key).ranges.push([c[2], c[3]]);
+  });
+  const classList = Array.from(classMap.values());
+
+  // Index slots.
+  const slotList = Object.keys(SLOTS).map(function (id) {
+    const g = document.getElementById(id);
+    return {
+      g: g, items: SLOTS[id], cur: null,
+      text: g.querySelector("text"), rect: g.querySelector("rect"),
+      x: Number(g.getAttribute("data-x")), anchor: g.getAttribute("data-anchor"), pad: 11
+    };
+  });
+  function applySlot(s, item) {
+    const text = item[1], kind = item[2];
+    if (text) {
+      s.text.textContent = text;
+      if (s.rect) {
+        const w = textWidth(s.text, text.length, 7) + 2 * s.pad;
+        const x0 = s.anchor === "end" ? s.x - w : s.x;
+        s.rect.setAttribute("x", x0);
+        s.rect.setAttribute("width", w);
+        s.text.setAttribute("x", s.anchor === "end" ? s.x - s.pad : s.x + s.pad);
+      } else {
+        fit(s.text);
+      }
+    }
+    s.g.setAttribute("data-kind", kind);
+  }
+
+  // HUD.
+  const capEl = document.getElementById("caption");
+  const stepsEl = document.getElementById("steps");
+  const progEl = document.getElementById("progress");
+  const eyebrow = document.getElementById("eyebrow");
+  const stitle = document.getElementById("stitle");
+  const btnPlay = document.getElementById("btn-play");
+  const btnReplay = document.getElementById("btn-replay");
+  const btnFull = document.getElementById("btn-full");
+  const shell = document.getElementById("shell");
+  const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>';
+  const ICON_PAUSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.6v14H7zM13.4 5H17v14h-3.6z" fill="currentColor"/></svg>';
+
+  const fills = [];
+  const stepBtns = STEPS.map(function (s, i) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    b.innerHTML = "<b>" + (i + 1) + "</b>" + s.title + '<i class="fill"></i>';
+    b.setAttribute("aria-label", "Step " + (i + 1) + ": " + s.title);
+    b.addEventListener("click", function () { jump(i); });
+    li.appendChild(b);
+    stepsEl.appendChild(li);
+    fills.push(b.querySelector(".fill"));
+    return b;
+  });
+
+  const mq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  let reduced = !!(mq && mq.matches);
+  let t = 0;
+  let playing = !reduced;
+  let shownStep = -1;
+  let rafId = 0, last = 0;
+
+  function stepAt(time) {
+    let i = 0;
+    while (i < STEPS.length - 1 && time >= STEPS[i + 1].start) i++;
+    return i;
+  }
+
+  function drawPacket(p, staticIdx) {
+    let show, e = 1, trailOp = 0.8, dotOp = 0, labOp = 1, arrived = true;
+    if (staticIdx !== null) {
+      show = p.si === staticIdx;
+    } else {
+      show = t >= p.t0 && t < p.end;
+      if (show) {
+        const u = (t - p.t0) / p.dur;
+        const after = t - p.t0 - p.dur;
+        const tail = clamp01((p.end - t) / 0.35);
+        arrived = u >= 1;
+        e = ease(clamp01(u));
+        trailOp = (arrived ? Math.max(0.5, 1 - after * 0.9) : 1) * tail;
+        dotOp = (arrived ? Math.max(0, 1 - after / 0.3) : 1) * tail;
+        labOp = clamp01((t - p.t0) / 0.25) * (after > 1.4 ? 0.7 : 1) * tail;
+      }
+    }
+    if (!show) {
+      if (p.vis) { p.g.style.display = "none"; p.vis = false; }
+      return;
+    }
+    if (!p.vis) { p.g.style.display = ""; p.vis = true; }
+    p.trail.style.strokeDashoffset = p.len * (1 - e);
+    p.trail.style.opacity = trailOp;
+    if (p.arrow && arrived !== p.arrowOn) {
+      p.arrowOn = arrived;
+      if (arrived) p.trail.setAttribute("marker-end", p.arrow); else p.trail.removeAttribute("marker-end");
+    }
+    const pt = p.trail.getPointAtLength(p.len * e);
+    p.dot.setAttribute("transform", "translate(" + pt.x.toFixed(1) + " " + pt.y.toFixed(1) + ")");
+    p.dot.style.opacity = dotOp;
+    if (p.lab) p.lab.style.opacity = labOp;
+    if (p.markEl && p.markEl.classList.contains("on") !== arrived) p.markEl.classList.toggle("on", arrived);
+  }
+
+  function render() {
+    const si = stepAt(t);
+    const staticIdx = reduced ? si : null;
+    // In reduced motion each step is shown in its settled state.
+    const tc = reduced ? STEPS[si].start + STEPS[si].dur - 0.001 : t;
+
+    for (let i = 0; i < classList.length; i++) {
+      const c = classList[i];
+      let on = false;
+      for (let k = 0; k < c.ranges.length; k++) if (tc >= c.ranges[k][0] && tc < c.ranges[k][1]) { on = true; break; }
+      if (c.el.classList.contains(c.cls) !== on) c.el.classList.toggle(c.cls, on);
+    }
+    for (let i = 0; i < slotList.length; i++) {
+      const s = slotList[i];
+      let cur = s.items[0];
+      for (let k = 0; k < s.items.length; k++) { if (s.items[k][0] <= tc) cur = s.items[k]; else break; }
+      if (cur !== s.cur) { s.cur = cur; applySlot(s, cur); }
+    }
+    for (let i = 0; i < PACKETS.length; i++) drawPacket(PACKETS[i], staticIdx);
+
+    if (si !== shownStep) {
+      shownStep = si;
+      eyebrow.textContent = "STEP " + (si + 1) + " OF " + STEPS.length;
+      stitle.textContent = STEPS[si].title;
+      fit(stitle);
+      capEl.textContent = STEPS[si].caption;
+      stepBtns.forEach(function (b, i) {
+        b.classList.toggle("now", i === si);
+        b.classList.toggle("done", i < si);
+        if (i === si) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current");
+      });
+    }
+    const f = reduced ? 1 : clamp01((t - STEPS[si].start) / STEPS[si].dur);
+    for (let i = 0; i < fills.length; i++) fills[i].style.width = i === si ? (f * 100).toFixed(1) + "%" : "0%";
+    const done = reduced ? (STEPS[si].start + STEPS[si].dur) / TOTAL : t / TOTAL;
+    progEl.style.width = (done * 100).toFixed(2) + "%";
+    world.style.opacity = (playing && !reduced) ? Math.min(1, 0.25 + t / 0.45, (TOTAL - t) / 0.45) : 1;
+  }
+
+  // Apply a jump without animating the in-between.
+  function snap() {
+    stage.classList.add("snap");
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () { stage.classList.remove("snap"); });
+    });
+  }
+
+  function frame(now) {
+    rafId = 0;
+    if (!playing) return;
+    const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
+    last = now;
+    t += dt;
+    if (t >= TOTAL) { t = 0; snap(); }
+    render();
+    rafId = requestAnimationFrame(frame);
+  }
+  function setPlaying(v) {
+    playing = v;
+    btnPlay.innerHTML = v ? ICON_PAUSE : ICON_PLAY;
+    btnPlay.setAttribute("aria-label", v ? "Pause" : "Play");
+    capEl.setAttribute("aria-live", v ? "off" : "polite");
+    if (v && !rafId) { last = 0; rafId = requestAnimationFrame(frame); }
+    render();
+  }
+  function jump(i) {
+    t = STEPS[i].start;
+    snap();
+    if (!reduced && !playing) setPlaying(true); else render();
+  }
+
+  btnPlay.addEventListener("click", function () { setPlaying(!playing); });
+  btnReplay.addEventListener("click", function () { t = 0; snap(); setPlaying(true); });
+
+  const canFull = !!(shell.requestFullscreen || shell.webkitRequestFullscreen);
+  function toggleFull() {
+    if (!canFull) return;
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    } else {
+      (shell.requestFullscreen || shell.webkitRequestFullscreen).call(shell);
+    }
+  }
+  if (canFull) btnFull.addEventListener("click", toggleFull); else btnFull.hidden = true;
+  document.addEventListener("fullscreenchange", function () {
+    btnFull.setAttribute("aria-label", document.fullscreenElement ? "Exit full screen" : "Full screen");
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const onButton = e.target && e.target.closest && e.target.closest("button");
+    if (e.key === " " || e.key === "k") {
+      if (onButton) return;
+      e.preventDefault();
+      setPlaying(!playing);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      jump(Math.min(STEPS.length - 1, stepAt(t) + 1));
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      jump(Math.max(0, stepAt(t) - 1));
+    } else if (e.key === "f" || e.key === "F") {
+      toggleFull();
+    }
+  });
+
+  if (mq) {
+    const onMotion = function (ev) { reduced = ev.matches; snap(); setPlaying(!reduced); };
+    if (mq.addEventListener) mq.addEventListener("change", onMotion); else if (mq.addListener) mq.addListener(onMotion);
+  }
+
+  // Optional deep link for review: #t=12.5 opens paused at that second.
+  const m = /(?:^#|&)t=([\d.]+)/.exec(location.hash);
+  if (m) { t = Math.min(TOTAL - 0.01, parseFloat(m[1]) || 0); playing = false; }
+
+  // Embedded: report the height to the host page, and pause while the host says we are off screen.
+  if (document.documentElement.classList.contains("embed") && window.parent !== window) {
+    const postHeight = function () {
+      window.parent.postMessage({ type: "continuum-animation-height", height: Math.ceil(shell.getBoundingClientRect().height) }, location.origin);
+    };
+    if (window.ResizeObserver) new ResizeObserver(postHeight).observe(shell);
+    window.addEventListener("load", postHeight);
+    postHeight();
+    let pausedForView = false;
+    window.addEventListener("message", function (ev) {
+      if (ev.origin !== location.origin || ev.source !== window.parent) return;
+      const d = ev.data;
+      if (!d || d.type !== "continuum-animation-visible") return;
+      postHeight(); // the host may have started listening after our first report
+      if (!d.visible && playing) { pausedForView = true; setPlaying(false); }
+      else if (d.visible && pausedForView) { pausedForView = false; if (!reduced) setPlaying(true); }
+    });
+  }
+
+  snap();
+  setPlaying(playing);
+})();
+</script>
+</body>
+</html>

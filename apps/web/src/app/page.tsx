@@ -12,6 +12,7 @@ import { recoveryTimeClaim } from "@/lib/judge-links";
 import { predatesRefusedCallField } from "@continuum/recovery/boundaries";
 import { HirePipeline } from "@/components/diagrams/hire-pipeline";
 import { RecoveryAnatomy } from "@/components/diagrams/recovery-anatomy";
+import { AgentAnimation } from "@/components/diagrams/agent-animation";
 
 function BehindCell({ row }: { row: (typeof COMPARISON_ROWS)[number] }) {
   return (
@@ -136,6 +137,7 @@ export default function LandingPage() {
         </div>
       </section>
 
+      <AgentAnimation />
       <HirePipeline />
       <RecoveryAnatomy />
 
