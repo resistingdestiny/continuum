@@ -28,7 +28,7 @@ import { recoveryVerifier } from "../src/verify.ts";
 
 loadEnv();
 
-const DEFAULT_ID = "att_bd1876b4703b4aa1";
+const DEFAULT_ID = "att_3b339923ca6148c7";
 const PUBLIC_API = "https://continuum.benedictaltier.com";
 const UNIVERSAL_RESOLVER = "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe";
 
@@ -165,9 +165,24 @@ if (!vault) {
   console.log(`vault ${vault} from the rotation transaction`);
 }
 
+// Like the web check: when the name's treasury now names another vault, the name has
+// moved on and no longer carries this document's executor records, so it is not used.
+let movedTo: string | undefined;
+if (ensName) {
+  try {
+    const treasury = await readEnsText(ensName, ENS_KEYS.treasury);
+    if (treasury && /^0x[0-9a-fA-F]{40}$/.test(treasury) && treasury.toLowerCase() !== vault.toLowerCase()) {
+      movedTo = treasury;
+      console.log(`ENS ${ensName} ${ENS_KEYS.treasury} = ${treasury}: the name has since moved to another vault`);
+    }
+  } catch {
+    // unreadable: the verifier reads the name itself and reports what it finds
+  }
+}
+
 const result = await recoveryVerifier.verify({
   agentId: att.agentId,
-  ensName,
+  ensName: movedTo ? "" : ensName,
   vault,
   previousExecutor: att.previousExecutionAccount,
   replacementExecutor: att.replacementExecutionAccount,
@@ -183,13 +198,18 @@ const result = await recoveryVerifier.verify({
 });
 
 const checks = result.checks as { name: string; passed: boolean; status?: "pass" | "fail" | "skip"; detail: string }[];
+if (movedTo) {
+  const c = checks.find((x) => x.name === "identity_continuity");
+  if (c) c.detail = `${ensName} has since moved to vault ${movedTo} (${ENS_KEYS.treasury}), so it no longer carries this document's executor records`;
+}
 for (const c of checks) console.log(`${checkLabel(c)} ${c.name}: ${c.detail}`);
 const skipped = checks.filter((c) => c.status === "skip").map((c) => c.name);
 const failed = checks.filter((c) => c.status === "fail" || (c.status === undefined && !c.passed)).map((c) => c.name);
 if (predatesRefusedCallField(att)) {
   const anchorNote = digestMatch && signerMatch ? "" : "; anchor or signer check FAILED";
   console.log(`\noverall: ${legacyOutcome(checks)}${anchorNote} (a legacy document is never reported as passed)`);
-  if (!legacyConsistent(checks) || !digestMatch || !signerMatch) process.exit(1);
+  if (failed.length > 0 || !digestMatch || !signerMatch) process.exit(1);
+  if (!legacyConsistent(checks)) process.exit(4); // nothing failed, but more than the refused call did not run
   process.exit(3); // legacy: consistent, never a pass
 } else if (failed.length > 0 || !digestMatch || !signerMatch) {
   console.log(`\noverall: FAILED${!digestMatch || !signerMatch ? " (anchor or signer check failed)" : ""}${skipped.length ? ` (skipped: ${skipped.join(", ")})` : ""}`);

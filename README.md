@@ -167,22 +167,23 @@ pnpm install
 pnpm exec tsx packages/recovery/scripts/reverify.ts
 ```
 
-That loads attestation `att_bd1876b4703b4aa1` from
-`https://continuum.benedictaltier.com/api/attestations/att_bd1876b4703b4aa1`, then re-reads
+That loads attestation `att_3b339923ca6148c7` from
+`https://continuum.benedictaltier.com/api/attestations/att_3b339923ca6148c7`, then re-reads
 the vault, the transactions and ENS on Hedera testnet and Sepolia. The guardian address
 comes from the `continuum.guardian` text record on `atlas.continuum-security.eth` (Sepolia);
 the script prints where it came from. A check that cannot run is printed as `SKIP`, never
 `PASS`. Exit codes: `0` for a current document that passed, `3` for a consistent legacy
-document (a legacy document is never a pass), `4` for a current document whose only
-non-pass checks are skips, `1` for any failure.
+document (a legacy document is never a pass), `4` when nothing failed but a check could not
+run, `1` for any failure. Attestations on the earlier vault end with `4`: Atlas's name now
+points at the current vault (`continuum.treasury`), so `identity_continuity` is a `SKIP` for them.
 
 ```bash
-# another published attestation
+# another published attestation (issued on the earlier vault)
 pnpm exec tsx packages/recovery/scripts/reverify.ts --id att_bd1876b4703b4aa1
 
 # override the guardian, or the refused-call transaction
-pnpm exec tsx packages/recovery/scripts/reverify.ts --id att_bd1876b4703b4aa1 --guardian 0x17db64b032fc5371bb09ef5b1b76ee288f9b0ccb
-pnpm exec tsx packages/recovery/scripts/reverify.ts --id att_bd1876b4703b4aa1 --attack 0x68847c4af5b1c09b534362070f8646bd02177120d5990e6330acff06a4d3c463
+pnpm exec tsx packages/recovery/scripts/reverify.ts --id att_3b339923ca6148c7 --guardian 0x17db64b032fc5371bb09ef5b1b76ee288f9b0ccb
+pnpm exec tsx packages/recovery/scripts/reverify.ts --id att_3b339923ca6148c7 --attack 0x16acf0ed644aebbbdd7f4e25ae714ddc2c096fa3fa9b7af739dd30114772cf64
 ```
 
 `postRecoveryConfigurationHash` is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
